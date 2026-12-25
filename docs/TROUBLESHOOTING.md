@@ -28,7 +28,7 @@ This guide provides solutions to common issues encountered during setup, video i
 ### 2. `FFmpeg not found` or `Executable not found`
 
 **Symptoms:**
-- Error trace in `pydub` or `video_clipper.py` mentioning `FileNotFoundError: [Errno 2] No such file or directory: 'ffmpeg'`.
+- Error trace in `utils/ffmpeg.py` or `video_clipper.py` mentioning `MediaError: FFmpeg was not found`.
 
 **Resolution:**
 1. Relent AI bundles `static-ffmpeg` which automatically downloads platform binaries on first run. If your network restricts automated binary downloads:

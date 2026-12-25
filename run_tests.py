@@ -25,7 +25,6 @@ from tests.test_audio_processor import (
     test_audio_only_extensions,
     test_convert_to_wav_missing_file,
     test_download_dir_exists,
-    test_ensure_ffmpeg,
 )
 from tests.test_cli import (
     test_cli_version,
@@ -58,7 +57,6 @@ from tests.test_transcriber import (
 from tests.test_video_clipper import (
     test_build_reel_missing_video,
     test_clipper_directories_exist,
-    test_get_ffmpeg_path,
 )
 
 
@@ -75,7 +73,6 @@ def run_all_tests():
         # Audio Processor
         ("test_audio_only_extensions", lambda: test_audio_only_extensions()),
         ("test_download_dir_exists", lambda: test_download_dir_exists()),
-        ("test_ensure_ffmpeg", lambda: test_ensure_ffmpeg()),
         ("test_convert_to_wav_missing_file", lambda: test_convert_to_wav_missing_file()),
         # Transcriber
         (
@@ -101,7 +98,6 @@ def run_all_tests():
         ),
         # Video Clipper
         ("test_clipper_directories_exist", lambda: test_clipper_directories_exist()),
-        ("test_get_ffmpeg_path", lambda: test_get_ffmpeg_path()),
         ("test_build_reel_missing_video", lambda: test_build_reel_missing_video()),
         # RAG Engine
         ("test_format_docs", lambda: test_format_docs()),

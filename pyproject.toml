@@ -42,8 +42,6 @@ classifiers = [
 
 dependencies = [
     "yt-dlp[default]>=2026.1.1",
-    "pydub>=0.25.1",
-    "audioop-lts>=0.2.1; python_version >= '3.13'",
     "static-ffmpeg>=2.5",
     "openai-whisper>=20231117",
     "faster-whisper>=1.0.0",

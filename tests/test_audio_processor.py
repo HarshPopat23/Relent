@@ -1,16 +1,21 @@
 """Unit tests for utils/audio_processor.py."""
 
 import os
-from unittest.mock import MagicMock, patch
+import subprocess
+import wave
+from array import array
+from unittest.mock import patch
+
+import pytest
 
 from utils.audio_processor import (
     AUDIO_ONLY_EXTS,
     DOWNLOAD_DIR,
-    _ensure_ffmpeg,
     chunk_audio_with_offsets,
     convert_to_wav,
     process_input,
 )
+from utils.ffmpeg import MediaError, ffmpeg_path
 
 
 def test_audio_only_extensions():
@@ -30,13 +35,6 @@ def test_download_dir_exists():
     assert isinstance(DOWNLOAD_DIR, str)
 
 
-def test_ensure_ffmpeg():
-    """Verify that _ensure_ffmpeg resolves without crashing."""
-    ffmpeg_p, ffprobe_p = _ensure_ffmpeg()
-    assert isinstance(ffmpeg_p, str)
-    assert isinstance(ffprobe_p, str)
-
-
 def test_convert_to_wav_missing_file():
     """Verify FileNotFoundError when input file does not exist."""
     try:
@@ -46,23 +44,62 @@ def test_convert_to_wav_missing_file():
         pass
 
 
-def test_chunk_audio_with_offsets():
-    """Verify chunk calculation and offset mathematics."""
-    mock_segment = MagicMock()
-    # Mock audio length of 25 minutes (25 * 60 * 1000 ms)
-    mock_segment.__len__.return_value = 25 * 60 * 1000
-    mock_audio_segment = MagicMock()
-    mock_audio_segment.from_wav.return_value = mock_segment
+def make_wav(path, seconds, rate=16000):
+    """Each frame holds its own second number, so a wrong cut is easy to see."""
+    samples = array("h", [second for second in range(seconds) for _ in range(rate)])
+    with wave.open(str(path), "wb") as target:
+        target.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        target.writeframes(samples.tobytes())
 
-    with patch.dict("sys.modules", {"pydub": MagicMock(AudioSegment=mock_audio_segment)}):
-        with patch("utils.audio_processor.AudioSegment", mock_audio_segment, create=True):
-            chunks = chunk_audio_with_offsets("fake_path.wav", chunk_minutes=10)
 
-    # 25 minutes with 10 min chunks should yield 3 chunks (0-10m, 10-20m, 20-25m)
-    assert len(chunks) == 3
-    assert chunks[0]["offset"] == 0.0
-    assert chunks[1]["offset"] == 600.0  # 10 minutes = 600 seconds
-    assert chunks[2]["offset"] == 1200.0  # 20 minutes = 1200 seconds
+def read_samples(path):
+    with wave.open(str(path), "rb") as source:
+        return array("h", source.readframes(source.getnframes()))
+
+
+def test_chunks_are_exact_and_lose_nothing(tmp_path):
+    source = tmp_path / "talk.wav"
+    make_wav(source, 150, rate=100)
+    chunks = chunk_audio_with_offsets(str(source), chunk_minutes=1)
+    assert [chunk["offset"] for chunk in chunks] == [0.0, 60.0, 120.0]
+    assert [read_samples(chunk["path"])[0] for chunk in chunks] == [0, 60, 120]
+    joined = array("h")
+    for chunk in chunks:
+        joined.extend(read_samples(chunk["path"]))
+    assert joined == read_samples(source)
+
+
+def test_convert_makes_16khz_mono_and_refreshes_when_the_source_changes(tmp_path):
+    video = tmp_path / "it's a talk.mp4"
+    command = [ffmpeg_path(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x64:r=5"]
+
+    def make_video(seconds):
+        subprocess.run(
+            [*command, "-f", "lavfi", "-i", "sine=440", "-t", str(seconds), str(video)], check=True
+        )
+
+    make_video(2)
+    output = convert_to_wav(str(video))
+    with wave.open(output, "rb") as audio:
+        assert (audio.getnchannels(), audio.getframerate(), audio.getsampwidth()) == (1, 16000, 2)
+        assert audio.getnframes() / 16000 == pytest.approx(2, abs=0.1)
+    make_video(3)
+    later = os.path.getmtime(output) + 5
+    os.utime(video, (later, later))
+    with wave.open(convert_to_wav(str(video)), "rb") as audio:
+        assert audio.getnframes() / 16000 == pytest.approx(3, abs=0.1)
+
+
+def test_video_without_sound_gives_a_clear_error(tmp_path):
+    video = tmp_path / "silent.mp4"
+    subprocess.run(
+        [ffmpeg_path(), "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=5", "-t", "1"]
+        + [str(video)],
+        check=True,
+    )
+    with pytest.raises(MediaError, match="sound track"):
+        convert_to_wav(str(video))
+    assert [path.name for path in tmp_path.iterdir()] == ["silent.mp4"]
 
 
 @patch("utils.audio_processor.download_youtube_video")
