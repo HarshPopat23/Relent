@@ -84,3 +84,17 @@ Relent AI defaults to `sentence-transformers/all-MiniLM-L6-v2` for generating em
 - **Distance Metric**: Cosine similarity
 
 The `sqlite-vec` index is stored in `vector_db/transcripts.sqlite3`.
+
+---
+
+## 5. Reel Rendering & Video Encoder
+
+Set `VIDEO_ENCODER` in `.env` to control how highlight reels are encoded with FFmpeg:
+
+| Value | Behavior |
+| :--- | :--- |
+| **`auto`** *(Default)* | Runs a tiny test encode with `h264_nvenc`. Uses your NVIDIA GPU when it works; otherwise falls back safely to CPU (`libx264`). |
+| **`cpu`** | Always encodes on CPU (`libx264`, `-preset veryfast`, `-crf 20`). |
+| **`nvenc`** | Requires `h264_nvenc` and fails with an error if NVENC is unavailable. |
+
+If your bundled static FFmpeg build does not include NVENC, install a full FFmpeg build with NVENC support and point `FFMPEG_PATH` in `.env` to that `ffmpeg` executable. The Docker setup uses the CPU encoder (`libx264`).

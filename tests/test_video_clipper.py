@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from core import video_clipper
 from core.video_clipper import (
     CLIP_DIR,
     REEL_DIR,
@@ -15,6 +16,7 @@ from core.video_clipper import (
     _merge_padded_ranges,
     build_reel,
 )
+from utils.ffmpeg import MediaError
 
 
 def test_clipper_directories_exist():
@@ -48,7 +50,7 @@ def test_cut_clip_mock(mock_subprocess):
     """Verify _cut_clip builds expected ffmpeg command."""
     mock_subprocess.return_value = MagicMock(returncode=0)
 
-    _cut_clip("input.mp4", start=10.0, end=25.0, out_path="out.mp4")
+    _cut_clip("input.mp4", 10.0, 25.0, "out.mp4", video_clipper.CPU_ENCODER)
 
     mock_subprocess.assert_called_once()
     args, kwargs = mock_subprocess.call_args
@@ -109,3 +111,60 @@ def test_reel_does_not_repeat_source_time(tmp_path, monkeypatch, starts, expecte
     )
     reel = build_reel(str(source), [{"start": s, "end": s + 5} for s in starts])
     assert _duration(reel) == pytest.approx(expected, abs=0.15)
+
+
+@pytest.fixture
+def reel_source(tmp_path, monkeypatch):
+    if not all(shutil.which(binary) for binary in ("ffmpeg", "ffprobe")):
+        pytest.skip("FFmpeg and FFprobe are required")
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    monkeypatch.setattr(video_clipper, "CLIP_DIR", str(clips))
+    monkeypatch.setattr(video_clipper, "REEL_DIR", str(tmp_path))
+    source = tmp_path / "source.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30", "-t", "6"]
+        + ["-c:v", "libx264", str(source)],
+        check=True,
+    )
+    return source
+
+
+def test_failed_gpu_render_starts_again_on_the_cpu(reel_source, monkeypatch):
+    broken_gpu = ["-c:v", "no_such_encoder"]
+    monkeypatch.setenv("VIDEO_ENCODER", "auto")
+    monkeypatch.setattr(video_clipper, "NVENC_ENCODER", broken_gpu)
+    monkeypatch.setattr(video_clipper, "_nvenc_works", lambda: True)
+    reel = build_reel(str(reel_source), [{"start": 1, "end": 2}, {"start": 4, "end": 5}])
+    assert _duration(reel) == pytest.approx(2.6, abs=0.15)
+    assert not os.listdir(video_clipper.CLIP_DIR)
+
+    monkeypatch.setenv("VIDEO_ENCODER", "nvenc")
+    with pytest.raises(MediaError, match="Could not cut"):
+        build_reel(str(reel_source), [{"start": 1, "end": 2}])
+    assert not os.listdir(video_clipper.CLIP_DIR)
+
+
+@pytest.mark.parametrize(
+    ("setting", "gpu", "expected"),
+    [
+        ("auto", True, "h264_nvenc"),
+        ("auto", False, "libx264"),
+        ("cpu", True, "libx264"),
+        ("", False, "libx264"),
+    ],
+)
+def test_encoder_choice(monkeypatch, setting, gpu, expected):
+    monkeypatch.setenv("VIDEO_ENCODER", setting)
+    monkeypatch.setattr(video_clipper, "_nvenc_works", lambda: gpu)
+    assert expected in video_clipper._encoder()
+
+
+def test_unusable_encoder_settings_are_explained(monkeypatch):
+    monkeypatch.setattr(video_clipper, "_nvenc_works", lambda: False)
+    monkeypatch.setenv("VIDEO_ENCODER", "nvenc")
+    with pytest.raises(MediaError, match="driver"):
+        video_clipper._encoder()
+    monkeypatch.setenv("VIDEO_ENCODER", "fast")
+    with pytest.raises(MediaError, match="auto, cpu or nvenc"):
+        video_clipper._encoder()

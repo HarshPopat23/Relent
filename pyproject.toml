@@ -14,7 +14,6 @@ license = { text = "MIT" }
 requires-python = ">=3.11"
 keywords = [
     "video-intelligence",
-    "whisper",
     "ollama",
     "rag",
     "speech-to-text",

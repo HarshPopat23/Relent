@@ -11,7 +11,7 @@ static-ffmpeg>=2.5
 onnx-asr[cpu,hub]>=0.13.0,<0.14
 onnxruntime>=1.18.1
 
-# -- LLM Client (OpenAI-compatible Ollama API) --
+# -- LLM Client (OpenAI-compatible API) --
 openai>=2.0.0
 
 # -- Vector Database & Embeddings --
