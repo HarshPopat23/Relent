@@ -83,7 +83,7 @@ footer { display: flex; gap: 1.5rem; justify-content: space-between; padding: 1.
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .stage { position: absolute; inset: 0 0 auto; margin-bottom: 0; }
+  .stage { position: absolute; inset: 0 0 auto; margin-bottom: 0; margin-inline: 0; }
   .beat:not(.first) { min-height: 0; padding-block: 3.5rem; }
   .button, .stage-canvas, .stage-poster { transition: none; }
 }
