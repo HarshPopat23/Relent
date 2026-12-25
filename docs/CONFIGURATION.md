@@ -56,21 +56,11 @@ If an NVIDIA GPU is present, Relent AI automatically detects CUDA and assigns:
 - **Whisper**: Uses `device="cuda"` with `float16` or `int8_float16` compute type.
 - **Ollama**: Automatically offloads 100% of LLM transformer layers to GPU VRAM.
 
-### CPU Fallback & Low-Memory Environments
-If running on systems with shared GPU memory or limited VRAM:
-1. Prevent CUDA out-of-memory errors by forcing CPU mode in `.env`:
-   ```ini
-   OLLAMA_NUM_GPU=0
-   WHISPER_COMPUTE_TYPE=int8
-   ```
-2. Or start Ollama with CPU mode:
-   ```bash
-   # Windows PowerShell
-   $env:OLLAMA_NUM_GPU="0"; ollama serve
+### Long Videos & Context Length
+Long videos produce larger prompts for summary and reel selection. If your memory allows, set `OLLAMA_CONTEXT_LENGTH=32768` before starting Ollama.
 
-   # Linux / macOS
-   OLLAMA_NUM_GPU=0 ollama serve
-   ```
+### CPU Fallback & Low-Memory Environments
+If running on systems with shared GPU memory or limited VRAM, choose a smaller quantized model in `.env` (for example `OLLAMA_MODEL=qwen2.5:1.5b` or `qwen2.5:3b-instruct`).
 
 ---
 

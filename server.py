@@ -39,6 +39,7 @@ from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
 from core.llm import OLLAMA_BASE_URL
 from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 from core.rag_engine import ask_question
+from core.transcriber import SPEECH_MODEL
 from main import run_pipeline, run_reel_pipeline
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
 from utils.youtube import youtube_url
@@ -61,8 +62,6 @@ VIDEO_MEDIA_TYPES = {
 }
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
-
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
 
 
 def clean_pdf_text(text: str) -> str:
@@ -151,7 +150,7 @@ async def api_health(request):
             "status": "online",
             "model": OLLAMA_MODEL,
             "fallback_model": OLLAMA_FALLBACK_MODEL,
-            "whisper_model": WHISPER_MODEL,
+            "speech_model": SPEECH_MODEL,
             "base_url": OLLAMA_BASE_URL,
             "has_active_video": session_state["result"] is not None,
         }

@@ -219,7 +219,7 @@ export default function App() {
         position: 'relative',
         zIndex: 1,
       }}>
-        NEXUS AI VIDEO AGENT &copy; 2026 &bull; Powered by Whisper, Chroma Vector DB, Ollama Qwen & FFmpeg
+        NEXUS AI VIDEO AGENT &copy; 2026 &bull; Powered by Parakeet, Chroma Vector DB, Ollama Qwen & FFmpeg
       </footer>
     </div>
   );

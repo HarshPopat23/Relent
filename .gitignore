@@ -39,6 +39,7 @@ vector_db/*
 !vector_db/.gitkeep
 whisper_models/*
 !whisper_models/.gitkeep
+/models/
 
 # Environment & Secrets
 .env

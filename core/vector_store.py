@@ -65,25 +65,18 @@ def get_embeddings():
 def build_vector_store(transcript: str):
     """Create and persist a Chroma vector store from a transcript."""
     from langchain_chroma import Chroma
-    from langchain_core.documents import Document
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+    from utils.text import split_text
 
     safe_print("Building vector store...")
 
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=500,
-        chunk_overlap=50,
+    chunks = (
+        split_text(transcript, size=500, overlap=50)
+        if transcript.strip()
+        else ["No transcript available."]
     )
 
-    chunks = splitter.split_text(transcript) if transcript.strip() else ["No transcript available."]
-
-    documents = [
-        Document(
-            page_content=chunk,
-            metadata={"chunk_index": i},
-        )
-        for i, chunk in enumerate(chunks)
-    ]
+    metadatas = [{"chunk_index": i} for i in range(len(chunks))]
 
     embeddings = get_embeddings()
 
@@ -98,14 +91,15 @@ def build_vector_store(transcript: str):
     except Exception:
         pass
 
-    vector_store = Chroma.from_documents(
-        documents=documents,
+    vector_store = Chroma.from_texts(
+        texts=chunks,
         embedding=embeddings,
+        metadatas=metadatas,
         collection_name=COLLECTION_NAME,
         persist_directory=CHROMA_DIR,
     )
 
-    safe_print(f"Vector store created with {len(documents)} chunks.")
+    safe_print(f"Vector store created with {len(chunks)} chunks.")
 
     return vector_store
 

@@ -14,7 +14,6 @@ from core.video_clipper import (
     _cut_clip,
     _merge_padded_ranges,
     build_reel,
-    get_ffmpeg_path,
 )
 
 
@@ -22,13 +21,6 @@ def test_clipper_directories_exist():
     """Verify clips and reels directories are configured and valid."""
     assert os.path.exists(CLIP_DIR)
     assert os.path.exists(REEL_DIR)
-
-
-def test_get_ffmpeg_path():
-    """Verify that get_ffmpeg_path resolves a non-empty string path."""
-    path = get_ffmpeg_path()
-    assert isinstance(path, str)
-    assert len(path) > 0
 
 
 def test_build_reel_missing_video():

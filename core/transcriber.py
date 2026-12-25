@@ -1,13 +1,16 @@
-"""Relent AI - Speech-to-Text Engine.
+"""Relent AI - English speech-to-text with Parakeet.
 
-High-efficiency English neural transcription powered by Faster-Whisper (int8/float16)
-with dynamic GPU auto-detection and fallback to standard Whisper.
+Silero VAD finds the speech, Parakeet transcribes it, and token times become
+sentence-sized segments that the reel builder can cut.
 """
 
 import gc
 import json
 import os
+import re
 import sys
+import wave
+from functools import lru_cache
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -28,192 +31,131 @@ def safe_print(text: str = "") -> None:
             pass
 
 
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
-WHISPER_BACKEND = os.getenv(
-    "WHISPER_BACKEND", "auto"
-).lower()  # "auto", "faster-whisper", "whisper"
-WHISPER_COMPUTE_TYPE = os.getenv(
-    "WHISPER_COMPUTE_TYPE", ""
-)  # e.g., "int8", "float16", "int8_float16"
+# English-only Parakeet. Runs through ONNX Runtime, so PyTorch is not needed.
+SPEECH_MODEL = "nemo-parakeet-tdt-0.6b-v2"
+CACHE_SUFFIX = "parakeet-v2.json"
 
-# Relent supports English speech only. Fixing the language also stops Whisper guessing it.
-WHISPER_LANGUAGE = "en"
-
-_model_entry = None
+# Reels are cut at segment edges, so segments must be sentence-sized.
+MAX_SEGMENT_SECONDS = 12.0
+MAX_PAUSE_SECONDS = 0.8
+# Used only when the model gives no end time for a token.
+LAST_TOKEN_SECONDS = 0.3
+_SENTENCE_END = re.compile(r"[.?!][\"')\]]*$")
 
 
-def get_device_and_compute_type() -> tuple[str, str]:
-    """Detect available hardware (CUDA GPU vs CPU) and optimal quantization compute type."""
-    try:
-        import torch
-
-        cuda_available = torch.cuda.is_available()
-    except Exception:
-        cuda_available = False
-
-    if cuda_available:
-        device = "cuda"
-        compute_type = WHISPER_COMPUTE_TYPE or "float16"
-    else:
-        device = "cpu"
-        compute_type = WHISPER_COMPUTE_TYPE or "int8"
-
-    return device, compute_type
-
-
+@lru_cache(maxsize=1)
 def load_model():
-    """Load Faster-Whisper or fallback to standard Whisper with dynamic GPU auto-detection."""
-    global _model_entry
+    """Load Parakeet with Silero VAD. The first run downloads both models."""
+    import onnx_asr
+    import onnxruntime
 
-    if _model_entry is None:
-        device, compute_type = get_device_and_compute_type()
-        model_dir = os.getenv("WHISPER_MODEL_DIR", os.path.join(os.getcwd(), "whisper_models"))
-        os.makedirs(model_dir, exist_ok=True)
-        loaded = False
+    use_gpu = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+    providers = ["CPUExecutionProvider"]
+    if use_gpu:
+        providers.insert(0, "CUDAExecutionProvider")
+    safe_print(f"Loading {SPEECH_MODEL} on {'GPU' if use_gpu else 'CPU'}...")
 
-        # 1. Attempt Faster-Whisper (CTranslate2 int8 / float16)
-        if WHISPER_BACKEND in ("auto", "faster-whisper", "faster_whisper"):
-            try:
-                from faster_whisper import WhisperModel
+    # int8 is the smaller, faster export for CPUs. GPUs run the full-precision model.
+    model = onnx_asr.load_model(
+        SPEECH_MODEL, quantization=None if use_gpu else "int8", providers=providers
+    )
+    vad = onnx_asr.load_vad("silero", providers=["CPUExecutionProvider"])
+    return model.with_timestamps().with_vad(
+        vad, max_speech_duration_s=20, min_silence_duration_ms=300, speech_pad_ms=100
+    )
 
-                safe_print(
-                    f"Loading Faster-Whisper model: '{WHISPER_MODEL}' on {device.upper()} (compute_type={compute_type})..."
-                )
-                model = WhisperModel(
-                    WHISPER_MODEL,
-                    device=device,
-                    compute_type=compute_type,
-                    download_root=model_dir,
-                )
-                _model_entry = ("faster_whisper", model, device)
-                loaded = True
-                safe_print("Faster-Whisper model loaded successfully.")
-            except Exception as e:
-                if WHISPER_BACKEND in ("faster-whisper", "faster_whisper"):
-                    safe_print(f"Faster-Whisper load failed: {e}")
-                    raise
-                safe_print(
-                    f"Faster-Whisper not available ({e}). Falling back to standard Whisper..."
-                )
 
-        # 2. Fallback to standard OpenAI Whisper
-        if not loaded:
-            import whisper
+def _words(result) -> list[dict]:
+    """Join tokens into words with times measured from the start of the audio file."""
+    tokens = result.tokens or []
+    starts = result.timestamps or []
+    ends = result.end_timestamps or [None] * len(tokens)
+    words = []
+    for token, start, end in zip(tokens, starts, ends, strict=True):
+        if not token.strip():
+            continue
+        begin = result.start + start
+        finish = result.start + (start + LAST_TOKEN_SECONDS if end is None else end)
+        finish = min(max(finish, begin), max(result.end, begin))
+        if words and not token.startswith((" ", "\u2581")):
+            words[-1]["text"] += token
+            words[-1]["end"] = finish
+        else:
+            words.append({"start": begin, "end": finish, "text": token.lstrip(" \u2581")})
+    return words
 
-            safe_print(f"Loading standard Whisper model: '{WHISPER_MODEL}' on {device.upper()}...")
-            model_path = os.path.join(model_dir, f"{WHISPER_MODEL}.pt")
-            target = model_path if os.path.exists(model_path) else WHISPER_MODEL
-            model = whisper.load_model(
-                target,
-                download_root=model_dir,
-                in_memory=False,
-                device=device,
-            )
-            _model_entry = ("whisper", model, device)
-            safe_print("Standard Whisper model loaded.")
 
-    return _model_entry
+def _sentences(words: list[dict]) -> list[list[dict]]:
+    """Split at sentence ends, long pauses, or the length limit."""
+    groups = []
+    for word in words:
+        current = groups[-1] if groups else None
+        if (
+            current is None
+            or _SENTENCE_END.search(current[-1]["text"])
+            or word["start"] - current[-1]["end"] > MAX_PAUSE_SECONDS
+            or word["end"] - current[0]["start"] > MAX_SEGMENT_SECONDS
+        ):
+            groups.append([word])
+        else:
+            current.append(word)
+    return groups
 
 
 def transcribe_chunk(chunk_path: str, chunk_offset: float) -> list[dict]:
-    """Transcribe one English audio chunk with Faster-Whisper or standard Whisper."""
-    engine_type, model, device = load_model()
+    """Transcribe one 16 kHz mono WAV file into sentence-sized segments."""
+    with wave.open(chunk_path, "rb") as audio:
+        if audio.getnframes() == 0:
+            return []
+
     segments = []
-
-    if engine_type == "faster_whisper":
-        segments_iter, _ = model.transcribe(
-            chunk_path,
-            language=WHISPER_LANGUAGE,
-            task="transcribe",
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 500},
-        )
-        for seg in segments_iter:
-            text = (
-                seg.text.strip()
-                if hasattr(seg, "text")
-                else getattr(seg, "get", lambda k, d="": "")("text", "").strip()
-            )
-            if not text:
-                continue
-            start_time = seg.start if hasattr(seg, "start") else seg.get("start", 0.0)
-            end_time = seg.end if hasattr(seg, "end") else seg.get("end", start_time)
+    for result in load_model().recognize(chunk_path):
+        for sentence in _sentences(_words(result)):
             segments.append(
                 {
-                    "start": round(chunk_offset + float(start_time), 2),
-                    "end": round(chunk_offset + float(end_time), 2),
-                    "text": text,
+                    "start": round(chunk_offset + sentence[0]["start"], 2),
+                    "end": round(chunk_offset + sentence[-1]["end"], 2),
+                    "text": " ".join(word["text"] for word in sentence),
                 }
             )
-    else:
-        use_fp16 = device == "cuda"
-        result = model.transcribe(
-            chunk_path, language=WHISPER_LANGUAGE, task="transcribe", fp16=use_fp16
-        )
-        for seg in result.get("segments", []):
-            text = seg.get("text", "").strip()
-            if not text:
-                continue
-            segments.append(
-                {
-                    "start": round(chunk_offset + float(seg["start"]), 2),
-                    "end": round(chunk_offset + float(seg["end"]), 2),
-                    "text": text,
-                }
-            )
-
     return segments
 
 
-def unload_transcribers():
-    """Release Whisper models from memory so Ollama has full RAM/VRAM for LLM generation."""
-    global _model_entry
-    _model_entry = None
-
+def unload_transcribers() -> None:
+    """Free the speech model's memory."""
+    load_model.cache_clear()
     gc.collect()
-    try:
-        import torch
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
+
+def _read_cache(cache_file: str, chunk_path: str) -> list[dict] | None:
+    """Return a saved transcript only when it is newer than its audio."""
+    try:
+        if os.path.getmtime(cache_file) < os.path.getmtime(chunk_path):
+            return None
+        with open(cache_file, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
 def transcribe_all(wav_chunks: list[dict]) -> list[dict]:
     """Transcribe all audio chunks and return one flat, time-ordered list of segments."""
-    safe_print(f"Transcribing English speech with Whisper ({WHISPER_MODEL}).")
-
     all_segments = []
     total_chunks = len(wav_chunks)
 
     for i, chunk in enumerate(wav_chunks, start=1):
-        cache_file = f"{chunk['path']}.{WHISPER_LANGUAGE}.json"
-        if os.path.exists(cache_file):
-            try:
-                with open(cache_file, encoding="utf-8") as f:
-                    segments = json.load(f)
-                safe_print(f"Loaded cached transcript for chunk {i}/{total_chunks}.")
-                all_segments.extend(segments)
-                continue
-            except Exception:
-                pass
-
-        safe_print(f"Transcribing chunk {i}/{total_chunks}...")
-
-        segments = transcribe_chunk(chunk["path"], chunk["offset"])
-
-        try:
+        cache_file = f"{chunk['path']}.{CACHE_SUFFIX}"
+        segments = _read_cache(cache_file, chunk["path"])
+        if segments is None:
+            safe_print(f"Transcribing part {i}/{total_chunks}...")
+            segments = transcribe_chunk(chunk["path"], chunk["offset"])
             with open(cache_file, "w", encoding="utf-8") as f:
                 json.dump(segments, f, ensure_ascii=False)
-        except Exception:
-            pass
-
+        else:
+            safe_print(f"Loaded saved transcript for part {i}/{total_chunks}.")
         all_segments.extend(segments)
 
-    # Free model from RAM/VRAM so Ollama has full memory for LLM generation
     unload_transcribers()
-
     safe_print("Transcription completed.")
     return all_segments
 

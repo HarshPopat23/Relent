@@ -30,7 +30,7 @@ graph TB
     end
 
     subgraph Speech["Speech-To-Text Engine"]
-        Whisper["Faster-Whisper / OpenAI Whisper (English)"]
+        Whisper["Parakeet TDT 0.6B v2 + Silero VAD"]
         TranscriptMerge["Segment Assembler & Cache"]
     end
 
@@ -62,18 +62,18 @@ graph TB
 ### A. Ingestion & Audio Normalization (`utils/audio_processor.py`)
 1. **Source Parsing**: Accepts a single YouTube URL (via `youtube_url`) or a local audio/video file inside `RELENT_MEDIA_ROOT` on the API, while streaming uploads into `downloads/` under a server-generated filename.
 2. **Download & Extraction**: Uses `yt-dlp` to download the combined MP4 container and saves it into `downloads/`.
-3. **Format Standardization**: Uses `pydub` and `static_ffmpeg` to resample the audio track to **mono 16 kHz WAV** (`_converted.wav`), which is optimal for Whisper's acoustic feature extractor.
+3. **Format Standardization**: Uses FFmpeg (via `utils/ffmpeg.py` and `static_ffmpeg`) to resample the audio track to **mono 16 kHz WAV** (`_converted.wav`), which is optimal for Whisper's acoustic feature extractor.
 4. **Time-Preserving Audio Chunking**: Splits large files into 10-minute blocks (`_converted.wav_chunk_i.wav`) while recording each chunk's absolute `start_offset` in seconds. This ensures long videos (hours long) do not exceed memory limits while allowing sub-second segment timestamp remapping.
 
 ---
 
 ### B. Transcription & Multi-Engine Routing (`core/transcriber.py`)
-1. **Model Cache**: Loads Whisper weights into memory once (`whisper.load_model()`).
+1. **Model Cache**: Loads Parakeet TDT 0.6B v2 and Silero VAD once via `onnx-asr` (`@lru_cache`).
 2. **Timestamp Normalization**: For each detected speech segment, converts chunk-relative timestamps into global video timestamps:
    $$\text{global\_start} = \text{chunk\_offset} + \text{segment\_start}$$
    $$\text{global\_end} = \text{chunk\_offset} + \text{segment\_end}$$
 3. **English Transcription**:
-   - Uses Faster-Whisper (default `large-v3`) with `language="en"`, falling back to standard OpenAI Whisper if unavailable.
+   - Uses `nemo-parakeet-tdt-0.6b-v2` with Silero VAD (`int8` on CPU, full precision on CUDA) and groups tokens into sentence-sized segments.
 4. **Segment Caching**: Produces structured segment objects:
    ```json
    {

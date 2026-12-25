@@ -3,14 +3,14 @@
 # 🎬 Relent AI
 
 ### **Open-Source Neural Video Intelligence & AI Highlight Reel Studio**
-*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — all AI processing runs locally with Ollama, Whisper & FFmpeg. YouTube links and first-time model downloads require internet access.*
+*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — all AI processing runs locally with Ollama, Parakeet & FFmpeg. The first run downloads the speech models; later runs work offline.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://python.org)
+[![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://python.org)
 [![React: 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
 [![Starlette](https://img.shields.io/badge/Backend-Starlette-009688?logo=python&logoColor=white)](https://www.starlette.io)
 [![Ollama: Local AI](https://img.shields.io/badge/Ollama-Local%20LLM-black?logo=ollama)](https://ollama.com)
-[![OpenAI Whisper](https://img.shields.io/badge/Whisper-Speech%20to%20Text-412991?logo=openai)](https://github.com/openai/whisper)
+[![Parakeet STT](https://img.shields.io/badge/Parakeet-Speech%20to%20Text-76B900?logo=nvidia&logoColor=white)](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Clipping-007808?logo=ffmpeg)](https://ffmpeg.org)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
@@ -33,14 +33,14 @@ Relent supports English speech only. Other languages will give unreliable transc
 | Capability | Description |
 | :--- | :--- |
 | 📥 **Universal Ingestion** | One-click processing for **YouTube links**, local audio/video files inside `RELENT_MEDIA_ROOT` (`.mp4`, `.mov`, `.mkv`, `.mp3`, `.wav`), or drag-and-drop web uploads. |
-| 🎙️ **Whisper Transcription** | English speech-to-text powered by **Faster-Whisper (Large-v3)** with standard OpenAI Whisper fallback. |
+| 🎙️ **Parakeet Transcription** | English speech-to-text powered by **NVIDIA Parakeet TDT 0.6B v2** with **Silero VAD** via ONNX Runtime. |
 | 🧠 **Hierarchical Intelligence** | Defaults to **`qwen2.5:3b-instruct`** via local Ollama (with larger models and an optional fallback configurable through `.env`). |
 | 💬 **Interactive RAG Terminal** | Ask questions and chat directly with your video using semantic vector retrieval without hallucination. |
 | 🎬 **AI Reel Studio** | Automatically cuts, trims, and concatenates exact video segments matching user prompt duration (e.g. *"2-minute product summary reel"*). |
 | 📄 **Multi-Format Export** | Download intelligence reports in **PDF**, **Markdown**, or plain text formats. |
 | 🎨 **Dual User Interfaces** | Modern Cyberpunk/Glassmorphic **React + Vite App** (`http://127.0.0.1:5173`) and a standalone **Streamlit Dashboard** (`http://127.0.0.1:8501`). |
 | 💻 **Scriptable CLI** | Fully scriptable command-line interface (`relent-ai`) with JSON export for CI/CD and automation pipelines. |
-| 🔒 **Local-First & Private** | All AI processing runs locally on your own hardware via Ollama and local Whisper models. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). YouTube links and first-time model downloads require internet access. |
+| 🔒 **Local-First & Private** | All AI processing runs locally on your own hardware via Ollama and Parakeet/Silero VAD ONNX models. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). The first run downloads the speech models; later runs work offline. |
 
 ---
 
@@ -55,7 +55,7 @@ flowchart TD
     end
 
     subgraph TRANSCRIPTION["2. Speech-to-Text Engine"]
-        D --> E[Faster-Whisper / OpenAI Whisper (English)]
+        D --> E[Parakeet TDT 0.6B v2 + Silero VAD]
         E --> H[Timestamped Segments JSON]
     end
 
@@ -88,9 +88,11 @@ flowchart TD
 ## 🚀 Quickstart
 
 ### Prerequisites
-- **Python 3.10+**
+- **Python 3.11+**
 - **Node.js 22.12+** & **npm** (for the React UI and yt-dlp's YouTube downloads)
 - **Ollama**: [Download & Install Ollama](https://ollama.com)
+
+Speech recognition uses NVIDIA Parakeet TDT 0.6B v2, licensed under CC-BY-4.0. The first run downloads the speech models; later runs work offline. For optional NVIDIA GPU acceleration, uninstall `onnxruntime` and install `onnxruntime-gpu` (do not install both).
 
 ### 1. Clone & Setup Environment
 ```bash

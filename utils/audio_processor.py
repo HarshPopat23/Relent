@@ -1,5 +1,8 @@
 import os
 import sys
+import wave
+
+from utils.ffmpeg import ffmpeg_path, run_ffmpeg
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -18,36 +21,6 @@ def safe_print(text: str = "") -> None:
             print(str(text).encode(encoding, errors="replace").decode(encoding, errors="replace"))
         except Exception:
             pass
-
-
-_ffmpeg_configured = False
-_ffmpeg_dir = ""
-
-
-def _ensure_ffmpeg() -> tuple[str, str]:
-    """Ensure ffmpeg and ffprobe are resolved and configured for pydub."""
-    global _ffmpeg_configured, _ffmpeg_dir
-    if not _ffmpeg_configured:
-        try:
-            import static_ffmpeg
-
-            ffmpeg_path, ffprobe_path = (
-                static_ffmpeg.run.get_or_fetch_platform_executables_else_raise()
-            )
-            _ffmpeg_dir = os.path.dirname(ffmpeg_path)
-            if _ffmpeg_dir not in os.environ.get("PATH", ""):
-                os.environ["PATH"] += os.pathsep + _ffmpeg_dir
-
-            from pydub import AudioSegment
-
-            AudioSegment.converter = ffmpeg_path
-            AudioSegment.ffprobe = ffprobe_path
-            _ffmpeg_configured = True
-            return ffmpeg_path, ffprobe_path
-        except Exception:
-            _ffmpeg_configured = True
-            return "ffmpeg", "ffprobe"
-    return "ffmpeg", "ffprobe"
 
 
 DOWNLOAD_DIR = "downloads"
@@ -71,7 +44,6 @@ def download_youtube_video(url: str) -> str:
     """Download one finished YouTube video as MP4 and return its path."""
     import yt_dlp
 
-    _ensure_ffmpeg()
     rejected = []
 
     def reject_unfinished(info, *, incomplete):
@@ -93,8 +65,8 @@ def download_youtube_video(url: str) -> str:
         "match_filter": reject_unfinished,
         "socket_timeout": 20,
     }
-    if _ffmpeg_dir:
-        ydl_opts["ffmpeg_location"] = _ffmpeg_dir
+    if os.path.dirname(ffmpeg_path()):
+        ydl_opts["ffmpeg_location"] = os.path.dirname(ffmpeg_path())
     # Use the system certificates when the user configured a custom CA.
     if os.getenv("SSL_CERT_FILE") or os.getenv("SSL_CERT_DIR"):
         ydl_opts["compat_opts"] = {"no-certifi"}
@@ -126,44 +98,52 @@ def download_youtube_video(url: str) -> str:
 
 
 def convert_to_wav(input_path: str) -> str:
-    """Convert any local audio/video file to mono 16 kHz WAV (for transcription only)."""
+    """Extract mono 16 kHz audio with FFmpeg. Reuse the result while the source is unchanged."""
     if not os.path.exists(input_path):
         raise FileNotFoundError(f"Local file not found: {input_path}")
 
     output_path = os.path.splitext(input_path)[0] + "_converted.wav"
-    if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+    if os.path.exists(output_path) and os.path.getmtime(output_path) >= os.path.getmtime(
+        input_path
+    ):
         return output_path
 
-    _ensure_ffmpeg()
-    from pydub import AudioSegment
-
-    audio = AudioSegment.from_file(input_path)
-    audio = audio.set_channels(1).set_frame_rate(16000)
-    audio.export(output_path, format="wav")
-
+    # Write to a temporary name, so an interrupted run never leaves a broken file behind.
+    partial_path = output_path + ".partial"
+    try:
+        run_ffmpeg(
+            ["-i", input_path, "-map", "0:a:0", "-ac", "1", "-ar", "16000"]
+            + ["-c:a", "pcm_s16le", "-f", "wav", partial_path],
+            "Could not read audio from this file. Check that it has a sound track.",
+        )
+        os.replace(partial_path, output_path)
+    finally:
+        if os.path.exists(partial_path):
+            os.remove(partial_path)
     return output_path
 
 
 def chunk_audio_with_offsets(wav_path: str, chunk_minutes: int = 10) -> list[dict]:
-    """Split a WAV file into chunks, tracking each chunk's start offset (in seconds)
-    within the FULL audio. This offset is what lets us convert a Whisper timestamp
-    (which is relative to the chunk) back into a timestamp relative to the whole video.
+    """Split a WAV file at exact sample positions.
+
+    Each offset converts a time inside a chunk back to a time in the full video.
     """
-    _ensure_ffmpeg()
-    from pydub import AudioSegment
-
-    audio = AudioSegment.from_wav(wav_path)
-    chunk_ms = chunk_minutes * 60 * 1000
-
     chunks = []
-
-    for i, start in enumerate(range(0, len(audio), chunk_ms)):
-        chunk_path = f"{wav_path}_chunk_{i}.wav"
-        if not os.path.exists(chunk_path) or os.path.getsize(chunk_path) == 0:
-            chunk = audio[start : start + chunk_ms]
-            chunk.export(chunk_path, format="wav")
-        chunks.append({"path": chunk_path, "offset": start / 1000.0})
-
+    with wave.open(wav_path, "rb") as source:
+        rate = source.getframerate()
+        frames_per_chunk = chunk_minutes * 60 * rate
+        for index, start in enumerate(range(0, source.getnframes(), frames_per_chunk)):
+            chunk_path = f"{wav_path}_chunk_{index}.wav"
+            source.setpos(start)
+            frames = source.readframes(frames_per_chunk)
+            is_current = os.path.exists(chunk_path) and os.path.getmtime(
+                chunk_path
+            ) >= os.path.getmtime(wav_path)
+            if not is_current:
+                with wave.open(chunk_path, "wb") as chunk:
+                    chunk.setparams(source.getparams())
+                    chunk.writeframes(frames)
+            chunks.append({"path": chunk_path, "offset": start / rate})
     return chunks
 
 

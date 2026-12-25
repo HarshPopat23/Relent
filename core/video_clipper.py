@@ -1,23 +1,7 @@
 import os
-import subprocess
 import uuid
 
-_ffmpeg_path = None
-
-
-def get_ffmpeg_path() -> str:
-    """Resolve ffmpeg binary path lazily from static_ffmpeg or system PATH."""
-    global _ffmpeg_path
-    if _ffmpeg_path is None:
-        try:
-            import static_ffmpeg
-
-            ffmpeg_path, _ = static_ffmpeg.run.get_or_fetch_platform_executables_else_raise()
-            _ffmpeg_path = ffmpeg_path
-        except Exception:
-            _ffmpeg_path = "ffmpeg"
-    return _ffmpeg_path
-
+from utils.ffmpeg import run_ffmpeg
 
 CLIP_DIR = "clips"
 REEL_DIR = "reels"
@@ -45,9 +29,7 @@ def _cut_clip(video_path: str, start: float, end: float, out_path: str) -> None:
     """Cut exactly [start, end] out of the source video. Padding is applied by the caller."""
     duration = max(0.4, end - start)
 
-    cmd = [
-        get_ffmpeg_path(),
-        "-y",
+    arguments = [
         "-ss",
         f"{start:.3f}",
         "-i",
@@ -71,7 +53,7 @@ def _cut_clip(video_path: str, start: float, end: float, out_path: str) -> None:
         out_path,
     ]
 
-    subprocess.run(cmd, check=True, capture_output=True)
+    run_ffmpeg(arguments, "Could not cut this clip.")
 
 
 def _concat_clips(clip_paths: list[str], out_path: str) -> None:
@@ -84,9 +66,7 @@ def _concat_clips(clip_paths: list[str], out_path: str) -> None:
             normalized_path = os.path.abspath(path).replace("\\", "/")
             f.write(f"file '{normalized_path}'\n")
 
-    cmd = [
-        get_ffmpeg_path(),
-        "-y",
+    arguments = [
         "-f",
         "concat",
         "-safe",
@@ -99,7 +79,7 @@ def _concat_clips(clip_paths: list[str], out_path: str) -> None:
     ]
 
     try:
-        subprocess.run(cmd, check=True, capture_output=True)
+        run_ffmpeg(arguments, "Could not join the clips.")
     finally:
         if os.path.exists(list_file):
             os.remove(list_file)

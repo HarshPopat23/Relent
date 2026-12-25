@@ -15,7 +15,7 @@ Checks backend status, connected LLM model, and active video state.
   "status": "online",
   "model": "qwen2.5:3b-instruct",
   "fallback_model": "",
-  "whisper_model": "large-v3",
+  "speech_model": "nemo-parakeet-tdt-0.6b-v2",
   "base_url": "http://localhost:11434",
   "has_active_video": true
 }
