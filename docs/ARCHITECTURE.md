@@ -30,7 +30,7 @@ graph TB
     end
 
     subgraph Speech["Speech-To-Text Engine"]
-        Whisper["Faster-Whisper / OpenAI Whisper (English)"]
+        Whisper["Parakeet TDT 0.6B v2 + Silero VAD"]
         TranscriptMerge["Segment Assembler & Cache"]
     end
 
@@ -68,12 +68,12 @@ graph TB
 ---
 
 ### B. Transcription & Multi-Engine Routing (`core/transcriber.py`)
-1. **Model Cache**: Loads Whisper weights into memory once (`whisper.load_model()`).
+1. **Model Cache**: Loads Parakeet TDT 0.6B v2 and Silero VAD once via `onnx-asr` (`@lru_cache`).
 2. **Timestamp Normalization**: For each detected speech segment, converts chunk-relative timestamps into global video timestamps:
    $$\text{global\_start} = \text{chunk\_offset} + \text{segment\_start}$$
    $$\text{global\_end} = \text{chunk\_offset} + \text{segment\_end}$$
 3. **English Transcription**:
-   - Uses Faster-Whisper (default `large-v3`) with `language="en"`, falling back to standard OpenAI Whisper if unavailable.
+   - Uses `nemo-parakeet-tdt-0.6b-v2` with Silero VAD (`int8` on CPU, full precision on CUDA) and groups tokens into sentence-sized segments.
 4. **Segment Caching**: Produces structured segment objects:
    ```json
    {

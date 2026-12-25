@@ -43,7 +43,7 @@ cd Relent
 
 ### 2. Backend Setup
 
-Relent AI requires **Python 3.10+** and [Ollama](https://ollama.com).
+Relent AI requires **Python 3.11+** and [Ollama](https://ollama.com).
 
 ```bash
 # 1. Create a virtual environment

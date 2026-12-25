@@ -13,7 +13,7 @@ relent-ai/
 │   ├── rag_engine.py           # Chroma retrieval & LangChain LCEL RAG chains
 │   ├── script_generator.py     # Prompt-driven segment selection & duration constraints
 │   ├── summarizer.py           # Map-Reduce chunking & hierarchical summarization
-│   ├── transcriber.py          # Faster-Whisper & OpenAI Whisper transcription (English)
+│   ├── transcriber.py          # Parakeet TDT 0.6B v2 + Silero VAD transcription (English)
 │   ├── vector_store.py         # Chroma database management & embeddings
 │   └── video_clipper.py        # FFmpeg loss-free trimming & concat demuxing
 ├── utils/                      # Helper libraries & media processors
@@ -36,7 +36,7 @@ relent-ai/
 
 ## 💻 Local Environment Setup
 
-1. **Python 3.10+ Virtual Environment**:
+1. **Python 3.11+ Virtual Environment**:
    ```bash
    python -m venv .venv
    source .venv/bin/activate  # On Windows: .\.venv\Scripts\activate

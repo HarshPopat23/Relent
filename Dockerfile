@@ -11,12 +11,13 @@ COPY frontend/ ./
 RUN npm run build
 
 # --- Stage 2: Python Backend Runtime ---
-FROM python:3.10-slim AS runtime
+FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DEBIAN_FRONTEND=noninteractive \
-    HOST=0.0.0.0
+    HOST=0.0.0.0 \
+    HF_HOME=/app/models
 
 WORKDIR /app
 
@@ -39,7 +40,7 @@ COPY . .
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
 # Create necessary directories
-RUN mkdir -p downloads clips reels media vector_db whisper_models
+RUN mkdir -p downloads clips reels media vector_db models
 
 EXPOSE 8000
 

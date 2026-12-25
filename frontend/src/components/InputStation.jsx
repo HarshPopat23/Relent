@@ -59,7 +59,7 @@ export default function InputStation({ onProcess, isProcessing }) {
           Drop in any video, <span className="text-gradient-cyan">unlock instant intelligence.</span>
         </h2>
         <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>
-          Speech-to-text with Whisper, automated summaries, key decision extraction, and instant reel generator.
+          Speech-to-text with Parakeet, automated summaries, key decision extraction, and instant reel generator.
         </p>
       </div>
 

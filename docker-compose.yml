@@ -35,7 +35,6 @@ services:
       - OLLAMA_BASE_URL=http://ollama:11434
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:3b-instruct}
       - OLLAMA_FALLBACK_MODEL=${OLLAMA_FALLBACK_MODEL:-}
-      - WHISPER_MODEL=${WHISPER_MODEL:-large-v3}
       - RELENT_MEDIA_ROOT=/app/media
     volumes:
       - ./downloads:/app/downloads
@@ -43,7 +42,7 @@ services:
       - ./reels:/app/reels
       - ./media:/app/media
       - ./vector_db:/app/vector_db
-      - ./whisper_models:/app/whisper_models
+      - ./models:/app/models
     depends_on:
       ollama:
         condition: service_healthy

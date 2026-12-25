@@ -1,14 +1,15 @@
 """Unit tests for core/transcriber.py."""
 
+import json
+import os
+import wave
 from unittest.mock import MagicMock, patch
 
-from core.transcriber import (
-    get_device_and_compute_type,
-    segments_to_text,
-    transcribe_all,
-    transcribe_chunk,
-    unload_transcribers,
-)
+import pytest
+from onnx_asr.adapters import TimestampedSegmentResult
+
+from core import transcriber
+from core.transcriber import segments_to_text, transcribe_all, transcribe_chunk, unload_transcribers
 
 
 def test_segments_to_text_concatenation(sample_segments):
@@ -29,95 +30,108 @@ def test_unload_transcribers():
     unload_transcribers()
 
 
-def test_get_device_and_compute_type_cpu():
-    """Verify CPU fallback produces cpu device and int8 compute type by default."""
-    with patch("torch.cuda.is_available", return_value=False):
-        device, compute_type = get_device_and_compute_type()
-        assert device == "cpu"
-        assert compute_type in ("int8", "")
-
-
-def test_get_device_and_compute_type_cuda():
-    """Verify CUDA auto-detection produces cuda device and float16 compute type."""
-    with patch("torch.cuda.is_available", return_value=True):
-        device, compute_type = get_device_and_compute_type()
-        assert device == "cuda"
-        assert compute_type in ("float16", "int8_float16")
-
-
-@patch("core.transcriber.load_model")
-def test_transcribe_chunk_whisper_faster_whisper(mock_load_model):
-    """Verify faster_whisper generator output parsing with timestamp offsets."""
-
-    class MockSegment:
-        def __init__(self, start, end, text):
-            self.start = start
-            self.end = end
-            self.text = text
-
-    mock_fw_model = MagicMock()
-    mock_fw_model.transcribe.return_value = (
-        [
-            MockSegment(0.5, 3.2, "Faster Whisper test transcription."),
-            MockSegment(3.5, 6.0, "Second chunk segment."),
-        ],
-        MagicMock(),
+def speech(start, end, tokens, ends=True):
+    """Build a real onnx-asr result from (token, start, end) rows."""
+    return TimestampedSegmentResult(
+        start=start,
+        end=end,
+        text="".join(row[0] for row in tokens).strip(),
+        timestamps=[row[1] for row in tokens],
+        tokens=[row[0] for row in tokens],
+        end_timestamps=[row[2] for row in tokens] if ends else None,
     )
-    mock_load_model.return_value = ("faster_whisper", mock_fw_model, "cpu")
-
-    segments = transcribe_chunk("test_chunk.wav", chunk_offset=100.0)
-    assert len(segments) == 2
-    assert segments[0]["start"] == 100.5
-    assert segments[0]["end"] == 103.2
-    assert segments[0]["text"] == "Faster Whisper test transcription."
-    assert segments[1]["start"] == 103.5
-    assert mock_fw_model.transcribe.call_args.kwargs["language"] == "en"
 
 
-@patch("core.transcriber.load_model")
-def test_transcribe_chunk_whisper_standard_fallback(mock_load_model):
-    """Verify standard whisper dictionary output parsing with timestamp offsets."""
-    mock_whisper_model = MagicMock()
-    mock_whisper_model.transcribe.return_value = {
-        "segments": [
-            {"start": 1.0, "end": 4.0, "text": "Standard Whisper fallback."},
-        ]
-    }
-    mock_load_model.return_value = ("whisper", mock_whisper_model, "cpu")
-
-    segments = transcribe_chunk("test_chunk.wav", chunk_offset=50.0)
-    assert len(segments) == 1
-    assert segments[0]["start"] == 51.0
-    assert segments[0]["end"] == 54.0
-    assert segments[0]["text"] == "Standard Whisper fallback."
-    assert mock_whisper_model.transcribe.call_args.kwargs["language"] == "en"
+@pytest.fixture
+def audio(tmp_path):
+    path = tmp_path / "chunk.wav"
+    with wave.open(str(path), "wb") as target:
+        target.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        target.writeframes(b"\0\0" * 16000)
+    return path
 
 
-@patch("os.path.exists", return_value=False)
-@patch("builtins.open", create=True)
-@patch("core.transcriber.transcribe_chunk")
-def test_transcribe_all(mock_transcribe, mock_open, mock_exists):
-    """Verify transcribe_all loops through all wav chunks and collects segments."""
-    mock_transcribe.return_value = [{"start": 0.0, "end": 10.0, "text": "Segment 1"}]
+def run(audio, results, offset=0.0):
+    model = MagicMock()
+    model.recognize.return_value = iter(results)
+    with patch("core.transcriber.load_model", return_value=model):
+        return transcribe_chunk(str(audio), offset)
 
-    wav_chunks = [
-        {"path": "dummy_test_chunk_0.wav", "offset": 0.0},
-        {"path": "dummy_test_chunk_1.wav", "offset": 600.0},
+
+def test_tokens_become_sentences_with_full_video_times(audio):
+    result = speech(
+        10.0,
+        16.0,
+        [
+            (" Ac", 0.0, 0.2),
+            ("ids", 0.2, 0.5),
+            (" donate", 0.6, 1.0),
+            (" 3", 1.1, 1.2),
+            (".", 1.2, 1.25),
+            ("5", 1.25, 1.4),
+            (" protons", 1.5, 2.0),
+            (".", 2.0, 2.1),
+            (" Bases", 2.4, 2.9),
+            (" accept", 3.0, 3.4),
+        ],
+    )
+    assert run(audio, [result], offset=600.0) == [
+        {"start": 610.0, "end": 612.1, "text": "Acids donate 3.5 protons."},
+        {"start": 612.4, "end": 613.4, "text": "Bases accept"},
     ]
 
-    segments = transcribe_all(wav_chunks)
+
+def test_long_pause_and_long_speech_are_split(audio):
+    paused = speech(0.0, 5.0, [(" one", 0.0, 0.4), (" two", 2.0, 2.4)])
+    assert [s["text"] for s in run(audio, [paused])] == ["one", "two"]
+
+    steady = speech(0.0, 20.0, [(f" w{i}", i * 0.5, i * 0.5 + 0.5) for i in range(40)])
+    segments = run(audio, [steady])
     assert len(segments) == 2
-    assert mock_transcribe.call_count == 2
+    assert all(s["end"] - s["start"] <= transcriber.MAX_SEGMENT_SECONDS for s in segments)
+    assert segments_to_text(segments).split() == [f"w{i}" for i in range(40)]
 
 
-def test_old_language_caches_are_not_reused(tmp_path):
-    """Transcripts made before English was fixed may hold another language."""
-    chunk = tmp_path / "chunk.wav"
-    for old in ("english", "hinglish", "hindi"):
-        (tmp_path / f"chunk.wav.{old}.json").write_text('[{"start": 0, "end": 1, "text": "old"}]')
+def test_missing_end_times_stay_inside_the_speech(audio):
+    result = speech(1.0, 2.0, [(" Hi", 0.0, None), (" there", 0.9, None)], ends=False)
+    [segment] = run(audio, [result])
+    assert (segment["start"], segment["end"]) == (1.0, 2.0)
+
+
+def test_silence_and_empty_audio_give_no_segments(audio, tmp_path):
+    assert run(audio, []) == []
+    empty = tmp_path / "empty.wav"
+    with wave.open(str(empty), "wb") as target:
+        target.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+    assert transcribe_chunk(str(empty), 0.0) == []
+
+
+def test_model_is_loaded_for_the_available_hardware():
+    for gpu, quantization in ((False, "int8"), (True, None)):
+        providers = ["CPUExecutionProvider"] + (["CUDAExecutionProvider"] if gpu else [])
+        transcriber.load_model.cache_clear()
+        with (
+            patch("onnxruntime.get_available_providers", return_value=providers),
+            patch("onnx_asr.load_model") as load,
+            patch("onnx_asr.load_vad"),
+        ):
+            transcriber.load_model()
+        assert load.call_args.args == ("nemo-parakeet-tdt-0.6b-v2",)
+        assert load.call_args.kwargs["quantization"] == quantization
+        assert ("CUDAExecutionProvider" in load.call_args.kwargs["providers"]) is gpu
+    transcriber.load_model.cache_clear()
+
+
+def test_saved_transcripts_are_reused_only_while_current(audio):
+    chunks = [{"path": str(audio), "offset": 0.0}]
     fresh = [{"start": 0.0, "end": 1.0, "text": "new"}]
+    old = audio.with_name("chunk.wav.en.json")
+    old.write_text(json.dumps([{"start": 0, "end": 1, "text": "from Whisper"}]))
     with patch("core.transcriber.transcribe_chunk", return_value=fresh) as transcribe:
-        wav_chunks = [{"path": str(chunk), "offset": 0.0}]
-        assert transcribe_all(wav_chunks) == fresh
-        assert transcribe_all(wav_chunks) == fresh
-    transcribe.assert_called_once()
+        assert transcribe_all(chunks) == fresh
+        assert transcribe_all(chunks) == fresh
+        assert transcribe.call_count == 1
+        later = os.path.getmtime(audio) + 60
+        os.utime(audio, (later, later))
+        transcribe_all(chunks)
+        assert transcribe.call_count == 2

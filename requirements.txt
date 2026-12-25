@@ -7,9 +7,9 @@
 yt-dlp[default]>=2026.1.1
 static-ffmpeg>=2.5
 
-# -- Speech-to-Text (Faster-Whisper int8 & OpenAI Whisper) --
-faster-whisper>=1.0.0
-openai-whisper>=20231117
+# -- Speech-to-Text (Parakeet TDT 0.6B v2 + Silero VAD via ONNX Runtime) --
+onnx-asr[cpu,hub]>=0.13.0,<0.14
+onnxruntime>=1.18.1
 torch>=2.0.0
 
 # -- LLM & Agentic Orchestration (LangChain LCEL + Ollama) --
