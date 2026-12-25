@@ -1,5 +1,6 @@
 """Uploads, source playback, and the local-only boundary of the API."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -8,19 +9,34 @@ from starlette.testclient import TestClient
 import server
 
 
+def wait_for_job(client, job_id, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in {"done", "failed", "cancelled"}:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"Job {job_id} did not finish in time.")
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "DOWNLOAD_DIR", str(tmp_path))
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    monkeypatch.setattr(server, "DOWNLOAD_DIR", str(downloads))
     monkeypatch.setattr(
         server,
         "run_pipeline",
-        lambda source: {
+        lambda source, report=None, project_id="cli": {
+            "title": "Sample",
             "video_path": None if source.endswith(".mp3") else source,
             "segments": [],
+            "transcript": "",
         },
     )
-    monkeypatch.setattr(server, "session_state", dict.fromkeys(server.session_state))
-    with TestClient(server.app, base_url="http://127.0.0.1:8000") as test_client:
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as test_client:
+        test_client.downloads_dir = downloads
         yield test_client
 
 
@@ -28,32 +44,39 @@ def upload(client, name="../../lesson.MP4", content=b"0123456789"):
     return client.post("/api/process", files={"file": (name, content, "video/mp4")})
 
 
-def test_uploaded_video_plays_back_and_supports_seeking(client, tmp_path):
+def test_uploaded_video_plays_back_and_supports_seeking(client):
     response = upload(client)
-    assert response.status_code == 200, response.text
-    url = response.json()["video_url"]
+    assert response.status_code == 202, response.text
+    job = wait_for_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    project = client.get(f"/api/projects/{job['result']['project_id']}").json()
+    url = project["video_url"]
     assert client.get(url).content == b"0123456789"
     part = client.get(url, headers={"Range": "bytes=2-4"})
     assert (part.status_code, part.content) == (206, b"234")
     assert part.headers["content-type"] == "video/mp4"
-    [saved] = tmp_path.iterdir()
+    [saved] = client.downloads_dir.iterdir()
     assert saved.name.startswith("upload_") and saved.suffix == ".mp4"
 
 
-def test_only_the_active_source_is_served(client):
-    first = upload(client).json()["video_url"]
-    second = upload(client, content=b"new").json()["video_url"]
-    assert client.get(first).status_code == 404
-    assert client.get(second).content == b"new"
+def test_both_saved_projects_keep_their_own_video_playback(client):
+    job1 = wait_for_job(client, upload(client, content=b"first").json()["job_id"])
+    job2 = wait_for_job(client, upload(client, content=b"second").json()["job_id"])
+    url1 = client.get(f"/api/projects/{job1['result']['project_id']}").json()["video_url"]
+    url2 = client.get(f"/api/projects/{job2['result']['project_id']}").json()["video_url"]
+    assert client.get(url1).content == b"first"
+    assert client.get(url2).content == b"second"
 
 
 def test_audio_upload_has_no_player(client):
-    assert upload(client, name="talk.mp3").json()["video_url"] is None
+    job = wait_for_job(client, upload(client, name="talk.mp3").json()["job_id"])
+    project = client.get(f"/api/projects/{job['result']['project_id']}").json()
+    assert project["video_url"] is None
 
 
-def test_unsupported_upload_is_rejected_and_not_saved(client, tmp_path):
+def test_unsupported_upload_is_rejected_and_not_saved(client):
     assert upload(client, name="playlist.m3u8").status_code == 400
-    assert not list(Path(tmp_path).iterdir())
+    assert not list(Path(client.downloads_dir).iterdir())
 
 
 @pytest.fixture
@@ -71,8 +94,8 @@ def test_local_files_are_limited_to_the_media_folder(client, media_root):
     def process(source):
         return client.post("/api/process", json={"source": str(source)}).status_code
 
-    assert process("lesson.mp4") == 200
-    assert process(media_root / "lesson.mp4") == 200
+    assert process("lesson.mp4") == 202
+    assert process(media_root / "lesson.mp4") == 202
     for blocked in (
         media_root.parent / "outside.mp4",
         "../outside.mp4",
@@ -89,7 +112,7 @@ def test_only_youtube_links_are_downloaded(client):
     def process(source):
         return client.post("/api/process", json={"source": source}).status_code
 
-    assert process("https://youtu.be/abcdefghijk") == 200
+    assert process("https://youtu.be/abcdefghijk") == 202
     assert process("http://127.0.0.1:11434/api/tags") == 400
     assert process("https://example.com/video.mp4") == 400
 
@@ -97,7 +120,9 @@ def test_only_youtube_links_are_downloaded(client):
 @pytest.mark.parametrize("origin", ["https://evil.example", "null"])
 @pytest.mark.parametrize("content_type", ["application/json", "text/plain"])
 def test_other_websites_cannot_start_work(client, monkeypatch, origin, content_type):
-    monkeypatch.setattr(server, "run_pipeline", lambda *a: pytest.fail("pipeline must not run"))
+    monkeypatch.setattr(
+        server, "run_pipeline", lambda *a, **k: pytest.fail("pipeline must not run")
+    )
     response = client.post(
         "/api/process",
         content='{"source": "https://youtu.be/abcdefghijk"}',
@@ -125,12 +150,12 @@ def test_debug_is_off_by_default():
     assert server.app.debug is False
 
 
-def test_oversized_upload_is_refused_before_it_is_stored(client, monkeypatch, tmp_path):
+def test_oversized_upload_is_refused_before_it_is_stored(client, monkeypatch):
     monkeypatch.setattr(server, "MAX_UPLOAD_MB", 0)
     response = upload(client)
     assert response.status_code == 413
     assert "limit" in response.json()["error"]
-    assert not list(tmp_path.iterdir())
+    assert not list(client.downloads_dir.iterdir())
 
 
 def test_upload_page_accepts_the_same_files_as_the_server():

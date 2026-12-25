@@ -1,32 +1,16 @@
 """Integration and unit tests for server.py Starlette REST API endpoints."""
 
+import pytest
 from starlette.testclient import TestClient
 
-from server import app, clean_pdf_text, session_state
-
-try:
-    import pytest
-
-    fixture_dec = pytest.fixture(scope="module")
-except ImportError:
-
-    def fixture_dec(func):
-        return func
+from server import clean_pdf_text, create_app
 
 
-_client = None
-
-
-def get_client():
-    global _client
-    if _client is None:
-        _client = TestClient(app, base_url="http://127.0.0.1:8000")
-    return _client
-
-
-@fixture_dec
-def client():
-    return get_client()
+@pytest.fixture
+def client(tmp_path):
+    app = create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as test_client:
+        yield test_client
 
 
 def test_clean_pdf_text():
@@ -35,79 +19,77 @@ def test_clean_pdf_text():
     assert clean_pdf_text("a & b < c > d\ne") == "a &amp; b &lt; c &gt; d<br/>e"
 
 
-def test_api_health(client=None):
+def test_api_health(client):
     """Verify health endpoint response structure."""
-    client = client or get_client()
     response = client.get("/api/health")
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "online"
     assert "model" in data
+    assert "has_active_video" not in data
 
 
-def test_api_process_missing_source(client=None):
+def test_api_process_missing_source(client):
     """Verify validation error when no source is supplied."""
-    client = client or get_client()
     response = client.post("/api/process", json={})
     assert response.status_code == 400
     assert "error" in response.json()
 
 
-def test_api_chat_no_active_video(client=None):
-    """Verify chat returns error when no video is indexed."""
-    client = client or get_client()
-    session_state["result"] = None
-    response = client.post("/api/chat", json={"question": "Summarize this"})
-    assert response.status_code == 400
+def test_api_chat_missing_project(client):
+    """Verify chat returns 404 when the project does not exist."""
+    response = client.post("/api/projects/abc123/chat", json={"question": "Summarize this"})
+    assert response.status_code == 404
     assert "error" in response.json()
 
 
-def test_api_reel_no_active_video(client=None):
-    """Verify reel generation returns error when no video is processed."""
-    client = client or get_client()
-    session_state["result"] = None
-    response = client.post("/api/reel", json={"request": "2 min reel"})
-    assert response.status_code == 400
+def test_api_reel_missing_project(client):
+    """Verify reel generation returns 404 when the project does not exist."""
+    response = client.post("/api/projects/abc123/reel", json={"request": "2 min reel"})
+    assert response.status_code == 404
     assert "error" in response.json()
 
 
-def test_api_download_endpoints(client=None, sample_pipeline_result=None):
+def test_api_download_endpoints(client, sample_pipeline_result):
     """Verify download endpoints for various formats."""
-    client = client or get_client()
-    if sample_pipeline_result is None:
-        from tests.conftest import get_sample_pipeline_result
+    store = client.app.state.store
+    stored = {
+        "title": sample_pipeline_result["title"],
+        "subtitle": sample_pipeline_result["subtitle"],
+        "summary": sample_pipeline_result["summary"],
+        "action_items": sample_pipeline_result["action_items"],
+        "key_decisions": sample_pipeline_result["key_decisions"],
+        "open_questions": sample_pipeline_result["open_questions"],
+        "transcript": sample_pipeline_result["transcript"],
+        "segments": sample_pipeline_result["segments"],
+        "chat_history": [],
+        "clips": [],
+        "media": None,
+    }
+    project_id = store.create_project("Demo", None, stored, None)
 
-        sample_pipeline_result = get_sample_pipeline_result()
-
-    # Temporarily set mock result in session
-    session_state["result"] = sample_pipeline_result
-
-    # 1. Summary
-    res_summary = client.get("/api/download/summary")
+    res_summary = client.get(f"/api/projects/{project_id}/download/summary")
     assert res_summary.status_code == 200
     assert "Overview" in res_summary.text
 
-    # 2. Transcript
-    res_trans = client.get("/api/download/transcript")
+    res_trans = client.get(f"/api/projects/{project_id}/download/transcript")
     assert res_trans.status_code == 200
     assert "Welcome to Relent AI" in res_trans.text
 
-    # 3. Markdown
-    res_md = client.get("/api/download/markdown")
+    res_md = client.get(f"/api/projects/{project_id}/download/markdown")
     assert res_md.status_code == 200
     assert "# Relent AI Launch & Demo" in res_md.text
 
-    # 4. Unknown format
-    res_unknown = client.get("/api/download/unknown_format")
+    res_pdf = client.get(f"/api/projects/{project_id}/download/pdf")
+    assert res_pdf.status_code == 200
+    assert res_pdf.headers["content-type"] == "application/pdf"
+
+    res_unknown = client.get(f"/api/projects/{project_id}/download/unknown_format")
     assert res_unknown.status_code == 400
 
-    # Reset
-    session_state["result"] = None
 
-
-def test_api_serve_media_forbidden_and_not_found(client=None):
+def test_api_serve_media_forbidden_and_not_found(client):
     """Verify security forbidden and not found handlers on media endpoint."""
-    client = client or get_client()
     res_forbidden = client.get("/api/media/forbidden_folder/test.mp4")
     assert res_forbidden.status_code == 403
 

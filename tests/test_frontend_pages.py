@@ -1,5 +1,7 @@
 """The server serves the two built pages and returns timed transcript lines."""
 
+import time
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -38,12 +40,27 @@ def test_a_missing_or_unlisted_file_is_not_served(site):
     assert site.get("/secret.txt").status_code == 404
 
 
-def test_process_returns_timed_lines(monkeypatch):
+def test_process_returns_timed_lines(tmp_path, monkeypatch):
     line = {"id": 0, "start": 1.0, "end": 2.5, "text": "Hello."}
     monkeypatch.setattr(server, "resolve_source", lambda source: source)
     monkeypatch.setattr(
-        server, "run_pipeline", lambda source: {"segments": [line], "transcript": "Hello."}
+        server,
+        "run_pipeline",
+        lambda source, report=None, project_id="cli": {
+            "title": "Talk",
+            "segments": [line],
+            "transcript": "Hello.",
+        },
     )
-    client = TestClient(server.app, base_url="http://127.0.0.1:8000")
-    data = client.post("/api/process", json={"source": "talk.mp4"}).json()
-    assert data["segments"] == [{"start": 1.0, "end": 2.5, "text": "Hello."}]
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        job_id = client.post("/api/process", json={"source": "talk.mp4"}).json()["job_id"]
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            job = client.get(f"/api/jobs/{job_id}").json()
+            if job["status"] == "done":
+                break
+            time.sleep(0.02)
+        assert job["status"] == "done"
+        data = client.get(f"/api/projects/{job['result']['project_id']}").json()
+        assert data["segments"] == [{"start": 1.0, "end": 2.5, "text": "Hello."}]

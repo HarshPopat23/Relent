@@ -5,13 +5,17 @@ const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minu
 const NOTES = [['summary', 'Summary'], ['action_items', 'Action items'], ['key_decisions', 'Decisions'], ['open_questions', 'Open questions']];
 const FILES = [['pdf', 'PDF'], ['markdown', 'Markdown'], ['summary', 'Summary'], ['transcript', 'Transcript']];
 
-function ClipTab({ busy, error, clip, onMake }) {
+function ClipTab({ busy, error, clip, job, onMake, onCancel }) {
   const [topic, setTopic] = useState('');
   const [length, setLength] = useState('1 minute');
   const submit = (event) => {
     event.preventDefault();
     if (topic.trim() && !busy) onMake(`${length} clip about ${topic.trim()}`);
   };
+  const percent = Math.round((job?.progress ?? 0) * 100);
+  const waiting = job?.status === 'waiting';
+  const cancelling = job?.status === 'cancelling';
+
   return (
     <>
       <form className="stack" onSubmit={submit}>
@@ -26,7 +30,17 @@ function ClipTab({ busy, error, clip, onMake }) {
         <button className="button" disabled={!topic.trim() || busy}>{busy ? 'Cutting your clip' : 'Make the clip'}</button>
       </form>
       <div aria-live="polite">
-        {busy && <><progress aria-label="Making the clip" /><p className="hint">Choosing sentences and cutting. This can take a few minutes.</p></>}
+        {busy && (
+          <div className="stack">
+            <progress aria-label="Making the clip" {...(waiting ? {} : { value: percent, max: 100 })} />
+            <p className="hint">{waiting ? 'Waiting for the current job.' : (job?.stage || 'Choosing sentences and cutting.')}</p>
+            {job && (
+              <button type="button" className="button quiet" disabled={cancelling} onClick={() => onCancel(job.id)}>
+                {cancelling ? 'Cancelling' : 'Cancel'}
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {error && <p className="problem" role="alert">{error}</p>}
       {clip && (
@@ -72,7 +86,7 @@ function NotesTab({ result }) {
     <>
       {NOTES.map(([key, label]) => result[key] && <article key={key} className="note"><h3>{label}</h3><p>{result[key]}</p></article>)}
       <h3>Download</h3>
-      <div className="files">{FILES.map(([format, label]) => <a key={format} href={`/api/download/${format}`} download>{label}</a>)}</div>
+      <div className="files">{FILES.map(([format, label]) => <a key={format} href={`/api/projects/${result.id}/download/${format}`} download>{label}</a>)}</div>
     </>
   );
 }

@@ -57,26 +57,37 @@ from core.video_clipper import build_reel
 from utils.audio_processor import process_input
 
 
-def run_pipeline(source: str) -> dict:
+def run_pipeline(source: str, report=None, project_id: str = "cli") -> dict:
     """Execute the end-to-end video intelligence ingestion & analysis pipeline."""
+
+    def emit(stage: str, progress: float) -> None:
+        if report is not None:
+            report(stage, progress)
+
+    emit("Checking models", 0.05)
     check_llm()
     check_embeddings()
     safe_print(f"🎬 Starting Relent AI pipeline for: {source}")
 
+    emit("Getting the video", 0.15)
     inputs = process_input(source)  # {"video_path": ..., "wav_chunks": [...]}
 
+    emit("Transcribing speech", 0.35)
     segments = transcribe_all(inputs["wav_chunks"])
     transcript = segments_to_text(segments)
 
     safe_print(f"Transcript generated ({len(transcript)} chars, {len(segments)} segments).")
 
+    emit("Writing notes", 0.65)
     title = generate_title(transcript)
     subtitle = generate_subtitle(transcript)
     summary = summarize(transcript)
     action_items = extract_action_items(transcript)
     decisions = extract_key_decisions(transcript)
     questions = extract_questions(transcript)
-    rag_chain = build_rag_chain(transcript)
+
+    emit("Preparing search", 0.9)
+    rag_chain = build_rag_chain(transcript, project_id=project_id)
 
     return {
         "title": title,

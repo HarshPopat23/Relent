@@ -20,9 +20,9 @@ TRANSCRIPT = topic("acid") + topic("metal") + topic("base") + topic("salt")
 
 @pytest.fixture(autouse=True)
 def database(tmp_path, monkeypatch, fake_openai):
-    path = tmp_path / "index" / "transcripts.sqlite3"
-    monkeypatch.setattr(vector_store, "DATABASE", path)
-    return path
+    folder = tmp_path / "index"
+    monkeypatch.setattr(vector_store, "DATABASE_DIR", folder)
+    return vector_store.vector_db_path("cli")
 
 
 def test_search_finds_the_matching_part():

@@ -102,8 +102,8 @@ graph TB
 ---
 
 ### E. Semantic RAG Knowledge Graph (`core/rag_engine.py` & `core/vector_store.py`)
-1. **Vector Store**: Splits the transcript into 500-character chunks (50-character overlap), embeds them locally with `qwen3-embedding:0.6b` via Ollama, and stores them in `vector_db/transcripts.sqlite3` using `sqlite-vec`.
-2. **Retrieval**: Uses cosine similarity retrieval ($k=4$) sorted back into video order and grounded in system prompts to prevent hallucination.
+1. **Vector Store**: Splits the transcript into 500-character chunks (50-character overlap), embeds them locally with `qwen3-embedding:0.6b` via Ollama, and stores them per project in `vector_db/<project_id>.sqlite3` using `sqlite-vec` (defaulting to `cli.sqlite3` for command-line runs).
+2. **Retrieval**: Uses cosine similarity retrieval ($k=4$) sorted back into video order and grounded in system prompts to prevent hallucination. If a project's vector file is missing, `TranscriptChat` rebuilds it from the saved transcript.
 3. **Scaling note**: When the app adds user accounts and multi-user concurrency, migrating the vector store to `pgvector` is the planned next step.
 
 ---

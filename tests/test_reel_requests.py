@@ -60,15 +60,31 @@ def test_unreadable_model_output_is_an_error_but_empty_list_is_not():
     assert sg._extract_id_list_ordered('{"segment_ids": []}', max_id=5) == []
 
 
-def test_reel_endpoint_returns_422_for_a_failed_request(monkeypatch):
-    monkeypatch.setitem(
-        server.session_state, "result", {"segments": make_segments(3), "video_path": "x.mp4"}
+def test_reel_endpoint_fails_job_for_an_unsupported_request(tmp_path):
+    import time
+
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    project_id = app.state.store.create_project(
+        "Test",
+        "x.mp4",
+        {"segments": make_segments(3), "clips": []},
+        None,
     )
-    with TestClient(server.app, base_url="http://127.0.0.1:8000") as client:
-        response = client.post("/api/reel", json={"request": "remove all silences"})
-    assert response.status_code == 422
-    assert response.json()["error"]
-    assert response.json()["reel_url"] is None
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.post(
+            f"/api/projects/{project_id}/reel", json={"request": "remove all silences"}
+        )
+        assert response.status_code == 202
+        job_id = response.json()["job_id"]
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            job = client.get(f"/api/jobs/{job_id}").json()
+            if job["status"] in {"done", "failed", "cancelled"}:
+                break
+            time.sleep(0.02)
+    assert job["status"] == "failed"
+    assert job["error"]
+    assert "topic" in job["error"].lower()
 
 
 @pytest.mark.parametrize(

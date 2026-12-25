@@ -5,7 +5,7 @@ over meeting and video transcripts using sqlite-vec and Qwen3-Embedding.
 """
 
 from core.llm import chat
-from core.vector_store import build_vector_store, search_transcript
+from core.vector_store import build_vector_store, search_transcript, vector_db_path
 
 SYSTEM_RAG_PROMPT = """You are a transcript-only video assistant.
 
@@ -42,17 +42,23 @@ I could not find this information in the meeting transcript."""
 class TranscriptChat:
     """Answers questions about one video from the matching parts of its transcript."""
 
+    def __init__(self, project_id: str = "cli", transcript: str = ""):
+        self.project_id = project_id
+        self.transcript = transcript
+
     def ask(self, question: str) -> str:
-        context = "\n\n".join(search_transcript(question))
+        if not vector_db_path(self.project_id).is_file() and self.transcript:
+            build_vector_store(self.transcript, self.project_id)
+        context = "\n\n".join(search_transcript(question, project_id=self.project_id))
         return chat(
             SYSTEM_RAG_PROMPT,
             f"Transcript context in video order:\n{context}\n\nUser request: {question}",
         )
 
 
-def build_rag_chain(transcript: str) -> TranscriptChat:
-    build_vector_store(transcript)
-    return TranscriptChat()
+def build_rag_chain(transcript: str, project_id: str = "cli") -> TranscriptChat:
+    build_vector_store(transcript, project_id=project_id)
+    return TranscriptChat(project_id=project_id, transcript=transcript)
 
 
 def ask_question(rag_chain: TranscriptChat, question: str) -> str:

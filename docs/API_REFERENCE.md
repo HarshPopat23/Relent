@@ -1,13 +1,13 @@
 # Relent AI REST API Reference
 
-The backend exposes a high-performance asynchronous REST API powered by **Starlette** and **Uvicorn** on `http://127.0.0.1:8000`.
+The backend exposes an asynchronous REST API powered by **Starlette** and **Uvicorn** on `http://127.0.0.1:8000`. All endpoints are guarded by `LocalOnlyMiddleware` (loopback host and origin only).
 
 ---
 
 ## 1. Health & Status
 
 ### `GET /api/health`
-Checks backend status, connected LLM model, and active video state.
+Checks backend status and configured models.
 
 #### Response `200 OK`
 ```json
@@ -16,134 +16,74 @@ Checks backend status, connected LLM model, and active video state.
   "model": "qwen2.5:3b-instruct",
   "fallback_model": "",
   "speech_model": "nemo-parakeet-tdt-0.6b-v2",
-  "base_url": "http://localhost:11434",
-  "has_active_video": true
+  "base_url": "http://localhost:11434"
 }
 ```
 
 ---
 
-## 2. Video Processing
+## 2. Background Jobs
 
 ### `POST /api/process`
-Ingests and processes a video from a single YouTube URL, a local path inside `RELENT_MEDIA_ROOT`, or a file upload. Non-loopback hosts and foreign origins are rejected with `403`.
+Validates a YouTube URL, a file inside `RELENT_MEDIA_ROOT`, or a multipart file upload, and queues a background `process` job.
 
-#### Request (JSON)
+#### Response `202 Accepted`
 ```json
 {
-  "source": "https://youtu.be/11Y3B33oCLE"
+  "job_id": "0123456789abcdef0123456789abcdef"
 }
 ```
 
-#### Request (Multipart Form Data)
-- `file`: File blob (`.mp4`, `.mov`, `.wav`, `.mp3`)
+### `GET /api/jobs`
+Lists recent background jobs (`id`, `project_id`, `kind`, `status`, `stage`, `progress`, `result`, `error`, `created_at`, `updated_at`). Internal job payloads and disk paths are not returned.
 
-#### Response `200 OK`
-```json
-{
-  "success": true,
-  "title": "NVIDIA Keynote 2026",
-  "subtitle": "Overview of Next-Gen Accelerated Computing and AI Infrastructure",
-  "summary": "### Overview\nJensen Huang presented...",
-  "action_items": "1. Deploy NIM microservices...",
-  "key_decisions": "1. Transition data centers to Blackwell architecture...",
-  "open_questions": "1. Expected timeline for quantum acceleration...",
-  "transcript": "Full text transcript...",
-  "video_url": "/api/media/source/0123456789abcdef0123456789abcdef",
-  "segments_count": 142
-}
-```
+### `GET /api/jobs/{id}`
+Returns the current state of one job (`waiting`, `running`, `cancelling`, `cancelled`, `done`, or `failed`).
 
-#### Response `400 / 500 Error`
-```json
-{
-  "error": "Source URL or file path is required."
-}
-```
+### `POST /api/jobs/{id}/cancel`
+Cancels a waiting job immediately, or marks a running job as `cancelling` so it stops at the next progress report.
 
 ---
 
-## 3. Interactive RAG Chat
+## 3. Projects
 
-### `POST /api/chat`
-Ask questions against the currently indexed video transcript.
+### `GET /api/projects`
+Lists saved projects (`id`, `name`, `created_at`, `updated_at`).
 
-#### Request (JSON)
+### `GET /api/projects/{id}`
+Returns a saved project's notes, transcript, timed segments, chat history, clips, media info, and video URL (`/api/projects/{id}/video`). Disk paths are never returned.
+
+### `PATCH /api/projects/{id}`
+Renames a project (`1`–`120` characters).
+
 ```json
 {
-  "question": "What is the key takeaway regarding AI inference performance?"
+  "name": "Keynote summary"
 }
 ```
 
-#### Response `200 OK`
-```json
-{
-  "question": "What is the key takeaway regarding AI inference performance?",
-  "answer": "The speaker emphasized a 30x increase in real-time inference throughput using FP4 tensor cores...",
-  "history": [
-    {
-      "question": "...",
-      "answer": "..."
-    }
-  ]
-}
-```
+### `DELETE /api/projects/{id}`
+Deletes a project's database rows, per-project vector store (`vector_db/<id>.sqlite3`), and any unreferenced media files inside Relent's own `downloads/` or `reels/` folders. Files outside those folders (for example inside `RELENT_MEDIA_ROOT`) are never deleted. Returns `409` if a job is active for the project.
+
+### `GET /api/projects/{id}/video`
+Streams the project's source video with HTTP Range support.
 
 ---
 
-## 4. AI Reel Generation
+## 4. Per-Project Chat, Clips & Downloads
 
-### `POST /api/reel`
-Generate a tailored highlight reel from the video based on a prompt.
+### `POST /api/projects/{id}/chat`
+Asks a question against the project's own vector index (`vector_db/<id>.sqlite3`), rebuilding the index from the saved transcript if the file is missing. Saves the Q&A turn in the project's `chat_history`.
 
-#### Request (JSON)
-```json
-{
-  "request": "Generate a 2-minute reel focusing on the product announcement"
-}
-```
+### `POST /api/projects/{id}/reel`
+Queues a background `clip` job for the project. Returns `202 Accepted` with `{"job_id": "..."}`. On completion, the clip is saved on the project and available at `/api/media/reels/<filename>`.
 
-#### Response `200 OK`
-```json
-{
-  "script": "00:00:15 - 00:01:05: Today we introduce the new platform...\n00:04:20 - 00:05:30: Here are the benchmark metrics...",
-  "reel_url": "/api/media/reels/reel_a8d3e2f9.mp4",
-  "selected_segments": [
-    {
-      "id": 4,
-      "start": 15.0,
-      "end": 65.0,
-      "text": "Today we introduce..."
-    }
-  ],
-  "error": null
-}
-```
+### `GET /api/projects/{id}/download/{format}`
+Exports the project report as `pdf`, `markdown`, `summary`, or `transcript`.
 
 ---
 
-## 5. Intelligence Report Export
-
-### `GET /api/download/{format}`
-Download intelligence output in various file formats.
-
-#### Path Parameters
-- `format`: `pdf` | `markdown` | `summary` | `transcript`
-
-#### Response
-- `Content-Type`: `application/pdf`, `text/markdown`, or `text/plain`
-- `Content-Disposition`: `attachment; filename="video_intelligence_report.pdf"`
-
----
-
-## 6. Media Streaming
+## 5. Media Streaming
 
 ### `GET /api/media/{folder}/{filename}`
-Streams video and clip assets directly to the web player.
-
-#### Path Parameters
-- `folder`: `downloads` | `clips` | `reels`
-- `filename`: e.g. `11Y3B33oCLE.mp4`, `reel_abc123.mp4`
-
-#### Response
-- `Content-Type`: `video/mp4`
+Streams clip and media files inside `downloads`, `reels`, or `clips`.
