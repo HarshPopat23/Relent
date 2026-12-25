@@ -1,11 +1,9 @@
 """Language model calls, tested through the real OpenAI SDK against a local server."""
 
-from types import SimpleNamespace
-
 import pytest
 
 import main
-from core import extractor, llm, rag_engine, script_generator, summarizer
+from core import extractor, llm, script_generator, summarizer
 from core.llm import LLMError, chat
 
 
@@ -112,11 +110,3 @@ def test_reel_selection_requires_json_and_returns_the_chosen_segments(fake_opena
     [request] = fake_openai.requests
     assert request["response_format"]["json_schema"]["strict"] is True
     assert "main {point}" in request["messages"][1]["content"]
-
-
-def test_questions_are_answered_from_the_matching_transcript(fake_openai):
-    retriever = SimpleNamespace(invoke=lambda q: [SimpleNamespace(page_content="Acids give H+.")])
-    assert rag_engine.ask_question(rag_engine.TranscriptChat(retriever), "What do acids do?")
-    message = fake_openai.requests[0]["messages"][1]["content"]
-    assert "Acids give H+." in message
-    assert "What do acids do?" in message

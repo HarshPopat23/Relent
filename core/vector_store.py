@@ -1,112 +1,66 @@
-"""Relent AI - Vector Store & Embeddings Engine.
+"""Store and search transcript parts in one SQLite file with sqlite-vec."""
 
-Manages local Chroma vector database indexing and similarity retrieval.
-"""
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 
-import os
-import sys
+from core.embeddings import embed_documents, embed_query
+from utils.text import split_text
 
-from core import embeddings
+DATABASE = Path("vector_db") / "transcripts.sqlite3"
 
-# Ensure UTF-8 output
-if hasattr(sys.stdout, "reconfigure"):
+
+def _connect() -> sqlite3.Connection:
+    """Open a new connection per operation, because requests run in different threads."""
+    import sqlite_vec
+
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DATABASE, timeout=30)
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+        connection.enable_load_extension(True)
+        sqlite_vec.load(connection)
+        connection.enable_load_extension(False)
+    except AttributeError as exc:
+        connection.close()
+        raise RuntimeError(
+            "This Python cannot load SQLite extensions. Install Python from python.org."
+        ) from exc
+    return connection
 
 
-def safe_print(text: str = "") -> None:
-    try:
-        print(text)
-    except Exception:
-        try:
-            encoding = sys.stdout.encoding or "utf-8"
-            print(str(text).encode(encoding, errors="replace").decode(encoding, errors="replace"))
-        except Exception:
-            pass
+def build_vector_store(transcript: str) -> None:
+    """Replace the stored transcript with this one. The old one survives any failure."""
+    from sqlite_vec import serialize_float32
 
-
-CHROMA_DIR = "vector_db"
-COLLECTION_NAME = "meeting_transcript"
-
-os.makedirs(CHROMA_DIR, exist_ok=True)
-
-
-class _Embeddings:
-    """The two methods Chroma calls."""
-
-    embed_documents = staticmethod(embeddings.embed_documents)
-    embed_query = staticmethod(embeddings.embed_query)
-
-
-def get_embeddings():
-    return _Embeddings()
-
-
-def build_vector_store(transcript: str):
-    """Create and persist a Chroma vector store from a transcript."""
-    from langchain_chroma import Chroma
-
-    from utils.text import split_text
-
-    safe_print("Building vector store...")
-
-    chunks = (
-        split_text(transcript, size=500, overlap=50)
-        if transcript.strip()
-        else ["No transcript available."]
-    )
-
-    metadatas = [{"chunk_index": i} for i in range(len(chunks))]
-
-    embedding_function = get_embeddings()
-
-    # Reset existing collection if it exists to ensure fresh context for the new video
-    try:
-        existing = Chroma(
-            collection_name=COLLECTION_NAME,
-            persist_directory=CHROMA_DIR,
-            embedding_function=embedding_function,
+    parts = split_text(transcript, size=500, overlap=50) or ["No transcript available."]
+    vectors = embed_documents(parts)
+    rows = [
+        (position, serialize_float32(vector), part)
+        for position, (part, vector) in enumerate(zip(parts, vectors, strict=True))
+    ]
+    with closing(_connect()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DROP TABLE IF EXISTS transcript_parts")
+        # The column size must match the model, so the table is created for each transcript.
+        connection.execute(
+            "CREATE VIRTUAL TABLE transcript_parts USING vec0("
+            "position INTEGER PRIMARY KEY, "
+            f"embedding FLOAT[{len(vectors[0])}] distance_metric=cosine, "
+            "+text TEXT)"
         )
-        existing.delete_collection()
-    except Exception:
-        pass
-
-    vector_store = Chroma.from_texts(
-        texts=chunks,
-        embedding=embedding_function,
-        metadatas=metadatas,
-        collection_name=COLLECTION_NAME,
-        persist_directory=CHROMA_DIR,
-    )
-
-    safe_print(f"Vector store created with {len(chunks)} chunks.")
-
-    return vector_store
+        connection.executemany(
+            "INSERT INTO transcript_parts(position, embedding, text) VALUES (?, ?, ?)", rows
+        )
 
 
-def load_vector_store():
-    """Load an existing Chroma vector store."""
-    from langchain_chroma import Chroma
+def search_transcript(question: str, k: int = 4) -> list[str]:
+    """Return the k best parts, in the order they appear in the video."""
+    from sqlite_vec import serialize_float32
 
-    embedding_function = get_embeddings()
-
-    vector_store = Chroma(
-        collection_name=COLLECTION_NAME,
-        persist_directory=CHROMA_DIR,
-        embedding_function=embedding_function,
-    )
-
-    return vector_store
-
-
-def get_retriever(
-    vector_store,
-    k: int = 4,
-):
-    """Return a retriever for similarity search."""
-    return vector_store.as_retriever(
-        search_type="similarity",
-        search_kwargs={"k": k},
-    )
+    vector = serialize_float32(embed_query(question))
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            "SELECT position, text FROM transcript_parts WHERE embedding MATCH ? AND k = ?",
+            (vector, k),
+        ).fetchall()
+    return [text for _, text in sorted(rows)]

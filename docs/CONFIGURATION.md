@@ -83,4 +83,4 @@ Relent AI defaults to `sentence-transformers/all-MiniLM-L6-v2` for generating em
 - **Top-k Retrieval**: 4 documents
 - **Distance Metric**: Cosine similarity
 
-The Chroma index is stored in the `vector_db` directory.
+The `sqlite-vec` index is stored in `vector_db/transcripts.sqlite3`.

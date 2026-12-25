@@ -22,7 +22,7 @@
 
 ## 🌟 Overview
 
-**Relent AI** is an end-to-end AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests English video from YouTube URLs or local media, transcribes the speech locally with Parakeet, summarizes and extracts structured intelligence using any OpenAI-compatible LLM (OpenRouter by default, or Groq / local Ollama), indexes the content into a Chroma vector store for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
+**Relent AI** is an end-to-end AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests English video from YouTube URLs or local media, transcribes the speech locally with Parakeet, summarizes and extracts structured intelligence using any OpenAI-compatible LLM (OpenRouter by default, or Groq / local Ollama), indexes the content into SQLite (`sqlite-vec`) for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
 
 Relent supports English speech only. Other languages will give unreliable transcripts.
 
@@ -62,7 +62,7 @@ flowchart TD
     subgraph INTELLIGENCE["3. LLM Intelligence & Map-Reduce"]
         H --> I[Map-Reduce Summarizer]
         H --> J[Action Items & Decision Extractor]
-        H --> K[Chroma Vector Store Indexer]
+        H --> K[sqlite-vec Search Indexer]
         I --> L[Executive Summary]
         J --> M[Tasks & Decisions]
     end

@@ -20,8 +20,7 @@ keywords = [
     "speech-to-text",
     "video-summarization",
     "reel-generator",
-    "langchain",
-    "chromadb",
+    "sqlite-vec",
     "ffmpeg"
 ]
 classifiers = [
@@ -45,9 +44,7 @@ dependencies = [
     "onnx-asr[cpu,hub]>=0.13.0,<0.14",
     "onnxruntime>=1.18.1",
     "openai>=2.0.0",
-    "chromadb>=0.5.0",
-    "langchain-chroma>=0.1.4",
-    "langchain-core>=0.2.0",
+    "sqlite-vec>=0.1.9,<0.2",
     "streamlit>=1.35.0",
     "watchdog>=4.0.0",
     "starlette>=0.37.0",
