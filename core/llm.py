@@ -94,6 +94,9 @@ def _service_options(model: str) -> dict:
     if "gpt-oss" in model:
         # These tasks need little reasoning, and reasoning tokens cost money.
         options["reasoning_effort"] = "low"
+    elif "qwen3" in model and _is_local():
+        # Local Qwen3 thinking models can spend the whole budget on reasoning and return empty content.
+        options["reasoning_effort"] = "none"
     if urlsplit(LLM_BASE_URL).hostname == "openrouter.ai":
         # Use only providers that do not keep prompts and that support every option we send.
         options["extra_body"] = {
