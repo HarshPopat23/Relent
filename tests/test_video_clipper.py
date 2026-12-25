@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+from fractions import Fraction
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -50,7 +51,7 @@ def test_cut_clip_mock(mock_subprocess):
     """Verify _cut_clip builds expected ffmpeg command."""
     mock_subprocess.return_value = MagicMock(returncode=0)
 
-    _cut_clip("input.mp4", 10.0, 25.0, "out.mp4", video_clipper.CPU_ENCODER)
+    _cut_clip("input.mp4", 10.0, 25.0, "out.mp4", video_clipper.CPU_ENCODER, Fraction(25))
 
     mock_subprocess.assert_called_once()
     args, kwargs = mock_subprocess.call_args
@@ -81,7 +82,8 @@ def test_concat_clips_mock(mock_subprocess):
     [
         ([(10, 15), (15, 20), (20, 25), (25, 30)], [(9.85, 30.15)]),
         ([(10, 15), (15.2, 20)], [(9.85, 20.15)]),
-        ([(10, 15), (16, 20)], [(9.85, 15.15), (15.85, 20.15)]),
+        ([(10, 15), (16, 20)], [(9.85, 20.15)]),
+        ([(10, 15), (16.5, 20)], [(9.85, 15.15), (16.35, 20.15)]),
         ([(10, 20), (12, 14)], [(9.85, 20.15)]),
         ([(0, 5)], [(0.0, 5.15)]),
     ],
@@ -168,3 +170,34 @@ def test_unusable_encoder_settings_are_explained(monkeypatch):
     monkeypatch.setenv("VIDEO_ENCODER", "fast")
     with pytest.raises(MediaError, match="auto, cpu or nvenc"):
         video_clipper._encoder()
+
+
+@pytest.mark.parametrize("rate", ["24000/1001", "25", "30000/1001", "50", "60"])
+def test_joins_have_no_freeze_wherever_the_cut_falls(reel_source_dir, rate):
+    source = reel_source_dir / "source.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=160x90:r={rate}"]
+        + ["-f", "lavfi", "-i", "sine=440", "-t", "30", "-c:v", "libx264", "-c:a", "aac"]
+        + [str(source)],
+        check=True,
+    )
+    starts = [1.003, 4.517, 8.071, 12.339, 16.683, 21.127]
+    reel = build_reel(str(source), [{"start": s, "end": s + 1.337} for s in starts])
+    for stream, longest in (("v", 1.4 / float(Fraction(rate))), ("a", 0.03)):
+        listing = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", stream]
+            + ["-show_entries", "packet=pts_time", "-of", "csv=p=0", reel],
+            text=True,
+        )
+        times = sorted(float(line.split(",")[0]) for line in listing.split())
+        assert max(b - a for a, b in zip(times, times[1:], strict=False)) < longest
+
+
+@pytest.fixture
+def reel_source_dir(tmp_path, monkeypatch):
+    if not all(shutil.which(binary) for binary in ("ffmpeg", "ffprobe")):
+        pytest.skip("FFmpeg and FFprobe are required")
+    monkeypatch.setattr("core.video_clipper.CLIP_DIR", str(tmp_path))
+    monkeypatch.setattr("core.video_clipper.REEL_DIR", str(tmp_path))
+    monkeypatch.setenv("VIDEO_ENCODER", "cpu")
+    return tmp_path

@@ -4,6 +4,7 @@ import sys
 from itertools import zip_longest
 
 from core.llm import chat
+from core.video_clipper import reel_seconds
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -194,28 +195,27 @@ def _keep_passages(
     # Without punctuation, a missing full stop says nothing about where a sentence ends.
     punctuated = sum(map(_is_finished, segments)) >= len(segments) * 0.3
     kept: set[int] = set()
-    total = 0.0
 
-    def seconds(indexes) -> float:
-        return sum(segments[index]["end"] - segments[index]["start"] for index in indexes)
+    def length(indexes: set[int]) -> float:
+        return reel_seconds([segments[index] for index in indexes])
 
     for pick in picks:
-        new = set(_passage(segments, position[id(pick)], punctuated)) - kept
-        length = seconds(new)
-        if not new or (kept and total + length > limit):
+        wider = kept | set(_passage(segments, position[id(pick)], punctuated))
+        if kept and length(wider) > limit:
             continue  # a shorter later passage might still fit
-        kept |= new
-        total += length
-        if target_seconds is not None and total >= target_seconds:
+        kept = wider
+        if target_seconds is not None and length(kept) >= target_seconds:
             break
 
     for index in sorted(kept):
         middle = index + 1
         if middle not in kept and middle + 1 in kept:
-            length = seconds([middle])
-            if length <= MAX_BRIDGE_SECONDS and total + length <= limit:
+            line = segments[middle]
+            if (
+                line["end"] - line["start"] <= MAX_BRIDGE_SECONDS
+                and length(kept | {middle}) <= limit
+            ):
                 kept.add(middle)
-                total += length
 
     return [segments[index] for index in sorted(kept)]
 

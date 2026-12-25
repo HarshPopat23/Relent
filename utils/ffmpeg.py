@@ -1,7 +1,9 @@
 """Find FFmpeg once and run it with readable errors."""
 
 import os
+import re
 import subprocess
+from fractions import Fraction
 from functools import lru_cache
 
 
@@ -33,3 +35,29 @@ def run_ffmpeg(arguments: list[str], failure: str) -> None:
     except subprocess.CalledProcessError as exc:
         lines = exc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise MediaError(f"{failure} FFmpeg said: {lines[-1] if lines else 'no details'}") from exc
+
+
+# Usual frame rates. FFmpeg prints rounded values, such as 29.97 for 30000/1001.
+FRAME_RATES = [
+    Fraction(24000, 1001),
+    Fraction(24),
+    Fraction(25),
+    Fraction(30000, 1001),
+    Fraction(30),
+    Fraction(50),
+    Fraction(60000, 1001),
+    Fraction(60),
+]
+
+
+def frame_rate(video_path: str) -> Fraction:
+    """Return the usual frame rate closest to the video's own rate, or 30 when it is unknown."""
+    command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-i", video_path]
+    try:
+        details = subprocess.run(command, capture_output=True).stderr.decode("utf-8", "replace")
+    except FileNotFoundError as exc:
+        raise MediaError("FFmpeg was not found. Install it or set FFMPEG_PATH in .env.") from exc
+    found = re.search(r"Video:.*?([\d.]+) fps", details)
+    if not found:
+        return Fraction(30)
+    return min(FRAME_RATES, key=lambda rate: abs(float(rate) - float(found.group(1))))

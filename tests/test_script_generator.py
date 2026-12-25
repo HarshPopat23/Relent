@@ -10,6 +10,7 @@ from core.script_generator import (
     _parse_target_seconds,
     build_script_text,
 )
+from core.video_clipper import reel_seconds
 
 
 def test_parse_target_seconds():
@@ -92,6 +93,12 @@ def test_short_pieces_and_single_gaps_do_not_leave_choppy_cuts():
 def test_a_transcript_without_punctuation_adds_no_guesses():
     segments = lines(*["no punctuation here"] * 30, seconds=5.0)
     assert len(kept_text(segments, [15])) == 1
+
+
+def test_requested_length_counts_padding_and_pauses():
+    segments = lines(*["A full sentence."] * 40, seconds=3.0, pause=2.0)
+    kept = _keep_passages(segments, segments[::3], target_seconds=30.0)
+    assert 25 <= reel_seconds(kept) <= 34.5
 
 
 def test_a_long_silence_is_not_bridged():

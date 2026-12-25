@@ -1,8 +1,9 @@
 import os
 import uuid
+from fractions import Fraction
 from functools import lru_cache
 
-from utils.ffmpeg import MediaError, run_ffmpeg
+from utils.ffmpeg import MediaError, frame_rate, run_ffmpeg
 
 CLIP_DIR = "clips"
 REEL_DIR = "reels"
@@ -11,8 +12,11 @@ os.makedirs(REEL_DIR, exist_ok=True)
 
 # Small padding so clips don't feel abruptly cut off mid-word.
 PAD_SECONDS = 0.15
+# Keep a natural pause instead of cutting it out. Every cut inside one thought looks like a jump.
+MAX_KEPT_PAUSE_SECONDS = 1.0
 # A very short fade at each cut stops clicks without being heard as a fade.
 FADE_SECONDS = 0.015
+AUDIO_RATE = 48000
 # Usual loudness for online video, with room below 0 dB so the sound cannot distort.
 LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11"
 
@@ -48,33 +52,43 @@ def _encoder() -> list[str]:
 
 
 def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
-    """Pad each segment, then join ranges that touch so no source time is used twice."""
+    """Pad each segment, then join ranges that touch or have only a natural pause between them."""
     ranges: list[tuple[float, float]] = []
     for segment in sorted(segments, key=lambda item: item["start"]):
         start = max(0.0, segment["start"] - PAD_SECONDS)
         end = segment["end"] + PAD_SECONDS
-        if ranges and start <= ranges[-1][1]:
+        if ranges and segment["start"] - (ranges[-1][1] - PAD_SECONDS) <= MAX_KEPT_PAUSE_SECONDS:
             ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
         else:
             ranges.append((start, end))
     return ranges
 
 
-def _cut_clip(video_path: str, start: float, end: float, out_path: str, encoder: list[str]) -> None:
-    """Cut exactly [start, end] out of the source video. Padding is applied by the caller."""
-    duration = max(0.4, end - start)
-    fade_out = duration - FADE_SECONDS
-    # The picture must never end before the sound: a missing frame shows as a freeze at the join.
-    # Sound stays uncompressed here because AAC adds a little silence to every clip.
+def reel_seconds(segments: list[dict]) -> float:
+    """Length of the finished reel, including the padding and pauses that are kept."""
+    return sum(end - start for start, end in _merge_padded_ranges(segments))
+
+
+def _cut_clip(
+    video_path: str, start: float, end: float, out_path: str, encoder: list[str], rate: Fraction
+) -> None:
+    """Cut [start, end] out of the source video. Padding is applied by the caller."""
+    # A whole number of frames and exactly that much sound: any difference shows as a freeze or
+    # a sound that drifts at the joins. Sound stays uncompressed because AAC adds silence.
+    frames = max(1, round(max(0.4, end - start) * rate))
+    samples = round(frames / rate * AUDIO_RATE)
+    seconds = float(frames / rate)
+    fades = (
+        f"afade=t=in:d={FADE_SECONDS},afade=t=out:st={seconds - FADE_SECONDS:.3f}:d={FADE_SECONDS}"
+    )
     run_ffmpeg(
         ["-ss", f"{start:.3f}", "-i", video_path, "-map", "0:v:0", "-map", "0:a:0?"]
-        + ["-vf", "fps=source_fps,tpad=stop_mode=clone:stop_duration=1"]
+        + ["-vf", f"fps={rate}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}"]
         + [
             "-af",
-            f"afade=t=in:d={FADE_SECONDS},afade=t=out:st={fade_out:.3f}:d={FADE_SECONDS},apad",
+            f"aresample={AUDIO_RATE}:async=1:first_pts=0,{fades},apad,atrim=end_sample={samples}",
         ]
-        + ["-t", f"{duration:.3f}", *encoder, "-pix_fmt", "yuv420p"]
-        + ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]
+        + [*encoder, "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-ac", "2"]
         + ["-avoid_negative_ts", "make_zero", out_path],
         "Could not cut this clip.",
     )
@@ -100,13 +114,14 @@ def _concat_clips(clip_paths: list[str], out_path: str) -> None:
         "-c:v",
         "copy",
         "-af",
-        f"aresample=async=1:first_pts=0,{LOUDNESS}",
+        # The clips' sound is already continuous. The loudness filter can shift its last block.
+        f"{LOUDNESS},aresample={AUDIO_RATE},asetpts=N/SR/TB",
         "-c:a",
         "aac",
         "-b:a",
         "192k",
         "-ar",
-        "48000",
+        str(AUDIO_RATE),
         "-movflags",
         "+faststart",
         out_path,
@@ -123,11 +138,12 @@ def _render(
     video_path: str, ranges: list[tuple[float, float]], output_path: str, encoder: list[str]
 ) -> None:
     clip_paths = []
+    rate = frame_rate(video_path)
     try:
         for start, end in ranges:
             clip_path = os.path.join(CLIP_DIR, f"clip_{uuid.uuid4().hex}.mov")
             clip_paths.append(clip_path)
-            _cut_clip(video_path, start, end, clip_path, encoder)
+            _cut_clip(video_path, start, end, clip_path, encoder, rate)
         _concat_clips(clip_paths, output_path)
     finally:
         for path in clip_paths:
