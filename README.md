@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://python.org)
 [![React: 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
-[![FastAPI / Starlette](https://img.shields.io/badge/Backend-Starlette%20%2F%20FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![Starlette](https://img.shields.io/badge/Backend-Starlette-009688?logo=python&logoColor=white)](https://www.starlette.io)
 [![Ollama: Local AI](https://img.shields.io/badge/Ollama-Local%20LLM-black?logo=ollama)](https://ollama.com)
 [![OpenAI Whisper](https://img.shields.io/badge/Whisper-Speech%20to%20Text-412991?logo=openai)](https://github.com/openai/whisper)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Clipping-007808?logo=ffmpeg)](https://ffmpeg.org)
