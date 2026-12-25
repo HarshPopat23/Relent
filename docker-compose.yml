@@ -1,36 +1,56 @@
-version: '3.8'
-
 services:
   ollama:
     image: ollama/ollama:latest
     container_name: relent-ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
 
-  relent-app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: relent-app
-    ports:
-      - "8000:8000"
-      - "8501:8501"
+  # Downloads the model once, then exits.
+  ollama-model:
+    image: ollama/ollama:latest
     environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5:3b-instruct}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
+  relent-app:
+    build: .
+    container_name: relent-app
+    # Published on this computer only. The app has no login.
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - HOST=0.0.0.0
       - OLLAMA_BASE_URL=http://ollama:11434
-      - OLLAMA_MODEL=qwen2.5:72b-instruct-q4_K_M
-      - OLLAMA_FALLBACK_MODEL=sarvam-m
-      - WHISPER_MODEL=large-v3
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:3b-instruct}
+      - OLLAMA_FALLBACK_MODEL=${OLLAMA_FALLBACK_MODEL:-}
+      - WHISPER_MODEL=${WHISPER_MODEL:-large-v3}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - RELENT_MEDIA_ROOT=/app/media
     volumes:
       - ./downloads:/app/downloads
       - ./clips:/app/clips
       - ./reels:/app/reels
+      - ./media:/app/media
+      - ./shorts_output:/app/shorts_output
       - ./vector_db:/app/vector_db
       - ./whisper_models:/app/whisper_models
     depends_on:
-      - ollama
+      ollama:
+        condition: service_healthy
+      ollama-model:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:

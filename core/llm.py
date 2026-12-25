@@ -1,7 +1,6 @@
 """Relent AI - Centralized LLM & Reasoning Engine.
 
-Primary Reasoning & Tone-Matching LLM: Qwen2.5-72B (4-bit quantized)
-Hindi-Specialized & Failover Fallback: Sarvam-M
+Connects to local Ollama models with an optional fallback model.
 """
 
 import os
@@ -27,10 +26,10 @@ def safe_print(text: str = "") -> None:
             pass
 
 
-# Primary: Qwen2.5-72B (4-bit quantized for efficient high-reasoning and tone-matching)
-PRIMARY_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
-# Fallback: Sarvam-M (Hindi & Indic language specialized foundation model)
-FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
+DEFAULT_MODEL = "qwen2.5:3b-instruct"
+PRIMARY_MODEL = os.getenv("OLLAMA_MODEL", DEFAULT_MODEL)
+# Optional second model, tried when the primary fails. Empty means no fallback.
+FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", ""))
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
 # Set of Indic / Hindi language identifiers for routing
@@ -96,12 +95,12 @@ def get_llm(
     enable_fallback: bool = True,
     **kwargs: Any,
 ) -> Any:
-    """Instantiate the primary reasoning & tone-matching LLM (Qwen2.5-72B 4-bit)
-    with intelligent routing / fallback to Sarvam-M (Hindi-specialized).
-    """
+    """Instantiate the primary LLM with an optional fallback model."""
     primary_name = model or os.getenv("OLLAMA_MODEL", PRIMARY_MODEL)
-    fallback_name = fallback_model or os.getenv(
-        "OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", FALLBACK_MODEL)
+    fallback_name = (
+        os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", FALLBACK_MODEL))
+        if fallback_model is None
+        else fallback_model
     )
 
     prefer_hindi = is_indic_language(language)

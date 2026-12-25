@@ -11,18 +11,15 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 
 from core.llm import (
-    FALLBACK_MODEL,
-    PRIMARY_MODEL,
     create_ollama_instance,
     get_llm,
     is_indic_language,
 )
 
 
-def test_default_models():
-    """Verify default model names are set to Qwen3.5 4B and Sarvam-M."""
-    assert "qwen3.5:4b" in PRIMARY_MODEL.lower()
-    assert "sarvam" in FALLBACK_MODEL.lower()
+def test_no_fallback_model_means_a_single_model():
+    with patch("core.llm.create_ollama_instance", lambda model_name, **kwargs: model_name):
+        assert get_llm(model="primary", fallback_model="", language="hindi") == "primary"
 
 
 def test_is_indic_language():

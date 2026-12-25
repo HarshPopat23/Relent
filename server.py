@@ -34,6 +34,9 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
+from core.llm import OLLAMA_BASE_URL
+from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 from core.rag_engine import ask_question
 from core.shorts import youtube_url
 from main import run_pipeline, run_reel_pipeline
@@ -58,10 +61,7 @@ VIDEO_MEDIA_TYPES = {
 }
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
-OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
 
 def clean_pdf_text(text: str) -> str:

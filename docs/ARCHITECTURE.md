@@ -20,7 +20,7 @@ graph TB
         ChatEndpoint["/api/chat"]
         ReelEndpoint["/api/reel"]
         ExportEndpoint["/api/download/{format}"]
-        MediaEndpoint["/api/media/{folder}/{filename}"]
+        MediaEndpoint["/api/media/source/{media_id} & /api/media/{folder}/{filename}"]
     end
 
     subgraph AudioEngine["Audio Ingestion & Chunking"]
@@ -61,8 +61,8 @@ graph TB
 ## 2. Core Subsystems
 
 ### A. Ingestion & Audio Normalization (`utils/audio_processor.py`)
-1. **Source Parsing**: Automatically distinguishes between YouTube URLs and local audio/video filepaths.
-2. **Download & Extraction**: Uses `yt-dlp` to download the best combined MP4 container and saves it into `downloads/`.
+1. **Source Parsing**: Accepts a single YouTube URL (via `youtube_url`) or a local audio/video file inside `RELENT_MEDIA_ROOT` on the API, while streaming uploads into `downloads/` under a server-generated filename.
+2. **Download & Extraction**: Uses `yt-dlp` to download the combined MP4 container and saves it into `downloads/`.
 3. **Format Standardization**: Uses `pydub` and `static_ffmpeg` to resample the audio track to **mono 16 kHz WAV** (`_converted.wav`), which is optimal for Whisper's acoustic feature extractor.
 4. **Time-Preserving Audio Chunking**: Splits large files into 10-minute blocks (`_converted.wav_chunk_i.wav`) while recording each chunk's absolute `start_offset` in seconds. This ensures long videos (hours long) do not exceed memory limits while allowing sub-second segment timestamp remapping.
 

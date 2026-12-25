@@ -10,17 +10,19 @@ Relent AI connects to any model hosted on your local [Ollama](https://ollama.com
 
 | Model | Size | Recommended RAM/VRAM | Strengths | Speed |
 | :--- | :--- | :--- | :--- | :--- |
-| **`qwen2.5:72b-instruct-q4_K_M`** *(Primary Default)* | ~42 GB | 40-48 GB | Elite reasoning, deep tone-matching, rigorous structured extraction | ⚡⚡⚡ (SOTA Quality) |
-| **`sarvam-m`** *(Hindi-Specialized Fallback)* | ~2.5 GB | 4 GB | Specialized Indian languages / Hindi foundation model & failover | ⚡⚡⚡⚡⚡ (Fast) |
+| **`qwen2.5:3b-instruct`** *(Primary Default)* | ~1.9 GB | 4 GB | Lightweight default for local laptops, fast summaries and extraction | ⚡⚡⚡⚡⚡ (Fast) |
 | **`qwen2.5:7b-instruct`** | 4.7 GB | 8 GB | Superior reasoning, detailed meeting summaries, nuanced question answering | ⚡⚡⚡⚡ |
 | **`llama3.2:3b`** | 2.0 GB | 4 GB | Lightweight, concise summaries, 128k context support | ⚡⚡⚡⚡⚡ |
 | **`llama3.1:8b`** | 4.9 GB | 8 GB | Robust semantic understanding and complex multi-turn RAG chat | ⚡⚡⚡ |
 | **`mistral:7b`** | 4.1 GB | 8 GB | Strong general reasoning and action extraction | ⚡⚡⚡ |
+| **`qwen2.5:72b-instruct-q4_K_M`** *(Optional)* | ~42 GB | 40-48 GB | Elite reasoning, deep tone-matching, rigorous structured extraction | ⚡ (Requires high RAM/VRAM) |
 
-To switch models, set `OLLAMA_MODEL` and `OLLAMA_FALLBACK_MODEL` in `.env`:
+An optional fallback model (such as Sarvam-M, a 24B model requiring roughly 14 GB even at 4-bit) can be configured via `OLLAMA_FALLBACK_MODEL` if you have a matching model loaded in Ollama. Leave `OLLAMA_FALLBACK_MODEL` empty to disable fallback.
+
+To switch models, set `OLLAMA_MODEL` and optionally `OLLAMA_FALLBACK_MODEL` in `.env`:
 ```ini
-OLLAMA_MODEL=qwen2.5:72b-instruct-q4_K_M
-OLLAMA_FALLBACK_MODEL=sarvam-m
+OLLAMA_MODEL=qwen2.5:3b-instruct
+OLLAMA_FALLBACK_MODEL=
 ```
 
 ---

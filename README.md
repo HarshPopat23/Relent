@@ -3,7 +3,7 @@
 # 🎬 Relent AI
 
 ### **Open-Source Neural Video Intelligence & AI Highlight Reel Studio**
-*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — 100% locally with Ollama, Whisper & FFmpeg.*
+*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — main analysis runs locally with Ollama, Whisper & FFmpeg, while Shorts Studio sends audio and transcript text to Groq.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://python.org)
@@ -30,15 +30,15 @@
 
 | Capability | Description |
 | :--- | :--- |
-| 📥 **Universal Ingestion** | One-click processing for **YouTube links**, local audio/video files (`.mp4`, `.mov`, `.mkv`, `.mp3`, `.wav`), or drag-and-drop web uploads. |
+| 📥 **Universal Ingestion** | One-click processing for **YouTube links**, local audio/video files inside `RELENT_MEDIA_ROOT` (`.mp4`, `.mov`, `.mkv`, `.mp3`, `.wav`), or drag-and-drop web uploads. |
 | 🎙️ **Multi-Engine Transcription** | Language-routed transcription powered by **Whisper Large-v3** and **AI4Bharat IndicWhisper** for Hindi / Hinglish / Indic languages. |
-| 🧠 **Hierarchical Intelligence** | Reasoning and tone-matching powered by **Qwen2.5-72B (4-bit)** as primary LLM, backed by **Sarvam-M** as Hindi-specialized fallback. |
+| 🧠 **Hierarchical Intelligence** | Defaults to **`qwen2.5:3b-instruct`** via local Ollama (with larger models and an optional fallback configurable through `.env`). |
 | 💬 **Interactive RAG Terminal** | Ask questions and chat directly with your video using semantic vector retrieval without hallucination. |
 | 🎬 **AI Reel Studio** | Automatically cuts, trims, and concatenates exact video segments matching user prompt duration (e.g. *"2-minute product summary reel"*). |
 | 📄 **Multi-Format Export** | Download intelligence reports in **PDF**, **Markdown**, or plain text formats. |
 | 🎨 **Dual User Interfaces** | Modern Cyberpunk/Glassmorphic **React + Vite App** (`http://127.0.0.1:5173`) and a standalone **Streamlit Dashboard** (`http://127.0.0.1:8501`). |
 | 💻 **Scriptable CLI** | Fully scriptable command-line interface (`relent-ai`) with JSON export for CI/CD and automation pipelines. |
-| 🔒 **100% Local & Private** | Runs entirely on your own hardware via Ollama and local Whisper models without sending data to third-party cloud APIs. |
+| 🔒 **Local-First & Private** | The main analysis pipeline runs locally on your own hardware via Ollama and local Whisper models. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). Shorts Studio sends audio and transcript text to Groq unless `RELENT_TRANSCRIPTION_BACKEND=local` is enabled. |
 
 ---
 

@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import sys
 from itertools import chain, zip_longest
@@ -23,9 +22,8 @@ def safe_print(text: str = "") -> None:
             pass
 
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
-OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
+from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 
 
 def get_llm(model: str | None = None, language: str | None = None, **kwargs):
