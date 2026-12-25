@@ -51,6 +51,8 @@ dependencies = [
     "python-multipart>=0.0.9",
     "reportlab>=4.1.0",
     "python-dotenv>=1.0.1",
+    "opencv-python-headless>=4.10.0,<5",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]

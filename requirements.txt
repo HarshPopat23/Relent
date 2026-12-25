@@ -29,6 +29,8 @@ reportlab>=4.1.0
 
 # -- Utilities & Environment --
 python-dotenv>=1.0.1
+opencv-python-headless>=4.10.0,<5
+numpy>=1.26
 
 # -- Testing & Quality (Development) --
 pytest>=8.0.0

@@ -1,8 +1,10 @@
 import os
+import textwrap
 import uuid
 from fractions import Fraction
 from functools import lru_cache
 
+from core.timeline import output_captions
 from utils.ffmpeg import MediaError, frame_rate, run_ffmpeg
 
 CLIP_DIR = "clips"
@@ -77,13 +79,24 @@ def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
     return ranges
 
 
+def kept_ranges(segments: list[dict]) -> list[tuple[float, float]]:
+    """The parts of the source, in seconds, that a selection of lines keeps."""
+    return _merge_padded_ranges(segments)
+
+
 def reel_seconds(segments: list[dict]) -> float:
     """Length of the finished reel, including the padding and pauses that are kept."""
     return sum(end - start for start, end in _merge_padded_ranges(segments))
 
 
 def _cut_clip(
-    video_path: str, start: float, end: float, out_path: str, encoder: list[str], rate: Fraction
+    video_path: str,
+    start: float,
+    end: float,
+    out_path: str,
+    encoder: list[str],
+    rate: Fraction,
+    look: str = "",
 ) -> None:
     """Cut [start, end] out of the source video. Padding is applied by the caller."""
     # A whole number of frames and exactly that much sound: any difference shows as a freeze or
@@ -95,8 +108,11 @@ def _cut_clip(
         f"afade=t=in:d={FADE_SECONDS},afade=t=out:st={seconds - FADE_SECONDS:.3f}:d={FADE_SECONDS}"
     )
     run_ffmpeg(
-        ["-ss", f"{start:.3f}", "-i", video_path, "-map", "0:v:0", "-map", "0:a:0?"]
-        + ["-vf", f"fps={rate}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}"]
+        ["-ss", f"{start:.6f}", "-i", video_path, "-map", "0:v:0", "-map", "0:a:0?"]
+        + [
+            "-vf",
+            f"fps={rate}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}{look}",
+        ]
         + [
             "-af",
             f"aresample={AUDIO_RATE}:async=1:first_pts=0,{fades},apad,atrim=end_sample={samples}",
@@ -148,15 +164,19 @@ def _concat_clips(clip_paths: list[str], out_path: str) -> None:
 
 
 def _render(
-    video_path: str, ranges: list[tuple[float, float]], output_path: str, encoder: list[str]
+    video_path: str,
+    ranges: list[tuple[float, float]],
+    output_path: str,
+    encoder: list[str],
+    looks: list[str] | None = None,
 ) -> None:
     clip_paths = []
     rate = frame_rate(video_path)
     try:
-        for start, end in ranges:
+        for (start, end), look in zip(ranges, looks or [""] * len(ranges), strict=True):
             clip_path = os.path.join(CLIP_DIR, f"clip_{uuid.uuid4().hex}.mov")
             clip_paths.append(clip_path)
-            _cut_clip(video_path, start, end, clip_path, encoder, rate)
+            _cut_clip(video_path, start, end, clip_path, encoder, rate, look)
         _concat_clips(clip_paths, output_path)
     finally:
         for path in clip_paths:
@@ -196,3 +216,102 @@ def build_reel(
         # The GPU can be busy or out of memory. Clips must share one encoder, so start again.
         _render(video_path, ranges, output_path, CPU_ENCODER)
     return output_path
+
+
+SHAPES = {"vertical": (1080, 1920), "square": (1080, 1080)}
+CAPTION_CHARACTERS = {"source": 42, "square": 30, "vertical": 24}
+
+
+def _crop(shape: str, center: float) -> str:
+    if shape not in SHAPES:
+        return ""
+    width, height = SHAPES[shape]
+    return (
+        f",crop=w='min(iw,ih*{width}/{height})':h='min(ih,iw*{height}/{width})'"
+        f":x='max(0,min(iw-ow,iw*{center:.4f}-ow/2))':y='(ih-oh)/2'"
+        f",scale={width}:{height},setsar=1"
+    )
+
+
+def _caption_file(cues: list[dict], shape: str) -> str:
+    """Write short captions as an ASS file. Times inside a line are estimated from its length."""
+    width, height = SHAPES.get(shape, (1920, 1080))
+    size, margin = (72, 420) if shape == "vertical" else (58, 90)
+
+    def stamp(value: float) -> str:
+        hundredths = max(0, round(value * 100))
+        return (
+            f"{hundredths // 360000}:{hundredths // 6000 % 60:02}:"
+            f"{hundredths // 100 % 60:02}.{hundredths % 100:02}"
+        )
+
+    events = []
+    for cue in cues:
+        parts = textwrap.wrap(cue["text"], CAPTION_CHARACTERS[shape]) or [""]
+        letters, start = sum(map(len, parts)) or 1, cue["start"]
+        for part in parts:
+            end = start + (cue["end"] - cue["start"]) * len(part) / letters
+            # Braces and backslashes are commands in an ASS file.
+            text = part.replace("\\", "/").replace("{", "(").replace("}", ")")
+            events.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Main,,0,0,0,,{text}")
+            start = end
+    path = os.path.join(CLIP_DIR, f"captions_{uuid.uuid4().hex}.ass")
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(
+            f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\n"
+            "WrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold,"
+            " BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
+            f"Style: Main,Arial,{size},&H00FFFFFF,&H00000000,&H64000000,-1,1,4,0,2,60,60,{margin}\n"
+            "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV,"
+            " Effect, Text\n" + "\n".join(events) + "\n"
+        )
+    return path
+
+
+def render_timeline(
+    video_path: str,
+    timeline: dict,
+    lines: list[dict] | None = None,
+    crops: list[float] | None = None,
+    output_name: str | None = None,
+) -> str:
+    """Render an edit exactly as it is: no padding, no merging, in the order it has.
+
+    lines: the transcript, needed for captions. crops: one crop center (0 to 1) per piece.
+    """
+    if not video_path or not os.path.exists(video_path):
+        raise FileNotFoundError("The source video of this project is missing.")
+    rate = Fraction(timeline["rate"])
+    ranges, looks, files = [], [], []
+    try:
+        for number, clip in enumerate(timeline["clips"]):
+            # Start a quarter of a frame early, so rounding can never skip the first frame.
+            start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
+            ranges.append((start, start + float((clip["out"] - clip["in"]) / rate)))
+            center = timeline.get("crop_x")
+            if center is None:
+                center = crops[number] if crops else 0.5
+            look = _crop(timeline["shape"], center)
+            cues = (
+                output_captions({**timeline, "clips": [clip]}, lines or [])
+                if timeline["captions"]
+                else []
+            )
+            if cues:
+                files.append(_caption_file(cues, timeline["shape"]))
+                # A relative path with forward slashes needs no escaping, also on Windows.
+                look += f",ass=filename={CLIP_DIR}/{os.path.basename(files[-1])}"
+            looks.append(look)
+        output_path = os.path.join(REEL_DIR, output_name or f"reel_{uuid.uuid4().hex}.mp4")
+        encoder = _encoder()
+        try:
+            _render(video_path, ranges, output_path, encoder, looks)
+        except MediaError:
+            if encoder == CPU_ENCODER or os.getenv("VIDEO_ENCODER", "").strip().lower() == "nvenc":
+                raise
+            _render(video_path, ranges, output_path, CPU_ENCODER, looks)
+        return output_path
+    finally:
+        for path in files:
+            os.remove(path)

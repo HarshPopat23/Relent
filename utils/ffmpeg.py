@@ -61,3 +61,30 @@ def frame_rate(video_path: str) -> Fraction:
     if not found:
         return Fraction(30)
     return min(FRAME_RATES, key=lambda rate: abs(float(rate) - float(found.group(1))))
+
+
+def media_info(path: str) -> dict:
+    """Length in seconds, picture size as it is shown, and number of sound channels."""
+    command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-i", path]
+    try:
+        details = subprocess.run(command, capture_output=True).stderr.decode("utf-8", "replace")
+    except FileNotFoundError as exc:
+        raise MediaError("FFmpeg was not found. Install it or set FFMPEG_PATH in .env.") from exc
+    length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", details)
+    if not length:
+        raise MediaError("Relent could not read this file.")
+    hours, minutes, rest = length.groups()
+    size = re.search(r"Video:.*?\b(\d{2,5})x(\d{2,5})\b", details)
+    width, height = (int(size[1]), int(size[2])) if size else (0, 0)
+    turned = re.search(r"rotation of (-?[\d.]+) degrees", details)
+    if turned and round(abs(float(turned[1]))) % 180 == 90:
+        # Phones store upright video on its side. FFmpeg turns it while reading.
+        width, height = height, width
+    sound = re.search(r"Audio:[^\n]*?Hz, ([^,\n]+)", details)
+    channels = 0 if not sound else 1 if sound[1].strip() == "mono" else 2
+    return {
+        "seconds": int(hours) * 3600 + int(minutes) * 60 + float(rest),
+        "width": width,
+        "height": height,
+        "channels": channels,
+    }

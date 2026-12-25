@@ -1,5 +1,6 @@
 """Relent AI - One place for every language model call."""
 
+import base64
 import os
 import sys
 from urllib.parse import urlsplit
@@ -106,11 +107,16 @@ def _service_options(model: str) -> dict:
 
 
 def chat(
-    system: str, user: str, *, temperature: float = 0.3, json_schema: dict | None = None
+    system: str,
+    user: str,
+    *,
+    temperature: float = 0.3,
+    json_schema: dict | None = None,
+    image: bytes | None = None,
 ) -> str:
     """Send one system and one user message, and return the model's text.
 
-    Pass json_schema to require JSON of that shape.
+    Pass json_schema to require JSON of that shape, and a JPEG as image to show it to the model.
     """
     import openai
 
@@ -122,6 +128,14 @@ def chat(
             "json_schema": {"name": "answer", "strict": True, "schema": json_schema},
         }
 
+    content = user
+    if image is not None:
+        data = base64.b64encode(image).decode("ascii")
+        content = [
+            {"type": "text", "text": user},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}},
+        ]
+
     first_error = None
     with _client() as client:
         for model in dict.fromkeys(filter(None, (LLM_MODEL, LLM_FALLBACK_MODEL))):
@@ -130,7 +144,7 @@ def chat(
                     model=model,
                     messages=[
                         {"role": "system", "content": system},
-                        {"role": "user", "content": user},
+                        {"role": "user", "content": content},
                     ],
                     temperature=temperature,
                     **options,

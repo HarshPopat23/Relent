@@ -12,7 +12,7 @@ SOURCES = [
     *(ROOT / "utils").glob("*.py"),
 ]
 LOCAL = {"core", "utils", "tests"} | {path.stem for path in ROOT.glob("*.py")}
-PACKAGE_FOR_MODULE = {"dotenv": "python-dotenv"}
+PACKAGE_FOR_MODULE = {"dotenv": "python-dotenv", "cv2": "opencv-python-headless"}
 
 
 def declared(text):

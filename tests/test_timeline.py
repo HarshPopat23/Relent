@@ -1,0 +1,298 @@
+"""Edits, undo, review, export and jobs."""
+
+import json
+import random
+import threading
+import time
+from fractions import Fraction
+from xml.etree import ElementTree as ET
+
+import pytest
+
+import core.edit_chat as edit_chat
+from core.projects import JobRunner, StaleEdit, Store
+from core.review import (
+    apply_accepted,
+    heard,
+    line_range,
+    make_clip_proposal,
+    make_proposal,
+)
+from core.timeline import EditError, apply_op, new_timeline, output_captions, total_frames
+from core.timeline_export import file_url, to_srt, to_xml
+from utils.ffmpeg import media_info, run_ffmpeg
+
+LINES = [
+    {"start": 0.5, "end": 3.0, "text": "Exercise is good for you."},
+    {"start": 3.2, "end": 6.0, "text": "But it will not make you lose weight on its own."},
+    {"start": 6.4, "end": 9.0, "text": "Sleep matters too."},
+    {"start": 9.5, "end": 12.0, "text": "However, few people sleep enough."},
+    {"start": 12.3, "end": 15.0, "text": "That is the end."},
+]
+MEDIA = {"path": "D:\\My videos\\a & b #1.mp4", "width": 1920, "height": 1080, "channels": 2}
+
+
+@pytest.fixture
+def timeline():
+    return new_timeline(Fraction(30), 16)
+
+
+def spans(timeline):
+    return [(clip["in"], clip["out"]) for clip in timeline["clips"]]
+
+
+def test_split_trim_move_and_delete(timeline):
+    edit = apply_op(timeline, {"type": "split", "clip": 1, "at": 100})
+    assert spans(edit) == [(0, 100), (100, 480)] and spans(timeline) == [(0, 480)]
+    edit = apply_op(edit, {"type": "trim", "clip": 2, "in": 130})
+    edit = apply_op(edit, {"type": "move", "clip": 2, "to": 0})
+    assert spans(edit) == [(130, 480), (0, 100)]
+    edit = apply_op(edit, {"type": "delete", "clip": 1})
+    assert spans(edit) == [(130, 480)]
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"type": "delete", "clip": 1},
+        {"type": "delete", "clip": 9},
+        {"type": "split", "clip": 1, "at": 3},
+        {"type": "trim", "clip": 1, "in": 475},
+        {"type": "trim", "clip": 1, "out": 481},
+        {"type": "remove", "in": 0, "out": 480},
+        {"type": "remove", "in": 5.5, "out": 9},
+        {"type": "set", "shape": "circle"},
+        {"type": "set", "crop_x": 2},
+        {"type": "explode"},
+        None,
+    ],
+)
+def test_impossible_edits_are_refused(timeline, op):
+    with pytest.raises(EditError):
+        apply_op(timeline, op)
+
+
+def test_remove_then_add_restores_one_piece(timeline):
+    cut = apply_op(timeline, {"type": "remove", "in": 100, "out": 200})
+    assert spans(cut) == [(0, 100), (200, 480)]
+    back = apply_op(cut, {"type": "add", "in": 100, "out": 200})
+    assert total_frames(back) == 480
+
+
+def test_random_edits_stay_valid(timeline):
+    random.seed(1)
+    done = 0
+    for _ in range(4000):
+        clip = random.choice(timeline["clips"])
+        a, b = sorted(random.sample(range(481), 2))
+        op = random.choice(
+            [
+                {"type": "split", "clip": clip["id"], "at": a},
+                {"type": "trim", "clip": clip["id"], "in": a, "out": b},
+                {"type": "remove", "in": a, "out": min(b, a + 60)},
+                {"type": "add", "in": a, "out": b},
+                {"type": "move", "clip": clip["id"], "to": random.randrange(8)},
+            ]
+        )
+        try:
+            changed = apply_op(timeline, op)
+        except EditError:
+            continue
+        done += 1
+        ids = [item["id"] for item in changed["clips"]]
+        assert len(ids) == len(set(ids)) and changed["next_id"] > max(ids)
+        assert all(
+            0 <= first and last - first >= 12 and last <= 480 for first, last in spans(changed)
+        )
+        if op["type"] == "remove":
+            assert all(last <= op["in"] or first >= op["out"] for first, last in spans(changed))
+        timeline = changed
+    assert done > 1000
+
+
+def test_captions_follow_the_edit(timeline):
+    edit = apply_op(timeline, {"type": "remove", "in": 0, "out": 186})
+    cues = output_captions(edit, LINES)
+    assert cues[0]["text"] == "Sleep matters too." and cues[0]["start"] == pytest.approx(0.2)
+    assert to_srt(edit, LINES).startswith("1\n00:00:00,200 --> 00:00:02,800\nSleep matters too.")
+
+
+def test_undo_redo_and_versions_survive_a_restart(tmp_path, timeline):
+    store = Store(tmp_path / "relent.db")
+    project = store.create_project("Talk", "a.mp4", {"title": "Talk"}, timeline)
+    cut = apply_op(timeline, {"type": "remove", "in": 0, "out": 90})
+    assert store.commit(project, 0, cut, "Cut line 1", "you") == 1
+    store.save_version(project, "Short", cut)
+
+    store = Store(tmp_path / "relent.db")
+    assert store.step(project, undo=True) == "Cut line 1"
+    assert store.project(project)["timeline"] == timeline
+    assert store.step(project, undo=True) is None
+    assert store.step(project, undo=False) == "Cut line 1"
+    assert store.project(project)["timeline"] == cut
+    version = store.versions(project)[0]
+    assert store.version(project, version["id"]) == cut
+    assert store.version("someone else", version["id"]) is None
+
+
+def test_a_new_edit_clears_redo_and_a_stale_edit_is_refused(tmp_path, timeline):
+    store = Store(tmp_path / "relent.db")
+    project = store.create_project("Talk", None, {}, timeline)
+    cut = apply_op(timeline, {"type": "remove", "in": 0, "out": 90})
+    store.commit(project, 0, cut, "one", "you")
+    with pytest.raises(StaleEdit):
+        store.commit(project, 0, timeline, "late", "ai")
+    store.step(project, undo=True)
+    store.commit(project, 2, cut, "two", "you")
+    assert store.step(project, undo=False) is None
+    assert store.delete_project(project) and store.history(project) == []
+
+
+def wait_for(store, job, *states):
+    for _ in range(200):
+        if store.job(job)["status"] in states:
+            return store.job(job)
+        time.sleep(0.02)
+    raise AssertionError(store.job(job))
+
+
+def test_jobs_run_fail_cancel_and_recover(tmp_path):
+    store, go = Store(tmp_path / "relent.db"), threading.Event()
+
+    def slow(job, report):
+        report("Working", 0.5)
+        go.wait(5)
+        report("Still working", 0.7)
+
+    def broken(job, report):
+        raise RuntimeError("No sound in this video.")
+
+    runner = JobRunner(
+        store, {"ok": lambda job, report: job["payload"], "slow": slow, "bad": broken}
+    )
+    assert wait_for(store, runner.start("ok", {"a": 1}), "done")["result"] == {"a": 1}
+    assert wait_for(store, runner.start("bad", {}), "failed")["error"] == "No sound in this video."
+    first, second = runner.start("slow", {}), runner.start("ok", {})
+    assert wait_for(store, first, "running")
+    assert runner.cancel(second) and runner.cancel(first)
+    go.set()
+    assert wait_for(store, first, "cancelled") and store.job(second)["status"] == "cancelled"
+
+    store._write("UPDATE jobs SET status = 'running' WHERE id = ?", (first,))
+    JobRunner(store, {})
+    assert "closed" in store.job(first)["error"]
+
+
+def test_review_accepts_single_changes_and_warns(timeline):
+    edits = [
+        {"op": {"type": "remove", **line_range(timeline, LINES, 1, 1)}, "label": "Cut line 2"},
+        {"op": {"type": "remove", **line_range(timeline, LINES, 4, 4)}, "label": "Cut line 5"},
+        {"op": {"type": "delete", "clip": 77}, "label": "Cut nothing"},
+    ]
+    proposal = make_proposal(timeline, 0, LINES, edits, "Shorter")
+    first, second = proposal["changes"]
+    assert first["removed"] == [1] and "may change the meaning" in first["warnings"][0]
+    assert second["removed"] == [4] and not second["warnings"]
+    assert len(proposal["problems"]) == 1
+    first["accepted"] = False
+    result, failed = apply_accepted(timeline, proposal)
+    assert heard(result, LINES) == [0, 1, 2, 3] and not failed
+
+
+def test_chat_edits_use_only_real_lines(monkeypatch, timeline):
+    def edit(action, first=0, last=0, value=""):
+        return {
+            "action": action,
+            "first": first,
+            "last": last,
+            "piece": 0,
+            "position": 0,
+            "value": value,
+            "reason": "because",
+        }
+
+    answer = {
+        "reply": "Done",
+        "edits": [
+            edit("remove_lines", 3, 4),
+            edit("remove_lines", 4, 90),
+            edit("captions", value="on"),
+        ],
+    }
+    monkeypatch.setattr(edit_chat, "chat", lambda *a, **k: json.dumps(answer))
+    edits, reply, refused = edit_chat.plan_edits("cut the part about sleep", timeline, LINES)
+    assert [item["label"] for item in edits] == ["Cut lines 3 to 4", "Turn captions on"]
+    assert reply == "Done" and len(refused) == 1
+    result, _ = apply_accepted(timeline, make_proposal(timeline, 0, LINES, edits, "x"))
+    assert heard(result, LINES) == [0, 1, 4] and result["captions"]
+
+    answer["edits"] = [edit("keep_only_lines", 5, 5), edit("keep_only_lines", 1, 2)]
+    edits, _, _ = edit_chat.plan_edits("keep the start and the end", timeline, LINES)
+    result, _ = apply_accepted(timeline, make_proposal(timeline, 0, LINES, edits, "x"))
+    assert heard(result, LINES) == [0, 1, 4]
+
+
+def test_long_transcripts_show_the_lines_that_fit_the_request():
+    lines = [
+        {"start": i, "end": i + 1, "text": f"Sentence {i} about nothing at all."}
+        for i in range(900)
+    ]
+    lines[700]["text"] = "My mother woke me up early."
+    shown = edit_chat._shown(lines, set(), "cut the story about his mother")
+    assert {698, 700, 702} <= set(shown)
+    assert sum(len(lines[i]["text"]) + 9 for i in shown) <= edit_chat.MAX_LINE_CHARACTERS
+
+
+def test_xml_describes_the_edit(timeline):
+    edit = apply_op(timeline, {"type": "remove", "in": 100, "out": 200})
+    edit = apply_op(edit, {"type": "move", "clip": 2, "to": 0})
+    root = ET.fromstring(to_xml("A & B", edit, MEDIA))
+    items = root.findall(".//video/track/clipitem")
+    assert [[int(i.findtext(t)) for t in ("start", "end", "in", "out")] for i in items] == [
+        [0, 280, 200, 480],
+        [280, 380, 0, 100],
+    ]
+    assert len(root.findall(".//audio/track")) == 2
+    assert root.findtext(".//pathurl") == "file://localhost/D%3a/My%20videos/a%20%26%20b%20%231.mp4"
+    assert file_url("/home/x/v.mp4") == "file://localhost/home/x/v.mp4"
+    silent = ET.fromstring(to_xml("Quiet", edit, {**MEDIA, "channels": 0}))
+    assert silent.find(".//sequence/media/audio") is None
+
+
+def test_a_chosen_clip_is_reviewed_by_passage(timeline):
+    parts = [(0.35, 3.1), (6.2, 9.2), (12.2, 15.1)]
+    proposal = make_clip_proposal(timeline, 0, LINES, parts, "Clip", ["Opening", "Sleep", "End"])
+    first, second, third = proposal["changes"]
+    assert "may change the meaning" in first["warnings"][0] and first["added"] == [0]
+    assert "However" in second["warnings"][0] and not third["warnings"]
+    second["accepted"] = False
+    result, failed = apply_accepted(timeline, proposal)
+    assert heard(result, LINES) == [0, 4] and not failed
+    for change in proposal["changes"]:
+        change["accepted"] = False
+    assert apply_accepted(timeline, proposal) == (timeline, [])
+
+
+def test_the_chat_is_told_what_can_be_seen(monkeypatch, timeline):
+    asked = []
+
+    def chat(system, user, **options):
+        asked.append(user)
+        return json.dumps({"edits": [], "reply": "Nothing fits."})
+
+    monkeypatch.setattr(edit_chat, "chat", chat)
+    seen = [{"start": 6, "end": 13, "shot": "slide or screen", "description": "A sleep chart."}]
+    assert edit_chat.plan_edits("cut the slide", timeline, LINES, seen) == ([], "Nothing fits.", [])
+    assert "Lines 3-5: slide or screen. A sleep chart." in asked[0]
+
+
+def test_media_info_reads_size_length_and_sound(tmp_path):
+    video, silent = tmp_path / "v.mp4", tmp_path / "s.mp4"
+    picture = ["-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=2"]
+    sound = ["-f", "lavfi", "-i", "sine=d=2"]
+    run_ffmpeg([*picture, *sound, "-pix_fmt", "yuv420p", str(video)], "x")
+    run_ffmpeg([*picture, "-pix_fmt", "yuv420p", str(silent)], "x")
+    info = media_info(str(video))
+    assert info["seconds"] == pytest.approx(2, abs=0.1)
+    assert (info["width"], info["height"], info["channels"]) == (320, 180, 1)
+    assert media_info(str(silent))["channels"] == 0

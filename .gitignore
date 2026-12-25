@@ -87,3 +87,10 @@ video_notes_*.md
 
 # Local media library
 /media/
+
+# Local data and kits
+relent-gaps-kit/
+relent-gaps-kit.zip
+reel-fix-5/
+relent-reel-fix-5.zip
+data/
