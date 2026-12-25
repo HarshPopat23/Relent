@@ -3,6 +3,7 @@ import os
 import sys
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 # Ensure UTF-8 output on Windows consoles
@@ -38,10 +39,9 @@ from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
 from core.llm import OLLAMA_BASE_URL
 from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 from core.rag_engine import ask_question
-from core.shorts import youtube_url
 from main import run_pipeline, run_reel_pipeline
-from shorts_api import is_local_request, shorts_routes
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
+from utils.youtube import youtube_url
 
 # In-memory storage for active video session
 session_state = {
@@ -425,6 +425,20 @@ async def api_serve_media(request):
 # ----------------------------------------------------
 
 
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def is_local_request(request) -> bool:
+    origin = request.headers.get("origin")
+    try:
+        host = request.url.hostname
+        return host in LOOPBACK_HOSTS and (
+            not origin or urlsplit(origin).hostname in LOOPBACK_HOSTS
+        )
+    except ValueError:
+        return False
+
+
 class LocalOnlyMiddleware:
     """Reject requests from other websites and requests for non-loopback host names.
 
@@ -457,8 +471,6 @@ async def frontend_page(request):
 
 
 routes = [
-    *shorts_routes,
-    Route("/shorts", frontend_page),
     Route("/api/health", api_health, methods=["GET"]),
     Route("/api/process", api_process, methods=["POST"]),
     Route("/api/chat", api_chat, methods=["POST"]),

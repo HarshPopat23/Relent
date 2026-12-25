@@ -57,39 +57,71 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 AUDIO_ONLY_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac"}
 
 
-def download_youtube_video(url: str) -> str:
-    """Download the best video+audio MP4 for a YouTube URL.
+class VideoDownloadError(Exception):
+    """A download failure with a message that is safe to show the user."""
 
-    NOTE: this replaces the old download_youtube_audio(), which only kept the
-    audio track and threw the video away — we need the video for clipping.
-    """
+
+def _is_html_response(path: str) -> bool:
+    with open(path, "rb") as stream:
+        header = stream.read(512).lstrip().lower()
+    return header.startswith((b"<!doctype html", b"<html"))
+
+
+def download_youtube_video(url: str) -> str:
+    """Download one finished YouTube video as MP4 and return its path."""
     import yt_dlp
 
     _ensure_ffmpeg()
-    output_path = os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s")
+    rejected = []
+
+    def reject_unfinished(info, *, incomplete):
+        if info.get("is_live") or info.get("live_status") == "is_upcoming":
+            rejected.append(info.get("id"))
+            return "Live and upcoming videos are not supported."
+        return None
 
     ydl_opts = {
-        "format": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
-        "outtmpl": output_path,
+        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "outtmpl": os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s"),
         "merge_output_format": "mp4",
         "quiet": True,
+        "noprogress": True,
         "windowsfilenames": True,
         "noplaylist": True,
+        # yt-dlp needs a JavaScript runtime to solve YouTube's download challenges.
         "js_runtimes": {"deno": {}, "node": {}},
+        "match_filter": reject_unfinished,
+        "socket_timeout": 20,
     }
     if _ffmpeg_dir:
         ydl_opts["ffmpeg_location"] = _ffmpeg_dir
+    # Use the system certificates when the user configured a custom CA.
+    if os.getenv("SSL_CERT_FILE") or os.getenv("SSL_CERT_DIR"):
+        ydl_opts["compat_opts"] = {"no-certifi"}
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        video_path = ydl.prepare_filename(info)
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            video_path = ydl.prepare_filename(info) if info else ""
+    except yt_dlp.utils.DownloadError as exc:
+        raise VideoDownloadError(
+            "YouTube download failed. Check that the video is public, then update yt-dlp."
+        ) from exc
 
-        # After yt-dlp merges video+audio, the extension becomes .mp4
-        base, _ = os.path.splitext(video_path)
-        merged_path = base + ".mp4"
-        if os.path.exists(merged_path):
-            video_path = merged_path
+    if rejected:
+        raise VideoDownloadError("Choose a finished video. Live and upcoming videos do not work.")
 
+    # After yt-dlp merges video and audio, the extension becomes .mp4
+    merged_path = os.path.splitext(video_path)[0] + ".mp4"
+    if os.path.isfile(merged_path):
+        video_path = merged_path
+    if not os.path.isfile(video_path):
+        raise VideoDownloadError("YouTube did not return a video file. Try another video.")
+    if _is_html_response(video_path):
+        os.remove(video_path)
+        raise VideoDownloadError(
+            "YouTube returned a web page instead of the video. Check your network and try again."
+        )
     return video_path
 
 

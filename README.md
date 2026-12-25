@@ -3,7 +3,7 @@
 # 🎬 Relent AI
 
 ### **Open-Source Neural Video Intelligence & AI Highlight Reel Studio**
-*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — main analysis runs locally with Ollama, Whisper & FFmpeg, while Shorts Studio sends audio and transcript text to Groq.*
+*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — all AI processing runs locally with Ollama, Whisper & FFmpeg. YouTube links and first-time model downloads require internet access.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://python.org)
@@ -38,7 +38,7 @@
 | 📄 **Multi-Format Export** | Download intelligence reports in **PDF**, **Markdown**, or plain text formats. |
 | 🎨 **Dual User Interfaces** | Modern Cyberpunk/Glassmorphic **React + Vite App** (`http://127.0.0.1:5173`) and a standalone **Streamlit Dashboard** (`http://127.0.0.1:8501`). |
 | 💻 **Scriptable CLI** | Fully scriptable command-line interface (`relent-ai`) with JSON export for CI/CD and automation pipelines. |
-| 🔒 **Local-First & Private** | The main analysis pipeline runs locally on your own hardware via Ollama and local Whisper models. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). Shorts Studio sends audio and transcript text to Groq unless `RELENT_TRANSCRIPTION_BACKEND=local` is enabled. |
+| 🔒 **Local-First & Private** | All AI processing runs locally on your own hardware via Ollama and local Whisper models. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). YouTube links and first-time model downloads require internet access. |
 
 ---
 
@@ -86,40 +86,11 @@ flowchart TD
 
 ---
 
-## Local YouTube Shorts Studio
-
-Paste a YouTube link to generate up to ten distinct **9:16 MP4s** with a headline overlay, synchronized burned-in captions, and the video's original voice. The original picture is kept in view against a blurred background. Each short includes a title, description, hashtags, and its time range in the source. The ranking favors a strong opening and a self-contained moment.
-
-### Run without Docker
-
-1. Install Python 3.10+, Node.js 22.12+, and FFmpeg/FFprobe with `libass` and `libx264` on your PATH. Relent enables the installed Node.js runtime for yt-dlp's YouTube downloads.
-2. From the repository root, create and activate a virtual environment. On Windows PowerShell use `.\.venv\Scripts\Activate.ps1`; on macOS/Linux use `source .venv/bin/activate`.
-
-   ```bash
-   python -m venv .venv
-   # Activate .venv before running the remaining commands.
-   python -m pip install -r requirements-shorts.txt
-   npm --prefix frontend ci
-   npm --prefix frontend run build
-   ```
-
-3. Create a `.env` in the repository root and set `GROQ_API_KEY` to your own [Groq API key](https://console.groq.com/keys). The default models are `whisper-large-v3-turbo` and `openai/gpt-oss-20b`. To override them, set `GROQ_TRANSCRIPTION_MODEL` or `GROQ_CHAT_MODEL`.
-4. Run `python server.py` from the repository root and open [Shorts Studio](http://127.0.0.1:8000/shorts). Paste a link to a finished YouTube video you can reuse, then download each MP4 and the batch metadata. Outputs are saved under `shorts_output/`.
-
-The Shorts Studio uses your Groq account's [free-tier limits](https://console.groq.com/docs/rate-limits). Groq receives audio and transcript excerpts for inference, while FFmpeg renders the video locally. Use a source up to 30 minutes long. Short or quiet videos can yield fewer than ten clips. Captions use local fonts, so install a font for the source language if glyphs are missing. YouTube downloads require access to the video page and its media servers. If your network uses a trusted custom CA, set `SSL_CERT_FILE` to your CA bundle before starting Relent so the downloader can verify that connection.
-
-
-### Use local processing when Groq requests fail
-
-Install the optional transcription dependency with `python -m pip install "faster-whisper>=1.1,<2"`. Set `RELENT_TRANSCRIPTION_BACKEND=local` in `.env` and restart Relent. The first run downloads the multilingual Whisper base model into `shorts_output/.whisper-cache/` and runs it on the CPU. Local mode translates speech into English for captions, hooks, titles, and descriptions while keeping the original audio. Relent selects clips by speech density and uses translated excerpts for the clip text. Local mode needs no Groq API key. YouTube access and the initial Whisper model download still require internet access.
-
----
-
 ## 🚀 Quickstart
 
 ### Prerequisites
 - **Python 3.10+**
-- **Node.js 18+** & **npm** (for modern React UI)
+- **Node.js 22.12+** & **npm** (for the React UI and yt-dlp's YouTube downloads)
 - **Ollama**: [Download & Install Ollama](https://ollama.com)
 
 ### 1. Clone & Setup Environment

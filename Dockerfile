@@ -30,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Python requirements
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt "yt-dlp[deno]"
 
 # Copy source code
 COPY . .
@@ -39,7 +39,7 @@ COPY . .
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
 # Create necessary directories
-RUN mkdir -p downloads clips reels media shorts_output vector_db whisper_models
+RUN mkdir -p downloads clips reels media vector_db whisper_models
 
 EXPOSE 8000
 
