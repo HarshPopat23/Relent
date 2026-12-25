@@ -105,7 +105,7 @@ def run_reel_pipeline(result: dict, user_request: str) -> dict:
         }
 
     try:
-        selected = select_segments_for_request(segments, user_request)
+        selected = select_segments_for_request(segments, user_request, result.get("title", ""))
     except ReelSelectionError as exc:
         return {
             "script": "",

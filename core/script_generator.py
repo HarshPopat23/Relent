@@ -4,6 +4,7 @@ import sys
 
 from core.llm import chat
 from core.passages import (
+    TOP_SCORE,
     choose_passages,
     split_passages,
     worth_from_marks,
@@ -103,6 +104,8 @@ SCORE_SYSTEM_PROMPT = """You help choose the parts of a long video for a short o
 
 First write "subject": what exactly the user wants to see, in a few words. If the request is about a person, the subject is that person's own life and actions.
 
+Use the title to work out who is speaking. The speaker says "I" and "my". When the user asks about the speaker, stories told with "I", "my mother" or "my family" are directly about the subject, even when the name is never said. Advice to "you" is not.
+
 Then give every passage a score from 0 to 10:
 - 9 or 10: it is directly about the subject and must be in the short video.
 - 6 to 8: it clearly helps to tell the subject.
@@ -115,8 +118,28 @@ Respond with ONLY a JSON object of this exact shape, nothing else:
 {"subject": "how the bridge was built", "scores": [{"id": 0, "score": 2}, {"id": 1, "score": 9}]}
 """
 
-# How much transcript one scoring request may hold. It must fit in a small model's memory.
-MAX_SCORING_CHARACTERS = 9000
+RANK_SCHEMA = {
+    "type": "object",
+    "properties": {"ranking": _LINE_IDS},
+    "required": ["ranking"],
+    "additionalProperties": False,
+}
+
+RANK_SYSTEM_PROMPT = """These passages of one video are the finalists for a short video. Put them in order.
+
+The best passage is the one that viewer must hear if the short video could have only one passage: it says the exact thing the user asked for, most directly. A passage that only prepares for it or shares its general topic comes later.
+
+Use the title to work out who is speaking. The speaker says "I" and "my".
+
+Respond with ONLY a JSON object with the passage IDs, best first, nothing else:
+{"ranking": [3, 0, 2, 1]}
+"""
+
+# How much transcript one scoring request may hold. It must fit in a small model's memory
+# of 4,096 tokens, together with the instructions and the answer.
+MAX_SCORING_CHARACTERS = 10500
+MAX_FINALISTS = 10
+MAX_CONTENDERS = 40
 
 # How much over the requested duration we allow before we stop adding segments.
 DURATION_TOLERANCE = 0.15
@@ -263,12 +286,17 @@ def _mark_batch(
     return _read_marks(raw, max_id=len(segments) - 1)
 
 
-def _score_batch(parts: list[str], user_request: str) -> dict[int, int]:
+def _question(user_request: str, video_title: str, texts: list[str]) -> str:
+    title = f"Video title: {video_title}\n" if video_title else ""
+    passages = "\n\n".join(f"[{number}] {text}" for number, text in enumerate(texts))
+    return f"{title}User request: {user_request}\n\nPassages:\n{passages}"
+
+
+def _score_batch(texts: list[str], user_request: str, video_title: str = "") -> dict[int, int]:
     """Ask the model to score the passages of one batch. Returns {position in batch: score}."""
-    passages = "\n\n".join(f"[{number}] {text}" for number, text in enumerate(parts))
     raw = chat(
         SCORE_SYSTEM_PROMPT,
-        f"User request: {user_request}\n\nPassages:\n{passages}",
+        _question(user_request, video_title, texts),
         temperature=0,
         json_schema=SCORE_SCHEMA,
     )
@@ -277,29 +305,107 @@ def _score_batch(parts: list[str], user_request: str) -> dict[int, int]:
         return {
             row["id"]: min(10, max(0, row["score"]))
             for row in rows
-            if type(row["id"]) is int and type(row["score"]) is int and 0 <= row["id"] < len(parts)
+            if type(row["id"]) is int and type(row["score"]) is int and 0 <= row["id"] < len(texts)
         }
     except (ValueError, KeyError, TypeError):
         return {}
 
 
-def _score_passages(segments: list[dict], parts: list[range], user_request: str) -> dict[int, int]:
+def _rank(texts: list[str], user_request: str, video_title: str = "") -> list[int]:
+    """Ask the model to put the finalists in order. Returns [] when the answer is not usable."""
+    raw = chat(
+        RANK_SYSTEM_PROMPT,
+        _question(user_request, video_title, texts),
+        temperature=0,
+        json_schema=RANK_SCHEMA,
+    )
+    try:
+        ranking = json.loads(raw)["ranking"]
+        return [i for i in dict.fromkeys(ranking) if type(i) is int and 0 <= i < len(texts)]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def _even_batches(texts: list[str]) -> list[list[int]]:
+    """Split passages into batches of about equal size, so no batch has too few to compare."""
+    count = -(-sum(map(len, texts)) // MAX_SCORING_CHARACTERS) or 1
+    while True:
+        share = sum(map(len, texts)) / count
+        batches: list[list[int]] = [[] for _ in range(count)]
+        size = 0
+        for number, text in enumerate(texts):
+            batches[min(count - 1, int((size + len(text) / 2) / share))].append(number)
+            size += len(text)
+        batches = [batch for batch in batches if batch]
+        if all(
+            len(batch) == 1 or sum(len(texts[i]) for i in batch) <= MAX_SCORING_CHARACTERS
+            for batch in batches
+        ):
+            return batches
+        count += 1
+
+
+def _score_passages(
+    segments: list[dict],
+    parts: list[range],
+    user_request: str,
+    target_seconds: float | None,
+    video_title: str = "",
+) -> dict[int, int]:
     """Score every passage of the video. Returns {} when the model's answer is not usable."""
     texts = [" ".join(segments[i]["text"].strip() for i in part) for part in parts]
-    batches: list[list[int]] = [[]]
-    size = 0
-    for number, text in enumerate(texts):
-        if batches[-1] and size + len(text) > MAX_SCORING_CHARACTERS:
-            batches.append([])
-            size = 0
-        batches[-1].append(number)
-        size += len(text)
+    lengths = [segments[part[-1]]["end"] - segments[part[0]]["start"] for part in parts]
+    wanted = target_seconds or 60.0
+
+    batches = _even_batches(texts)
     scores: dict[int, int] = {}
     for batch in batches:
-        answer = _score_batch([texts[number] for number in batch], user_request)
+        answer = _score_batch([texts[number] for number in batch], user_request, video_title)
         scores.update({batch[position]: score for position, score in answer.items()})
     # A model that skips many passages did not follow the task, so its scores are not safe to use.
-    return scores if len(scores) >= len(parts) * 0.7 else {}
+    if len(scores) < len(parts) * 0.7:
+        return {}
+
+    # Compare the best passages directly when they come from different batches, or when a
+    # generous model gave high scores to much more speech than the reel can hold.
+    top = max(scores.values())
+    order = sorted(scores, key=lambda number: (-scores[number], number))
+    finalists = [number for number in order if scores[number] >= max(4, top - 3)]
+    crowded = sum(lengths[number] for number in finalists) > wanted * 1.5
+    if len(finalists) < 2 or not (crowded or len(batches) > 1):
+        return scores
+
+    def ranked(numbers: list[int]) -> list[int]:
+        """Rank as many passages as one request can hold. Returns passage numbers, best first."""
+        fitting: list[int] = []
+        for number in numbers:
+            if sum(len(texts[n]) for n in [*fitting, number]) <= MAX_SCORING_CHARACTERS:
+                fitting.append(number)
+        fitting.sort()
+        order = _rank([texts[number] for number in fitting], user_request, video_title)
+        return [fitting[position] for position in order]
+
+    # A long video can have many equal favourites. Qualifying rounds give all of them a chance.
+    if len(finalists) > MAX_FINALISTS:
+        contenders = sorted(finalists[:MAX_CONTENDERS])
+        groups = -(-len(contenders) // MAX_FINALISTS)
+        winners = [
+            ranked(contenders[start::groups])[: MAX_FINALISTS // groups] for start in range(groups)
+        ]
+        finalists = [number for group in winners for number in group] or finalists[:MAX_FINALISTS]
+    ranking = ranked(finalists)
+    if len(ranking) < 2:
+        return scores
+    safe_print(f"Finalists, best first: {ranking}")
+
+    scores = {number: min(score, 4) for number, score in scores.items()}
+    filled = 0.0
+    for number in ranking:
+        # Enough passages for the requested length get full worth. The next ones can only extend them.
+        scores[number] = 10 if filled < wanted else 5 if filled < wanted * 2 else 4
+        filled += lengths[number]
+    scores[ranking[0]] = TOP_SCORE
+    return scores
 
 
 def _mark_lines(
@@ -317,11 +423,13 @@ def _mark_lines(
     return best, good
 
 
-def select_segments_for_request(segments: list[dict], user_request: str) -> list[dict]:
+def select_segments_for_request(
+    segments: list[dict], user_request: str, video_title: str = ""
+) -> list[dict]:
     """
     Choose the transcript lines for a reel, e.g. for "script about GSoC, 2 minutes".
 
-    1. The model scores every passage, so all parts of the video are compared.
+    1. The model scores every passage, then puts the best ones in order.
     2. It marks lines inside the best passages only.
     3. Code finds the whole passages worth most that fit the requested length.
 
@@ -334,7 +442,7 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
     target_seconds = _parse_target_seconds(user_request)
     limit = None if target_seconds is None else target_seconds * (1 + DURATION_TOLERANCE)
     parts = split_passages(segments)
-    scores = _score_passages(segments, parts, user_request)
+    scores = _score_passages(segments, parts, user_request, target_seconds, video_title)
 
     if not scores:
         safe_print("⚠️ The AI model did not score the passages, so lines are marked directly.")

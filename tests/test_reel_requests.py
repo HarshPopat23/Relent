@@ -148,5 +148,40 @@ def test_a_long_transcript_is_scored_in_batches_with_the_right_numbers(monkeypat
     monkeypatch.setattr(sg, "_mark_batch", lambda *args: ([], []))
     selected = sg.select_segments_for_request(make_segments(1200), "30 second reel")
     assert len(sizes) > 1
+    assert min(sizes) > max(sizes) / 2
     assert max(sizes) <= sg.MAX_SCORING_CHARACTERS
     assert abs(selected[0]["start"] - 3500) < 60
+
+
+def test_the_last_passages_of_a_video_are_never_scored_alone():
+    texts = ["x" * 400] * 27  # a little more than one request can hold
+    batches = sg._even_batches(texts)
+    assert [i for batch in batches for i in batch] == list(range(27))
+    assert len(batches) == 2
+    assert min(map(len, batches)) >= 13
+    assert sg._even_batches(["y" * 50_000, "z"]) == [[0], [1]]
+    assert sg._even_batches(["short"]) == [[0]]
+
+
+def test_a_generous_model_must_choose_between_its_favourites(monkeypatch):
+    segments = [{**s, "text": f"Sentence number {i}."} for i, s in enumerate(make_segments(60))]
+    seen = {}
+
+    def rank(texts, request, title):
+        seen["title"] = title
+        best = next(i for i, text in enumerate(texts) if "number 40." in text)
+        return [best] + [i for i in range(len(texts)) if i != best]
+
+    monkeypatch.setattr(sg, "_score_batch", lambda texts, *a: dict.fromkeys(range(len(texts)), 9))
+    monkeypatch.setattr(sg, "_rank", rank)
+    monkeypatch.setattr(sg, "_mark_batch", lambda *args: ([], []))
+    selected = sg.select_segments_for_request(segments, "30 second reel", "My talk")
+    assert 200.0 in {s["start"] for s in selected}
+    assert seen["title"] == "My talk"
+
+
+def test_scores_are_kept_when_the_ranking_is_unusable(monkeypatch):
+    replies = iter(["no ranking", '{"best": [], "good": []}'])
+    monkeypatch.setattr(sg, "_score_batch", lambda texts, *a: dict.fromkeys(range(len(texts)), 9))
+    monkeypatch.setattr(sg, "chat", lambda *args, **kwargs: next(replies))
+    assert sg.select_segments_for_request(make_segments(40), "30 second reel")

@@ -11,6 +11,8 @@ from core.video_clipper import MAX_KEPT_PAUSE_SECONDS, PAD_SECONDS, reel_seconds
 
 # Worth of one second of speech.
 BEST, GOOD, NEXT_TO_BEST, OTHER = 3.0, 1.0, 0.3, -0.6
+# The passage that the model ranked first. It should be in the reel even when it needs a cut.
+TOP_SCORE = 14
 # A cut must earn its place: four seconds of the best speech pay for one cut.
 CUT_COST = 12.0
 BROKEN_SENTENCE_COST = 1000.0
@@ -82,7 +84,8 @@ def worth_from_marks(count: int, best: set[int], good: set[int]) -> list[float]:
 def worth_from_scores(
     count: int, parts: list[range], scores: dict[int, int], best: set[int], good: set[int]
 ) -> list[float]:
-    """Worth of each line from its passage's score (0 to 10), adjusted by the marked lines."""
+    """Worth of each line from its passage's score (0 to 10, or TOP_SCORE),
+    adjusted by the marked lines."""
     # Some models never give a high score, so the best passages always count as at least 8.
     top = max(scores.values())
     lift = max(0, 8 - top)
@@ -90,12 +93,13 @@ def worth_from_scores(
     marked_parts = {n for n, part in enumerate(parts) if any(i in best or i in good for i in part)}
     for number, part in enumerate(parts):
         score = scores.get(number, 0)
-        base = max(-1.0, min(BEST, (score + (lift if score >= top - 1 else 0) - 4) / 2))
+        ceiling = (TOP_SCORE - 4) / 2 if score == TOP_SCORE else BEST
+        base = max(-1.0, min(ceiling, (score + (lift if score >= top - 1 else 0) - 4) / 2))
         for i in part:
             values[i] = base
             if number in marked_parts and base > 0:
                 if i in best:
-                    values[i] = min(BEST, max(base + 0.5, 1.5))
+                    values[i] = min(ceiling, max(base + 0.5, 1.5))
                 elif i not in good:
                     values[i] = base - 0.5
     return values
