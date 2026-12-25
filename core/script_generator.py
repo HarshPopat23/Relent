@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+from itertools import chain, zip_longest
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -260,6 +261,12 @@ def _select_from_batch(
     return [segments[i] for i in relevance_ids]
 
 
+def _interleave(ranked_batches: list[list[dict]]) -> list[dict]:
+    """Take every batch's best pick, then every second pick, and so on."""
+    rounds = chain.from_iterable(zip_longest(*ranked_batches))
+    return [segment for segment in rounds if segment is not None]
+
+
 def select_segments_for_request(segments: list[dict], user_request: str) -> list[dict]:
     """
     Ask the LLM to pick transcript segment IDs (verbatim, in video order) that
@@ -270,8 +277,9 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
     video_clipper.build_reel().
 
     Long transcripts are split into batches of MAX_SEGMENTS_PER_CALL segments
-    each, selected independently, then merged — this keeps the prompt small
-    enough for smaller/coder models to follow the instructions reliably.
+    each, selected independently, then interleaved and ranked against each
+    other — this keeps each prompt small enough for smaller/coder models while
+    giving every part of the video a fair chance.
     """
     if not segments:
         return []
@@ -280,10 +288,23 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
 
     target_seconds = _parse_target_seconds(user_request)
 
-    relevance_ordered = []
-    for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL):
-        batch = segments[start : start + MAX_SEGMENTS_PER_CALL]
-        relevance_ordered.extend(_select_from_batch(batch, user_request, target_seconds))
+    picks_per_batch = [
+        _select_from_batch(
+            segments[start : start + MAX_SEGMENTS_PER_CALL], user_request, target_seconds
+        )
+        for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL)
+    ]
+    relevance_ordered = _interleave(picks_per_batch)
+
+    # Batches were ranked separately, so compare their best picks against each other.
+    if target_seconds is not None and sum(map(bool, picks_per_batch)) > 1:
+        finalists = relevance_ordered[:MAX_SEGMENTS_PER_CALL]
+        try:
+            ranked = _select_from_batch(finalists, user_request, target_seconds)
+        except ReelSelectionError:
+            ranked = []
+        # Unranked finalists follow, so a short answer cannot leave the reel too short.
+        relevance_ordered = ranked + [seg for seg in relevance_ordered if seg not in ranked]
 
     if not relevance_ordered:
         return []
