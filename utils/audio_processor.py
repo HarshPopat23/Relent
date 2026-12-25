@@ -69,16 +69,13 @@ def download_youtube_video(url: str) -> str:
     output_path = os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s")
 
     ydl_opts = {
-        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "format": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
         "outtmpl": output_path,
         "merge_output_format": "mp4",
         "quiet": True,
         "windowsfilenames": True,
         "noplaylist": True,
-        "extractor_args": {"youtube": {"player_client": ["android", "ios", "web"]}},
-        "http_headers": {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
+        "js_runtimes": {"deno": {}, "node": {}},
     }
     if _ffmpeg_dir:
         ydl_opts["ffmpeg_location"] = _ffmpeg_dir

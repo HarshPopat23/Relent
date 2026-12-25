@@ -23,18 +23,54 @@
   padding: 24px;
 }
 
+.shorts-form.glass-card-3d:hover {
+  transform: none;
+}
+
+.shorts-form.glass-card-3d::before {
+  pointer-events: none;
+}
+
 .shorts-form label,
 .shorts-form p {
   grid-column: 1 / -1;
 }
 
+.shorts-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  position: relative;
+  z-index: 2;
+}
+
 .shorts-form input {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 12px;
   color: inherit;
   background: #101526;
   border: 1px solid #56617c;
   border-radius: 8px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.shorts-paste-btn {
+  font: inherit;
+  color: inherit;
+  background: #161d33;
+  border: 1px solid #56617c;
+  border-radius: 8px;
+  padding: 0 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shorts-paste-btn:hover:not(:disabled) {
+  border-color: var(--cyan-neon);
+  color: var(--cyan-neon);
 }
 
 .shorts-form p,

@@ -42,6 +42,20 @@ export default function ShortsStudio() {
     }
   }
 
+  async function pasteLink() {
+    setError('');
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text && text.trim()) {
+        setUrl(text.trim());
+      } else {
+        setError('Clipboard is empty. Copy a YouTube link first, then paste.');
+      }
+    } catch {
+      setError('Browser blocked clipboard access. Click inside the box and press Ctrl+V.');
+    }
+  }
+
   return (
     <main className="shorts-studio">
       <header className="shorts-heading">
@@ -52,15 +66,35 @@ export default function ShortsStudio() {
 
       <form className="shorts-form glass-card-3d" onSubmit={generate}>
         <label htmlFor="shorts-source">YouTube video link</label>
-        <input
-          id="shorts-source"
-          type="url"
-          placeholder="https://www.youtube.com/watch?v=…"
-          required
-          disabled={running}
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-        />
+        <div className="shorts-input-row">
+          <input
+            id="shorts-source"
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="https://www.youtube.com/watch?v=…"
+            required
+            disabled={running}
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            onPaste={(event) => {
+              const pasted = event.clipboardData?.getData('text');
+              if (pasted) {
+                event.preventDefault();
+                setUrl(pasted.trim());
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="shorts-paste-btn"
+            disabled={running}
+            onClick={pasteLink}
+          >
+            Paste
+          </button>
+        </div>
         <button className="btn-cyber-primary" disabled={running}>
           {running ? 'Creating shorts…' : 'Generate shorts'}
         </button>

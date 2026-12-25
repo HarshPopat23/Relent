@@ -8,6 +8,8 @@ import os
 import sys
 from typing import Any, Callable
 
+from langchain_core.runnables import Runnable
+
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -28,7 +30,7 @@ def safe_print(text: str = "") -> None:
 
 
 # Primary: Qwen2.5-72B (4-bit quantized for efficient high-reasoning and tone-matching)
-PRIMARY_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:72b-instruct-q4_K_M")
+PRIMARY_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
 # Fallback: Sarvam-M (Hindi & Indic language specialized foundation model)
 FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -57,7 +59,7 @@ def is_indic_language(lang: str | None) -> bool:
     return lang.strip().lower() in INDIC_LANGUAGES
 
 
-class FallbackChatOllama:
+class FallbackChatOllama(Runnable):
     """Wrapper that manages execution between primary (Qwen2.5-72B 4-bit)
     and specialized fallback (Sarvam-M) with lazy initialization and automatic error recovery.
     """
@@ -197,6 +199,7 @@ def create_ollama_instance(
         "model": model_name,
         "base_url": base_url or OLLAMA_BASE_URL,
         "temperature": temperature,
+        "reasoning": os.getenv("OLLAMA_REASONING", "false").lower() == "true",
     }
     if format:
         kwargs["format"] = format
