@@ -40,7 +40,7 @@ export default function ChatTerminal({ onSendMessage, isChatting, chatHistory })
             Neural Transcript Q&A Terminal
           </h3>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-            RAG vector search powered by local Ollama LLM. Answers strictly from video facts.
+            RAG vector search over your transcript. Answers strictly from video facts.
           </p>
         </div>
       </div>

@@ -1,7 +1,8 @@
 import os
 import uuid
+from functools import lru_cache
 
-from utils.ffmpeg import run_ffmpeg
+from utils.ffmpeg import MediaError, run_ffmpeg
 
 CLIP_DIR = "clips"
 REEL_DIR = "reels"
@@ -10,6 +11,36 @@ os.makedirs(REEL_DIR, exist_ok=True)
 
 # Small padding so clips don't feel abruptly cut off mid-word.
 PAD_SECONDS = 0.15
+
+CPU_ENCODER = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+NVENC_ENCODER = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
+
+
+@lru_cache(maxsize=1)
+def _nvenc_works() -> bool:
+    """Encode a tiny test clip. FFmpeg can list NVENC even without a usable NVIDIA GPU."""
+    test_clip = ["-f", "lavfi", "-i", "color=s=256x256:r=30:d=0.2"]
+    try:
+        run_ffmpeg([*test_clip, *NVENC_ENCODER, "-f", "null", "-"], "NVENC is unavailable.")
+    except MediaError:
+        return False
+    return True
+
+
+def _encoder() -> list[str]:
+    """Choose the encoder from VIDEO_ENCODER: auto (default), cpu or nvenc."""
+    choice = os.getenv("VIDEO_ENCODER", "auto").strip().lower() or "auto"
+    if choice not in {"auto", "cpu", "nvenc"}:
+        raise MediaError("VIDEO_ENCODER must be auto, cpu or nvenc.")
+    if choice == "cpu":
+        return CPU_ENCODER
+    if _nvenc_works():
+        return NVENC_ENCODER
+    if choice == "nvenc":
+        raise MediaError(
+            "NVENC is not available. Set VIDEO_ENCODER=auto or update your GPU driver."
+        )
+    return CPU_ENCODER
 
 
 def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
@@ -25,35 +56,16 @@ def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
     return ranges
 
 
-def _cut_clip(video_path: str, start: float, end: float, out_path: str) -> None:
+def _cut_clip(video_path: str, start: float, end: float, out_path: str, encoder: list[str]) -> None:
     """Cut exactly [start, end] out of the source video. Padding is applied by the caller."""
     duration = max(0.4, end - start)
-
-    arguments = [
-        "-ss",
-        f"{start:.3f}",
-        "-i",
-        video_path,
-        "-t",
-        f"{duration:.3f}",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-ar",
-        "44100",
-        "-ac",
-        "2",
-        "-avoid_negative_ts",
-        "make_zero",
-        out_path,
-    ]
-
-    run_ffmpeg(arguments, "Could not cut this clip.")
+    run_ffmpeg(
+        ["-ss", f"{start:.3f}", "-i", video_path, "-t", f"{duration:.3f}"]
+        + ["-map", "0:v:0", "-map", "0:a:0?", *encoder, "-pix_fmt", "yuv420p"]
+        + ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+        + ["-avoid_negative_ts", "make_zero", out_path],
+        "Could not cut this clip.",
+    )
 
 
 def _concat_clips(clip_paths: list[str], out_path: str) -> None:
@@ -75,6 +87,8 @@ def _concat_clips(clip_paths: list[str], out_path: str) -> None:
         list_file,
         "-c",
         "copy",
+        "-movflags",
+        "+faststart",
         out_path,
     ]
 
@@ -83,6 +97,22 @@ def _concat_clips(clip_paths: list[str], out_path: str) -> None:
     finally:
         if os.path.exists(list_file):
             os.remove(list_file)
+
+
+def _render(
+    video_path: str, ranges: list[tuple[float, float]], output_path: str, encoder: list[str]
+) -> None:
+    clip_paths = []
+    try:
+        for start, end in ranges:
+            clip_path = os.path.join(CLIP_DIR, f"clip_{uuid.uuid4().hex}.mp4")
+            clip_paths.append(clip_path)
+            _cut_clip(video_path, start, end, clip_path, encoder)
+        _concat_clips(clip_paths, output_path)
+    finally:
+        for path in clip_paths:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 def build_reel(
@@ -106,21 +136,14 @@ def build_reel(
     if not selected_segments:
         raise ValueError("No segments were selected — nothing to clip.")
 
-    clip_paths = []
-
+    ranges = _merge_padded_ranges(selected_segments)
+    output_path = os.path.join(REEL_DIR, output_name or f"reel_{uuid.uuid4().hex}.mp4")
+    encoder = _encoder()
     try:
-        for i, (start, end) in enumerate(_merge_padded_ranges(selected_segments)):
-            clip_path = os.path.join(CLIP_DIR, f"clip_{uuid.uuid4().hex}_{i}.mp4")
-            _cut_clip(video_path, start, end, clip_path)
-            clip_paths.append(clip_path)
-
-        output_name = output_name or f"reel_{uuid.uuid4().hex}.mp4"
-        output_path = os.path.join(REEL_DIR, output_name)
-
-        _concat_clips(clip_paths, output_path)
-    finally:
-        for path in clip_paths:
-            if os.path.exists(path):
-                os.remove(path)
-
+        _render(video_path, ranges, output_path, encoder)
+    except MediaError:
+        if encoder == CPU_ENCODER or os.getenv("VIDEO_ENCODER", "").strip().lower() == "nvenc":
+            raise
+        # The GPU can be busy or out of memory. Clips must share one encoder, so start again.
+        _render(video_path, ranges, output_path, CPU_ENCODER)
     return output_path

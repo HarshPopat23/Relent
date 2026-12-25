@@ -63,8 +63,8 @@ pip install -e ".[dev]"
 # 4. Copy environment template
 cp .env.example .env
 
-# 5. Pull local Ollama model
-ollama pull qwen2.5:3b-instruct
+# 5. Pull the local search model in Ollama (needed even when using a hosted AI model)
+ollama pull qwen3-embedding:0.6b
 ```
 
 ### 3. Frontend Setup

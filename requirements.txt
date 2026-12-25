@@ -10,18 +10,12 @@ static-ffmpeg>=2.5
 # -- Speech-to-Text (Parakeet TDT 0.6B v2 + Silero VAD via ONNX Runtime) --
 onnx-asr[cpu,hub]>=0.13.0,<0.14
 onnxruntime>=1.18.1
-torch>=2.0.0
 
-# -- LLM Client (OpenAI-compatible Ollama API) --
+# -- LLM Client (OpenAI-compatible API) --
 openai>=2.0.0
 
 # -- Vector Database & Embeddings --
-chromadb>=0.5.0
-langchain-chroma>=0.1.4
-langchain-core>=0.2.0
-sentence-transformers>=2.6.0
-langchain-huggingface>=0.0.1
-huggingface-hub>=0.22.0
+sqlite-vec>=0.1.9,<0.2
 
 # -- Streamlit UI & Server Backends --
 streamlit>=1.35.0
@@ -35,7 +29,6 @@ reportlab>=4.1.0
 
 # -- Utilities & Environment --
 python-dotenv>=1.0.1
-numpy>=1.24.0
 
 # -- Testing & Quality (Development) --
 pytest>=8.0.0

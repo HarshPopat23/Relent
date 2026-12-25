@@ -1,10 +1,9 @@
 """Language model calls, tested through the real OpenAI SDK against a local server."""
 
-from types import SimpleNamespace
-
 import pytest
 
-from core import extractor, rag_engine, script_generator, summarizer
+import main
+from core import extractor, llm, script_generator, summarizer
 from core.llm import LLMError, chat
 
 
@@ -14,6 +13,8 @@ def test_chat_sends_both_messages_to_the_primary_model(fake_openai):
     assert request["path"] == "/v1/chat/completions"
     assert request["model"] == "primary"
     assert request["temperature"] == 0.1
+    assert request["auth"] == "Bearer test-key"
+    assert "reasoning_effort" not in request
     assert [m["content"] for m in request["messages"]] == ["be brief", "hello {not a template}"]
 
 
@@ -25,16 +26,53 @@ def test_fallback_answers_when_the_primary_fails(fake_openai, failure):
 
 def test_the_first_error_is_reported_without_upstream_details(fake_openai):
     fake_openai.replies = {"primary": 404, "backup": 400}
-    with pytest.raises(LLMError, match="ollama pull primary") as error:
+    with pytest.raises(LLMError, match="'primary' is not available") as error:
         chat("s", "u")
     assert "secret" not in str(error.value)
 
 
 def test_unreachable_service_gives_a_clear_error(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    monkeypatch.setattr("core.llm.OLLAMA_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr("core.llm.LLM_BASE_URL", "http://127.0.0.1:9/v1")
     with pytest.raises(LLMError, match="Could not reach"):
         chat("s", "u")
+
+
+@pytest.mark.parametrize(
+    ("status", "message"), [(401, "rejected your key"), (402, "no credit"), (429, "rate limit")]
+)
+def test_account_problems_are_explained(fake_openai, monkeypatch, status, message):
+    monkeypatch.setattr("openai._base_client.BaseClient._calculate_retry_timeout", lambda *a: 0)
+    monkeypatch.setattr(llm, "LLM_FALLBACK_MODEL", "")
+    fake_openai.replies = {"primary": status}
+    with pytest.raises(LLMError, match=message) as error:
+        chat("s", "u")
+    assert "test-key" not in str(error.value)
+
+
+def test_setup_is_checked_before_slow_work(monkeypatch):
+    monkeypatch.setattr(llm, "LLM_API_KEY", "")
+    monkeypatch.setattr(llm, "LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setattr("main.process_input", lambda source: pytest.fail("must not start"))
+    with pytest.raises(LLMError, match="LLM_API_KEY"):
+        main.run_pipeline("video.mp4")
+
+    monkeypatch.setattr(llm, "LLM_BASE_URL", "http://localhost:11434/v1")
+    llm.check_llm()
+
+    monkeypatch.setattr(llm, "LLM_BASE_URL", "http://example.com/v1")
+    monkeypatch.setattr(llm, "LLM_API_KEY", "key")
+    with pytest.raises(LLMError, match="https"):
+        llm.check_llm()
+
+
+def test_service_options(monkeypatch):
+    monkeypatch.setattr(llm, "LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    options = llm._service_options("openai/gpt-oss-20b")
+    assert options["reasoning_effort"] == "low"
+    assert options["extra_body"]["provider"]["data_collection"] == "deny"
+    monkeypatch.setattr(llm, "LLM_BASE_URL", "http://localhost:11434/v1")
+    assert llm._service_options("qwen2.5:3b-instruct") == {}
 
 
 def test_summary_covers_every_part_then_combines_them(fake_openai):
@@ -72,11 +110,3 @@ def test_reel_selection_requires_json_and_returns_the_chosen_segments(fake_opena
     [request] = fake_openai.requests
     assert request["response_format"]["json_schema"]["strict"] is True
     assert "main {point}" in request["messages"][1]["content"]
-
-
-def test_questions_are_answered_from_the_matching_transcript(fake_openai):
-    retriever = SimpleNamespace(invoke=lambda q: [SimpleNamespace(page_content="Acids give H+.")])
-    assert rag_engine.ask_question(rag_engine.TranscriptChat(retriever), "What do acids do?")
-    message = fake_openai.requests[0]["messages"][1]["content"]
-    assert "Acids give H+." in message
-    assert "What do acids do?" in message

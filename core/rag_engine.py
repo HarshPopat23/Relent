@@ -1,10 +1,11 @@
 """Relent AI - Semantic RAG Engine.
 
 Provides vector retrieval and grounded conversational intelligence
-over meeting and video transcripts using Chroma and Ollama.
+over meeting and video transcripts using sqlite-vec and Qwen3-Embedding.
 """
 
 from core.llm import chat
+from core.vector_store import build_vector_store, search_transcript
 
 SYSTEM_RAG_PROMPT = """You are a transcript-only video assistant.
 
@@ -41,11 +42,8 @@ I could not find this information in the meeting transcript."""
 class TranscriptChat:
     """Answers questions about one video from the matching parts of its transcript."""
 
-    def __init__(self, retriever):
-        self._retriever = retriever
-
     def ask(self, question: str) -> str:
-        context = "\n\n".join(doc.page_content for doc in self._retriever.invoke(question))
+        context = "\n\n".join(search_transcript(question))
         return chat(
             SYSTEM_RAG_PROMPT,
             f"Transcript context in video order:\n{context}\n\nUser request: {question}",
@@ -53,9 +51,8 @@ class TranscriptChat:
 
 
 def build_rag_chain(transcript: str) -> TranscriptChat:
-    from core.vector_store import build_vector_store, get_retriever
-
-    return TranscriptChat(get_retriever(build_vector_store(transcript), k=4))
+    build_vector_store(transcript)
+    return TranscriptChat()
 
 
 def ask_question(rag_chain: TranscriptChat, question: str) -> str:

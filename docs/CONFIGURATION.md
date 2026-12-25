@@ -4,26 +4,36 @@ This document details hardware acceleration, model selection, and performance op
 
 ---
 
-## 1. LLM Model Selection & Performance
+## 1. AI Service & Model Configuration
 
-Relent AI connects to any model hosted on your local [Ollama](https://ollama.com) instance with **automatic GPU layer offloading**.
+Relent AI works with any OpenAI-compatible chat completions API. **Video and audio always stay on this computer.** Only transcript text is sent to the configured AI service; using local Ollama keeps transcript text on this computer too.
 
-| Model | Size | Recommended RAM/VRAM | Strengths | Speed |
+| Setup | LLM_BASE_URL | LLM_MODEL | Key |
+|---|---|---|---|
+| OpenRouter (default) | `https://openrouter.ai/api/v1` | `openai/gpt-oss-20b` | yes |
+| Groq | `https://api.groq.com/openai/v1` | `openai/gpt-oss-20b` | yes |
+| Local Ollama | `http://localhost:11434/v1` | `gpt-oss:20b` or `qwen2.5:3b-instruct` | no |
+
+When using a hosted service (OpenRouter or Groq), **set a spending limit on your API key**. An optional second model on the same service can be configured via `LLM_FALLBACK_MODEL`.
+
+Configure in `.env`:
+```ini
+LLM_BASE_URL=https://openrouter.ai/api/v1
+LLM_API_KEY=
+LLM_MODEL=openai/gpt-oss-20b
+LLM_FALLBACK_MODEL=
+```
+
+For local Ollama, set `LLM_BASE_URL=http://localhost:11434/v1`, leave `LLM_API_KEY` empty, and set `LLM_MODEL` to a model you pulled locally (for example `qwen2.5:3b-instruct`, `llama3.2:3b`, `llama3.1:8b`, or `mistral:7b`).
+
+| Local Ollama Model | Size | Recommended RAM/VRAM | Strengths | Speed |
 | :--- | :--- | :--- | :--- | :--- |
-| **`qwen2.5:3b-instruct`** *(Primary Default)* | ~1.9 GB | 4 GB | Lightweight default for local laptops, fast summaries and extraction | ⚡⚡⚡⚡⚡ (Fast) |
+| **`qwen2.5:3b-instruct`** | ~1.9 GB | 4 GB | Lightweight default for local laptops, fast summaries and extraction | ⚡⚡⚡⚡⚡ (Fast) |
 | **`qwen2.5:7b-instruct`** | 4.7 GB | 8 GB | Superior reasoning, detailed meeting summaries, nuanced question answering | ⚡⚡⚡⚡ |
 | **`llama3.2:3b`** | 2.0 GB | 4 GB | Lightweight, concise summaries, 128k context support | ⚡⚡⚡⚡⚡ |
 | **`llama3.1:8b`** | 4.9 GB | 8 GB | Robust semantic understanding and complex multi-turn RAG chat | ⚡⚡⚡ |
 | **`mistral:7b`** | 4.1 GB | 8 GB | Strong general reasoning and action extraction | ⚡⚡⚡ |
 | **`qwen2.5:72b-instruct-q4_K_M`** *(Optional)* | ~42 GB | 40-48 GB | Elite reasoning, deep tone-matching, rigorous structured extraction | ⚡ (Requires high RAM/VRAM) |
-
-An optional fallback model can be configured via `OLLAMA_FALLBACK_MODEL` if you have a second model loaded in Ollama. Leave `OLLAMA_FALLBACK_MODEL` empty to disable fallback.
-
-To switch models, set `OLLAMA_MODEL` and optionally `OLLAMA_FALLBACK_MODEL` in `.env`:
-```ini
-OLLAMA_MODEL=qwen2.5:3b-instruct
-OLLAMA_FALLBACK_MODEL=
-```
 
 ---
 
@@ -73,4 +83,18 @@ Relent AI defaults to `sentence-transformers/all-MiniLM-L6-v2` for generating em
 - **Top-k Retrieval**: 4 documents
 - **Distance Metric**: Cosine similarity
 
-The Chroma index is stored in the `vector_db` directory.
+The `sqlite-vec` index is stored in `vector_db/transcripts.sqlite3`.
+
+---
+
+## 5. Reel Rendering & Video Encoder
+
+Set `VIDEO_ENCODER` in `.env` to control how highlight reels are encoded with FFmpeg:
+
+| Value | Behavior |
+| :--- | :--- |
+| **`auto`** *(Default)* | Runs a tiny test encode with `h264_nvenc`. Uses your NVIDIA GPU when it works; otherwise falls back safely to CPU (`libx264`). |
+| **`cpu`** | Always encodes on CPU (`libx264`, `-preset veryfast`, `-crf 20`). |
+| **`nvenc`** | Requires `h264_nvenc` and fails with an error if NVENC is unavailable. |
+
+If your bundled static FFmpeg build does not include NVENC, install a full FFmpeg build with NVENC support and point `FFMPEG_PATH` in `.env` to that `ffmpeg` executable. The Docker setup uses the CPU encoder (`libx264`).

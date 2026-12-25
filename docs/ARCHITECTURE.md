@@ -34,11 +34,11 @@ graph TB
         TranscriptMerge["Segment Assembler & Cache"]
     end
 
-    subgraph LLM["LangChain & Ollama Intelligence Layer"]
+    subgraph LLM["LLM Intelligence & Search Layer"]
         Summarizer["Map-Reduce Summarizer"]
         Extractor["Action Items, Decisions & Questions"]
         SegmentSelector["Constraint-Aware Segment Filter"]
-        RAG["ChromaDB Vector Store + LangChain RAG"]
+        RAG["sqlite-vec Vector Store + RAG Q&A"]
     end
 
     subgraph VideoEngine["Video Synthesis Engine"]
@@ -102,9 +102,9 @@ graph TB
 ---
 
 ### E. Semantic RAG Knowledge Graph (`core/rag_engine.py` & `core/vector_store.py`)
-1. **Document Ingestion**: Formats transcript segments into LangChain `Document` objects.
-2. **Vector Store**: Indexes chunks into a persistent `Chroma` database with HuggingFace embeddings (`all-MiniLM-L6-v2`).
-3. **Retrieval**: Uses cosine similarity retrieval ($k=4$) grounded in system prompts to prevent hallucination.
+1. **Vector Store**: Splits the transcript into 500-character chunks (50-character overlap), embeds them locally with `qwen3-embedding:0.6b` via Ollama, and stores them in `vector_db/transcripts.sqlite3` using `sqlite-vec`.
+2. **Retrieval**: Uses cosine similarity retrieval ($k=4$) sorted back into video order and grounded in system prompts to prevent hallucination.
+3. **Scaling note**: When the app adds user accounts and multi-user concurrency, migrating the vector store to `pgvector` is the planned next step.
 
 ---
 
@@ -131,4 +131,4 @@ graph TB
 | `downloads/` | Working storage for source video and WAV files |
 | `clips/` | Intermediate extracted video segments |
 | `reels/` | Generated highlight reel videos |
-| `vector_db/` | Chroma vector database files |
+| `vector_db/` | `sqlite-vec` transcript index (`transcripts.sqlite3`) |

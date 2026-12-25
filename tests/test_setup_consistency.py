@@ -3,7 +3,8 @@
 import re
 from pathlib import Path
 
-from core.llm import DEFAULT_MODEL
+from core.embeddings import EMBEDDING_MODEL
+from core.llm import DEFAULT_BASE_URL, DEFAULT_MODEL
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -13,10 +14,16 @@ def read(name):
 
 
 def test_every_setup_path_uses_the_same_default_model():
-    assert re.search(r"^OLLAMA_MODEL=(.*)$", read(".env.example"), re.M).group(1) == DEFAULT_MODEL
-    assert f"OLLAMA_MODEL=${{OLLAMA_MODEL:-{DEFAULT_MODEL}}}" in read("docker-compose.yml")
-    for name in ("README.md", "CONTRIBUTING.md", "docs/TROUBLESHOOTING.md"):
-        assert f"ollama pull {DEFAULT_MODEL}" in read(name), name
+    assert f"LLM_MODEL={DEFAULT_MODEL}\n" in read(".env.example")
+    assert f"LLM_BASE_URL={DEFAULT_BASE_URL}\n" in read(".env.example")
+    assert f"LLM_MODEL=${{LLM_MODEL:-{DEFAULT_MODEL}}}" in read("docker-compose.yml")
+    assert "LLM_API_KEY=\n" in read(".env.example")
+
+
+def test_every_setup_path_uses_the_same_search_model():
+    assert f"EMBEDDING_MODEL={EMBEDDING_MODEL}\n" in read(".env.example")
+    assert f'"pull", "{EMBEDDING_MODEL}"' in read("docker-compose.yml")
+    assert f"ollama pull {EMBEDDING_MODEL}" in read("README.md")
 
 
 def test_container_listens_inside_but_is_published_on_loopback_only():

@@ -6,22 +6,21 @@ This guide provides solutions to common issues encountered during setup, video i
 
 ## 🛠️ Common Issues & Resolutions
 
-### 1. `Ollama connection refused` or `Model 'qwen2.5:3b-instruct' not found`
+### 1. `Could not reach Ollama` or `The search model is not installed`
 
 **Symptoms:**
-- Error trace showing `HTTPConnectionPool(host='localhost', port=11434): Max retries exceeded`.
-- `ollama._types.ResponseError: model not found`.
+- Error message saying Ollama could not be reached at `http://localhost:11434/v1` or `qwen3-embedding:0.6b` is not installed.
 
 **Resolution:**
-1. Ensure the Ollama daemon is actively running:
+1. Ensure the Ollama daemon is actively running (required for transcript search even when your main AI model is hosted):
    ```bash
    ollama serve
    ```
-2. Pull the required model:
+2. Pull the required search model:
    ```bash
-   ollama pull qwen2.5:3b-instruct
+   ollama pull qwen3-embedding:0.6b
    ```
-3. Check that your `.env` file specifies `OLLAMA_MODEL=qwen2.5:3b-instruct` and `OLLAMA_BASE_URL=http://localhost:11434`.
+3. Check that your `.env` file specifies `EMBEDDING_MODEL=qwen3-embedding:0.6b` and `EMBEDDING_BASE_URL=http://localhost:11434/v1`.
 
 ---
 
@@ -90,7 +89,7 @@ This guide provides solutions to common issues encountered during setup, video i
 ## ❓ Frequently Asked Questions (FAQ)
 
 ### Q: Does Relent AI send my videos to third-party cloud servers?
-**A:** No! All transcription (Whisper), embedding generation (`all-MiniLM-L6-v2`), vector indexing (Chroma), and LLM reasoning (Ollama) run 100% locally on your hardware.
+**A:** Video and audio always stay on this computer, along with speech-to-text (Parakeet) and the local `sqlite-vec` transcript index (`qwen3-embedding:0.6b` via Ollama). Only transcript text is sent to your chosen AI service (OpenRouter by default, or Groq). If you configure local Ollama in `.env`, transcript text stays on this computer too. See [CONFIGURATION.md](CONFIGURATION.md) and remember to set a spending limit on any hosted API key.
 
 ### Q: Can I run Relent AI without a GPU?
 **A:** Yes. Whisper `small` or `base` and Ollama models like `qwen2.5:3b-instruct` or `llama3.2:3b` run efficiently on modern multi-core CPUs.
