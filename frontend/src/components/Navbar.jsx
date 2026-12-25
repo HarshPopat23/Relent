@@ -53,7 +53,7 @@ export default function Navbar({ backendStatus }) {
 
         <div className="badge-neon badge-emerald" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <Radio size={14} className="anim-pulse-glow" />
-          <span>Ollama: {backendStatus?.status === 'online' ? 'Active' : 'Offline'}</span>
+          <span>Relent: {backendStatus?.status === 'online' ? 'Online' : 'Offline'}</span>
         </div>
       </div>
     </header>

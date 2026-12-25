@@ -43,6 +43,7 @@ except ImportError:
 
 from core import __version__
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
+from core.llm import check_llm
 from core.rag_engine import ask_question, build_rag_chain
 from core.script_generator import (
     ReelSelectionError,
@@ -57,6 +58,7 @@ from utils.audio_processor import process_input
 
 def run_pipeline(source: str) -> dict:
     """Execute the end-to-end video intelligence ingestion & analysis pipeline."""
+    check_llm()
     safe_print(f"🎬 Starting Relent AI pipeline for: {source}")
 
     inputs = process_input(source)  # {"video_path": ..., "wav_chunks": [...]}

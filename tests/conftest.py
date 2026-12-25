@@ -137,8 +137,9 @@ class FakeOpenAIServer:
 def fake_openai(monkeypatch):
     server = FakeOpenAIServer()
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    monkeypatch.setattr("core.llm.OLLAMA_BASE_URL", server.url)
-    monkeypatch.setattr("core.llm.PRIMARY_MODEL", "primary")
-    monkeypatch.setattr("core.llm.FALLBACK_MODEL", "backup")
+    monkeypatch.setattr("core.llm.LLM_API_KEY", "test-key")
+    monkeypatch.setattr("core.llm.LLM_BASE_URL", server.url + "/v1")
+    monkeypatch.setattr("core.llm.LLM_MODEL", "primary")
+    monkeypatch.setattr("core.llm.LLM_FALLBACK_MODEL", "backup")
     yield server
     server.close()

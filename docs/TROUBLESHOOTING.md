@@ -90,7 +90,7 @@ This guide provides solutions to common issues encountered during setup, video i
 ## ❓ Frequently Asked Questions (FAQ)
 
 ### Q: Does Relent AI send my videos to third-party cloud servers?
-**A:** No! All transcription (Whisper), embedding generation (`all-MiniLM-L6-v2`), vector indexing (Chroma), and LLM reasoning (Ollama) run 100% locally on your hardware.
+**A:** Video and audio always stay on this computer, along with speech-to-text (Parakeet) and the Chroma vector index (`all-MiniLM-L6-v2`). Only transcript text is sent to your chosen AI service (OpenRouter by default, or Groq). If you configure local Ollama in `.env`, transcript text stays on this computer too. See [CONFIGURATION.md](CONFIGURATION.md) and remember to set a spending limit on any hosted API key.
 
 ### Q: Can I run Relent AI without a GPU?
 **A:** Yes. Whisper `small` or `base` and Ollama models like `qwen2.5:3b-instruct` or `llama3.2:3b` run efficiently on modern multi-core CPUs.

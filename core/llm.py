@@ -2,6 +2,7 @@
 
 import os
 import sys
+from urllib.parse import urlsplit
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -22,16 +23,36 @@ def safe_print(text: str = "") -> None:
             pass
 
 
-# Small enough for most laptops. Larger models are listed in docs/CONFIGURATION.md.
-DEFAULT_MODEL = "qwen2.5:3b-instruct"
-PRIMARY_MODEL = os.getenv("OLLAMA_MODEL", DEFAULT_MODEL)
-# Optional second model, tried when the primary fails. Empty means no fallback.
-FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", "")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+# Any OpenAI-compatible service works. See docs/CONFIGURATION.md for Groq and local Ollama.
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_MODEL = "openai/gpt-oss-20b"
+
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip() or DEFAULT_BASE_URL
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip() or DEFAULT_MODEL
+# Optional second model on the same service, tried when the first fails.
+LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "").strip()
 
 
 class LLMError(Exception):
     """A model failure with a message that is safe to show the user."""
+
+
+def _is_local() -> bool:
+    return urlsplit(LLM_BASE_URL).hostname in {"localhost", "127.0.0.1", "::1", "ollama"}
+
+
+def check_llm() -> None:
+    """Fail before slow work starts when the AI service is not set up."""
+    if _is_local():
+        return
+    if not LLM_BASE_URL.startswith("https://"):
+        raise LLMError("LLM_BASE_URL must start with https:// so your key stays private.")
+    if not LLM_API_KEY:
+        raise LLMError(
+            "Set LLM_API_KEY in .env and restart Relent. "
+            "To use a local model instead, see docs/CONFIGURATION.md."
+        )
 
 
 def _explain(exc: Exception, model: str) -> str:
@@ -40,19 +61,45 @@ def _explain(exc: Exception, model: str) -> str:
     if isinstance(exc, openai.APITimeoutError):
         return "The AI model took too long to answer. Try again."
     if isinstance(exc, openai.APIConnectionError):
-        return f"Could not reach the AI service at {OLLAMA_BASE_URL}. Check that Ollama is running."
-    if isinstance(exc, openai.NotFoundError):
-        return f"The AI model '{model}' was not found. Run: ollama pull {model}"
+        return f"Could not reach the AI service at {LLM_BASE_URL}. Check that it is available."
     if isinstance(exc, openai.APIStatusError):
-        return f"The AI service returned an error (HTTP {exc.status_code})."
+        reasons = {
+            401: "The AI service rejected your key. Check LLM_API_KEY in .env.",
+            402: "Your AI service account has no credit left.",
+            403: "Your AI service account cannot use this model.",
+            404: f"The AI model '{model}' is not available. Check LLM_MODEL in .env.",
+            413: "This request is too large for your AI service plan.",
+            429: "The AI service rate limit was reached. Wait a minute and try again.",
+        }
+        fallback = f"The AI service returned an error (HTTP {exc.status_code})."
+        return reasons.get(exc.status_code, fallback)
     return "The AI service returned an unreadable answer."
 
 
 def _client():
     from openai import OpenAI
 
-    # Ollama ignores the key, but the SDK requires one.
-    return OpenAI(base_url=OLLAMA_BASE_URL.rstrip("/") + "/v1", api_key="ollama", timeout=600)
+    # A local Ollama ignores the key, but the SDK requires one.
+    # The SDK retries rate limits, timeouts and server errors itself.
+    return OpenAI(
+        base_url=LLM_BASE_URL,
+        api_key=LLM_API_KEY or "local",
+        timeout=600 if _is_local() else 120,
+        max_retries=3,
+    )
+
+
+def _service_options(model: str) -> dict:
+    options = {}
+    if "gpt-oss" in model:
+        # These tasks need little reasoning, and reasoning tokens cost money.
+        options["reasoning_effort"] = "low"
+    if urlsplit(LLM_BASE_URL).hostname == "openrouter.ai":
+        # Use only providers that do not keep prompts and that support every option we send.
+        options["extra_body"] = {
+            "provider": {"data_collection": "deny", "require_parameters": True}
+        }
+    return options
 
 
 def chat(
@@ -64,6 +111,7 @@ def chat(
     """
     import openai
 
+    check_llm()
     options = {}
     if json_schema is not None:
         options["response_format"] = {
@@ -73,7 +121,7 @@ def chat(
 
     first_error = None
     with _client() as client:
-        for model in dict.fromkeys(filter(None, (PRIMARY_MODEL, FALLBACK_MODEL))):
+        for model in dict.fromkeys(filter(None, (LLM_MODEL, LLM_FALLBACK_MODEL))):
             try:
                 response = client.chat.completions.create(
                     model=model,
@@ -83,6 +131,7 @@ def chat(
                     ],
                     temperature=temperature,
                     **options,
+                    **_service_options(model),
                 )
                 text = response.choices[0].message.content if response.choices else None
                 if text and text.strip():

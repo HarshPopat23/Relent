@@ -3,7 +3,7 @@
 # 🎬 Relent AI
 
 ### **Open-Source Neural Video Intelligence & AI Highlight Reel Studio**
-*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — all AI processing runs locally with Ollama, Parakeet & FFmpeg. The first run downloads the speech models; later runs work offline.*
+*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels with Parakeet, FFmpeg, and any OpenAI-compatible LLM (defaults to `openai/gpt-oss-20b` via OpenRouter).*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://python.org)
@@ -22,7 +22,7 @@
 
 ## 🌟 Overview
 
-**Relent AI** is an end-to-end, privacy-first AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests English video from YouTube URLs or local media, transcribes the speech using Faster-Whisper or OpenAI Whisper, summarizes and extracts structured intelligence using local Ollama LLMs, indexes the content into a Chroma vector store for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
+**Relent AI** is an end-to-end AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests English video from YouTube URLs or local media, transcribes the speech locally with Parakeet, summarizes and extracts structured intelligence using any OpenAI-compatible LLM (OpenRouter by default, or Groq / local Ollama), indexes the content into a Chroma vector store for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
 
 Relent supports English speech only. Other languages will give unreliable transcripts.
 
@@ -34,13 +34,13 @@ Relent supports English speech only. Other languages will give unreliable transc
 | :--- | :--- |
 | 📥 **Universal Ingestion** | One-click processing for **YouTube links**, local audio/video files inside `RELENT_MEDIA_ROOT` (`.mp4`, `.mov`, `.mkv`, `.mp3`, `.wav`), or drag-and-drop web uploads. |
 | 🎙️ **Parakeet Transcription** | English speech-to-text powered by **NVIDIA Parakeet TDT 0.6B v2** with **Silero VAD** via ONNX Runtime. |
-| 🧠 **Hierarchical Intelligence** | Defaults to **`qwen2.5:3b-instruct`** via local Ollama (with larger models and an optional fallback configurable through `.env`). |
+| 🧠 **Hierarchical Intelligence** | Defaults to **`openai/gpt-oss-20b`** via OpenRouter (with Groq or local Ollama configurable through `.env`). |
 | 💬 **Interactive RAG Terminal** | Ask questions and chat directly with your video using semantic vector retrieval without hallucination. |
 | 🎬 **AI Reel Studio** | Automatically cuts, trims, and concatenates exact video segments matching user prompt duration (e.g. *"2-minute product summary reel"*). |
 | 📄 **Multi-Format Export** | Download intelligence reports in **PDF**, **Markdown**, or plain text formats. |
 | 🎨 **Dual User Interfaces** | Modern Cyberpunk/Glassmorphic **React + Vite App** (`http://127.0.0.1:5173`) and a standalone **Streamlit Dashboard** (`http://127.0.0.1:8501`). |
 | 💻 **Scriptable CLI** | Fully scriptable command-line interface (`relent-ai`) with JSON export for CI/CD and automation pipelines. |
-| 🔒 **Local-First & Private** | All AI processing runs locally on your own hardware via Ollama and Parakeet/Silero VAD ONNX models. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). The first run downloads the speech models; later runs work offline. |
+| 🔒 **Private by Design** | Video and audio stay on this computer. Only transcript text is sent to your chosen AI service (set a spending limit on your API key); using local Ollama keeps transcript text on this computer too. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). |
 
 ---
 

@@ -5,7 +5,7 @@ const STAGES = [
   { id: 1, label: 'Demuxing Video Stream & Normalizing Audio Chunks', icon: FileAudio },
   { id: 2, label: 'Running Parakeet Timestamp Transcription', icon: Disc },
   { id: 3, label: 'Building Chroma Vector Space & Knowledge Embeddings', icon: Database },
-  { id: 4, label: 'Ollama Neural Synthesis: Map-Reduce Summary & Insights', icon: Cpu },
+  { id: 4, label: 'Neural Synthesis: Map-Reduce Summary & Insights', icon: Cpu },
 ];
 
 export default function ProcessingHUD() {

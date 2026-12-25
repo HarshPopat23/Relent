@@ -35,9 +35,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
-from core.llm import OLLAMA_BASE_URL
-from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
+from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL
 from core.rag_engine import ask_question
 from core.transcriber import SPEECH_MODEL
 from main import run_pipeline, run_reel_pipeline
@@ -148,10 +146,10 @@ async def api_health(request):
     return JSONResponse(
         {
             "status": "online",
-            "model": OLLAMA_MODEL,
-            "fallback_model": OLLAMA_FALLBACK_MODEL,
+            "model": LLM_MODEL,
+            "fallback_model": LLM_FALLBACK_MODEL,
             "speech_model": SPEECH_MODEL,
-            "base_url": OLLAMA_BASE_URL,
+            "base_url": LLM_BASE_URL,
             "has_active_video": session_state["result"] is not None,
         }
     )
