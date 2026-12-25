@@ -141,7 +141,10 @@ Open your browser at:
 Relent AI includes a powerful command-line interface:
 
 ```bash
-# Process a video and save markdown intelligence report
+# Process a local video file and save markdown intelligence report
+python main.py --source "video.mp4" --output "report.md"
+
+# Process a YouTube video (only use videos you own or have permission to edit)
 python main.py --source "https://youtu.be/11Y3B33oCLE" --output "report.md"
 
 # Generate a 2-minute highlight reel directly from terminal

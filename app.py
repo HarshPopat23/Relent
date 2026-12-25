@@ -139,7 +139,7 @@ def build_meeting_pdf(result: dict, chat_history: list[dict]) -> bytes:
 # ----------------------------
 input_mode = st.radio(
     "Input source",
-    ["YouTube URL", "Local file path", "Upload video/audio file"],
+    ["Upload video/audio file", "Local file path", "YouTube URL"],
     horizontal=True,
 )
 

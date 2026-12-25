@@ -60,6 +60,7 @@ VIDEO_MEDIA_TYPES = {
     ".avi": "video/x-msvideo",
 }
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
 
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
 
@@ -221,6 +222,15 @@ async def api_process(request):
     source = ""
 
     if "multipart/form-data" in content_type:
+        # Check the declared size first, so an oversized file is refused before it is stored.
+        declared = request.headers.get("content-length", "")
+        if not declared.isdigit():
+            return JSONResponse({"error": "The upload size is missing."}, status_code=411)
+        if int(declared) > MAX_UPLOAD_MB * 1024 * 1024:
+            return JSONResponse(
+                {"error": f"This file is too large. The limit is {MAX_UPLOAD_MB} MB."},
+                status_code=413,
+            )
         form = await request.form()
         uploaded_file = form.get("file")
 

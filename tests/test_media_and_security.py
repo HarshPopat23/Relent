@@ -123,3 +123,18 @@ def test_media_route_cannot_leave_its_folder(client, name):
 
 def test_debug_is_off_by_default():
     assert server.app.debug is False
+
+
+def test_oversized_upload_is_refused_before_it_is_stored(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "MAX_UPLOAD_MB", 0)
+    response = upload(client)
+    assert response.status_code == 413
+    assert "limit" in response.json()["error"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_upload_page_accepts_the_same_files_as_the_server():
+    page = Path("frontend/src/components/InputStation.jsx").read_text(encoding="utf-8")
+    listed = page.split("ACCEPTED_EXTENSIONS = [", 1)[1].split("]", 1)[0]
+    extensions = {item.strip().strip("'") for item in listed.split(",") if item.strip()}
+    assert extensions == set(server.VIDEO_MEDIA_TYPES) | server.AUDIO_ONLY_EXTS

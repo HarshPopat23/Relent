@@ -8,6 +8,7 @@ import VideoPlayerSection from './components/VideoPlayerSection';
 import ReelStudio from './components/ReelStudio';
 import ChatTerminal from './components/ChatTerminal';
 import ExportBar from './components/ExportBar';
+import { uploadVideo } from './upload';
 
 const API_BASE = '';
 
@@ -20,6 +21,7 @@ export default function App() {
   const [isChatting, setIsChatting] = useState(false);
   const [reelResult, setReelResult] = useState(null);
   const [isGeneratingReel, setIsGeneratingReel] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState(null);
 
   // Poll backend health
   useEffect(() => {
@@ -38,27 +40,20 @@ export default function App() {
     setReelResult(null);
 
     try {
-      let res;
+      let data;
       if (payload.type === 'file') {
-        const formData = new FormData();
-        formData.append('file', payload.file);
-        res = await fetch(`${API_BASE}/api/process`, {
-          method: 'POST',
-          body: formData,
-        });
+        setUploadPercent(0);
+        data = await uploadVideo(`${API_BASE}/api/process`, payload.file, setUploadPercent);
       } else {
-        res = await fetch(`${API_BASE}/api/process`, {
+        const res = await fetch(`${API_BASE}/api/process`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            source: payload.source,
-          }),
+          body: JSON.stringify({ source: payload.source }),
         });
-      }
-
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Failed to process video.');
+        data = await res.json();
+        if (!res.ok || data.error) {
+          throw new Error(data.error || 'Failed to process video.');
+        }
       }
 
       setResult(data);
@@ -75,6 +70,7 @@ export default function App() {
       setErrorMessage(err.message || 'An error occurred during video analysis.');
     } finally {
       setIsProcessing(false);
+      setUploadPercent(null);
     }
   };
 
@@ -173,7 +169,12 @@ export default function App() {
         <InputStation onProcess={handleProcessVideo} isProcessing={isProcessing} />
 
         {/* Live Processing HUD */}
-        {isProcessing && <ProcessingHUD />}
+        {isProcessing && uploadPercent !== null && uploadPercent < 100 && (
+          <p role="status" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
+            Uploading video: {uploadPercent}%
+          </p>
+        )}
+        {isProcessing && (uploadPercent === null || uploadPercent === 100) && <ProcessingHUD />}
 
         {/* Results Matrix */}
         {result && (
