@@ -111,10 +111,11 @@ pip install -r requirements.txt
 pip install -e ".[dev]"
 ```
 
-### 2. Configure Local LLM & Ollama
+### 2. Configure Search Model (Ollama) & Environment
+Ollama must be running locally for transcript search even when your main AI model is hosted (OpenRouter or Groq):
 ```bash
-# Pull the recommended model in Ollama
-ollama pull qwen2.5:3b-instruct
+# Pull the search embedding model in Ollama
+ollama pull qwen3-embedding:0.6b
 
 # Copy the environment file template
 cp .env.example .env

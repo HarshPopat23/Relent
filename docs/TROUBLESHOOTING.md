@@ -6,22 +6,21 @@ This guide provides solutions to common issues encountered during setup, video i
 
 ## 🛠️ Common Issues & Resolutions
 
-### 1. `Ollama connection refused` or `Model 'qwen2.5:3b-instruct' not found`
+### 1. `Could not reach Ollama` or `The search model is not installed`
 
 **Symptoms:**
-- Error trace showing `HTTPConnectionPool(host='localhost', port=11434): Max retries exceeded`.
-- `ollama._types.ResponseError: model not found`.
+- Error message saying Ollama could not be reached at `http://localhost:11434/v1` or `qwen3-embedding:0.6b` is not installed.
 
 **Resolution:**
-1. Ensure the Ollama daemon is actively running:
+1. Ensure the Ollama daemon is actively running (required for transcript search even when your main AI model is hosted):
    ```bash
    ollama serve
    ```
-2. Pull the required model:
+2. Pull the required search model:
    ```bash
-   ollama pull qwen2.5:3b-instruct
+   ollama pull qwen3-embedding:0.6b
    ```
-3. Check that your `.env` file specifies `OLLAMA_MODEL=qwen2.5:3b-instruct` and `OLLAMA_BASE_URL=http://localhost:11434`.
+3. Check that your `.env` file specifies `EMBEDDING_MODEL=qwen3-embedding:0.6b` and `EMBEDDING_BASE_URL=http://localhost:11434/v1`.
 
 ---
 

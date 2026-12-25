@@ -109,7 +109,16 @@ class FakeOpenAIServer:
                     {"path": self.path, "auth": self.headers.get("Authorization"), **body}
                 )
                 reply = fake.replies.get(body["model"], fake.default)
-                if isinstance(reply, int):
+                if self.path.endswith("/embeddings") and not isinstance(reply, int):
+                    # Reversed on purpose: clients must order by index, not by position.
+                    rows = [
+                        {"object": "embedding", "index": i, "embedding": fake.vector(text)}
+                        for i, text in enumerate(body["input"])
+                    ]
+                    status, data = 200, {"object": "list", "model": body["model"]}
+                    data["data"] = rows[::-1]
+                    data["usage"] = {"prompt_tokens": 1, "total_tokens": 1}
+                elif isinstance(reply, int):
                     status, data = reply, {"error": {"message": "secret upstream detail"}}
                 else:
                     message = {"role": "assistant", "content": reply}
@@ -128,6 +137,12 @@ class FakeOpenAIServer:
         self.url = f"http://127.0.0.1:{self._server.server_port}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
+    @staticmethod
+    def vector(text):
+        """Count a few topic words, so similar texts get similar vectors."""
+        words = ("acid", "base", "salt", "metal")
+        return [float(text.lower().count(word)) for word in words] + [0.01]
+
     def close(self):
         self._server.shutdown()
         self._server.server_close()
@@ -139,6 +154,7 @@ def fake_openai(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setattr("core.llm.LLM_API_KEY", "test-key")
     monkeypatch.setattr("core.llm.LLM_BASE_URL", server.url + "/v1")
+    monkeypatch.setattr("core.embeddings.EMBEDDING_BASE_URL", server.url + "/v1")
     monkeypatch.setattr("core.llm.LLM_MODEL", "primary")
     monkeypatch.setattr("core.llm.LLM_FALLBACK_MODEL", "backup")
     yield server

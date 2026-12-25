@@ -6,6 +6,8 @@ Manages local Chroma vector database indexing and similarity retrieval.
 import os
 import sys
 
+from core import embeddings
+
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -27,39 +29,19 @@ def safe_print(text: str = "") -> None:
 
 CHROMA_DIR = "vector_db"
 COLLECTION_NAME = "meeting_transcript"
-EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 os.makedirs(CHROMA_DIR, exist_ok=True)
 
 
+class _Embeddings:
+    """The two methods Chroma calls."""
+
+    embed_documents = staticmethod(embeddings.embed_documents)
+    embed_query = staticmethod(embeddings.embed_query)
+
+
 def get_embeddings():
-    """Load the embedding model, falling back to Chroma's ONNX all-MiniLM-L6-v2 if torch fails."""
-    try:
-        import torch
-
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        from langchain_huggingface import HuggingFaceEmbeddings
-
-        return HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL,
-            model_kwargs={"device": device},
-            encode_kwargs={"normalize_embeddings": True},
-        )
-    except Exception:
-        from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
-        from langchain_core.embeddings import Embeddings
-
-        class _OnnxMiniLMEmbeddings(Embeddings):
-            def __init__(self):
-                self._ef = DefaultEmbeddingFunction()
-
-            def embed_documents(self, texts: list[str]) -> list[list[float]]:
-                return [[float(x) for x in vec] for vec in self._ef(texts)]
-
-            def embed_query(self, text: str) -> list[float]:
-                return [float(x) for x in self._ef([text])[0]]
-
-        return _OnnxMiniLMEmbeddings()
+    return _Embeddings()
 
 
 def build_vector_store(transcript: str):
@@ -78,14 +60,14 @@ def build_vector_store(transcript: str):
 
     metadatas = [{"chunk_index": i} for i in range(len(chunks))]
 
-    embeddings = get_embeddings()
+    embedding_function = get_embeddings()
 
     # Reset existing collection if it exists to ensure fresh context for the new video
     try:
         existing = Chroma(
             collection_name=COLLECTION_NAME,
             persist_directory=CHROMA_DIR,
-            embedding_function=embeddings,
+            embedding_function=embedding_function,
         )
         existing.delete_collection()
     except Exception:
@@ -93,7 +75,7 @@ def build_vector_store(transcript: str):
 
     vector_store = Chroma.from_texts(
         texts=chunks,
-        embedding=embeddings,
+        embedding=embedding_function,
         metadatas=metadatas,
         collection_name=COLLECTION_NAME,
         persist_directory=CHROMA_DIR,
@@ -108,12 +90,12 @@ def load_vector_store():
     """Load an existing Chroma vector store."""
     from langchain_chroma import Chroma
 
-    embeddings = get_embeddings()
+    embedding_function = get_embeddings()
 
     vector_store = Chroma(
         collection_name=COLLECTION_NAME,
         persist_directory=CHROMA_DIR,
-        embedding_function=embeddings,
+        embedding_function=embedding_function,
     )
 
     return vector_store

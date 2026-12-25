@@ -18,7 +18,7 @@ services:
     image: ollama/ollama:latest
     environment:
       - OLLAMA_HOST=http://ollama:11434
-    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5:3b-instruct}"]
+    entrypoint: ["ollama", "pull", "qwen3-embedding:0.6b"]
     depends_on:
       ollama:
         condition: service_healthy
@@ -36,6 +36,7 @@ services:
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_MODEL=${LLM_MODEL:-openai/gpt-oss-20b}
       - LLM_FALLBACK_MODEL=${LLM_FALLBACK_MODEL:-}
+      - EMBEDDING_BASE_URL=http://ollama:11434/v1
       - RELENT_MEDIA_ROOT=/app/media
     volumes:
       - ./downloads:/app/downloads
