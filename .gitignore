@@ -15,11 +15,7 @@ ENV/
 build/
 develop-eggs/
 dist/
-downloads/*.mp4
-downloads/*.wav
-downloads/*.json
-downloads/*.m4a
-downloads/*.webm
+downloads/*
 !downloads/.gitkeep
 
 # Generated Media Clips & Reels

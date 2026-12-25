@@ -1,9 +1,9 @@
 import asyncio
 import os
 import sys
-import tempfile
 from io import BytesIO
 from pathlib import Path
+from uuid import uuid4
 
 # Ensure UTF-8 output on Windows consoles
 if hasattr(sys.stdout, "reconfigure"):
@@ -37,13 +37,25 @@ from starlette.staticfiles import StaticFiles
 from core.rag_engine import ask_question
 from main import run_pipeline, run_reel_pipeline
 from shorts_api import shorts_routes
+from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
 
 # In-memory storage for active video session
 session_state = {
     "result": None,
     "chat_history": [],
     "last_reel": None,
+    "source_media": None,
 }
+
+VIDEO_MEDIA_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+}
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
 OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
@@ -144,6 +156,42 @@ async def api_health(request):
     )
 
 
+async def save_upload(uploaded_file) -> Path:
+    """Stream an upload into the downloads folder under a name the client cannot choose."""
+    suffix = Path(uploaded_file.filename or "").suffix.lower()
+    if suffix not in VIDEO_MEDIA_TYPES and suffix not in AUDIO_ONLY_EXTS:
+        raise ValueError("Upload an MP4, MOV, M4V, MKV, AVI, WebM or common audio file.")
+    path = Path(DOWNLOAD_DIR) / f"upload_{uuid4().hex}{suffix}"
+    try:
+        with path.open("wb") as target:
+            while chunk := await uploaded_file.read(UPLOAD_CHUNK_BYTES):
+                await asyncio.to_thread(target.write, chunk)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def publish_source(video_path: str | None) -> str | None:
+    """Expose only the active source video, under an unguessable URL."""
+    session_state["source_media"] = None
+    if not video_path or not os.path.isfile(video_path):
+        return None
+    media_id = uuid4().hex
+    session_state["source_media"] = {"id": media_id, "path": os.path.abspath(video_path)}
+    return f"/api/media/source/{media_id}"
+
+
+async def api_source_media(request):
+    media = session_state.get("source_media")
+    if not media or request.path_params["media_id"] != media["id"]:
+        return JSONResponse({"error": "File not found"}, status_code=404)
+    if not os.path.isfile(media["path"]):
+        return JSONResponse({"error": "File not found"}, status_code=404)
+    suffix = Path(media["path"]).suffix.lower()
+    return FileResponse(media["path"], media_type=VIDEO_MEDIA_TYPES.get(suffix, "video/mp4"))
+
+
 async def api_process(request):
     """Process YouTube URL, local file, or multipart file upload."""
     content_type = request.headers.get("content-type", "")
@@ -155,14 +203,12 @@ async def api_process(request):
         uploaded_file = form.get("file")
         language = form.get("language", "english")
 
-        if uploaded_file is None:
+        if not hasattr(uploaded_file, "read"):
             return JSONResponse({"error": "No file uploaded"}, status_code=400)
-
-        suffix = os.path.splitext(uploaded_file.filename)[1]
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
-            content = await uploaded_file.read()
-            tmp_file.write(content)
-            source = tmp_file.name
+        try:
+            source = str(await save_upload(uploaded_file))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     else:
         try:
             body = await request.json()
@@ -182,10 +228,7 @@ async def api_process(request):
         session_state["last_reel"] = None
 
         # Build media URL if video file exists
-        video_url = None
-        if result.get("video_path") and os.path.exists(result["video_path"]):
-            video_name = os.path.basename(result["video_path"])
-            video_url = f"/api/media/downloads/{video_name}"
+        video_url = publish_source(result.get("video_path"))
 
         return JSONResponse(
             {
@@ -379,6 +422,7 @@ routes = [
     Route("/api/chat", api_chat, methods=["POST"]),
     Route("/api/reel", api_reel, methods=["POST"]),
     Route("/api/download/{format}", api_download, methods=["GET"]),
+    Route("/api/media/source/{media_id}", api_source_media, methods=["GET"]),
     Route("/api/media/{folder}/{filename}", api_serve_media, methods=["GET"]),
 ]
 
