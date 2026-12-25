@@ -1,16 +1,20 @@
-# React + Vite
+# Relent Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + Vite frontend for Relent.
 
-Currently, two official plugins are available:
+## Commands
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Run from `frontend/`:
 
-## React Compiler
+```powershell
+npm ci          # Install the exact tested dependencies
+npm run dev     # Start the Vite dev server (proxies /api to http://127.0.0.1:8000)
+npm run build   # Build the app, SSR bundle, and prerender dist/index.html
+npm run lint    # Run Oxlint
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Entry points & prerendering
 
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+- **`index.html`** — Landing page (`/`). Prerendered into static HTML at build time so the headline and page content are visible without JavaScript.
+- **`app.html`** — Video editor (`/app` and `/app.html`).
+- **`scripts/prerender.mjs`** — Runs after the Vite client and SSR builds. It renders the landing page HTML into `dist/index.html`, writes `dist/robots.txt`, adds canonical/Open Graph tags and `dist/sitemap.xml` when `VITE_SITE_URL` is set, and removes the temporary `dist-ssr/` directory.

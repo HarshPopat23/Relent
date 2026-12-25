@@ -1,226 +1,121 @@
-import React, { useState, useEffect } from 'react';
-import confetti from 'canvas-confetti';
-import Navbar from './components/Navbar';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import InputStation from './components/InputStation';
-import ProcessingHUD from './components/ProcessingHUD';
-import SummaryDashboard from './components/SummaryDashboard';
-import VideoPlayerSection from './components/VideoPlayerSection';
-import ReelStudio from './components/ReelStudio';
-import ChatTerminal from './components/ChatTerminal';
-import ExportBar from './components/ExportBar';
+import SidePanel from './components/SidePanel';
+import Transcript from './components/Transcript';
+import Viewer from './components/Viewer';
+import Working from './components/Working';
+import { postJson } from './api';
 import { uploadVideo } from './upload';
 
-const API_BASE = '';
-
 export default function App() {
-  const [backendStatus, setBackendStatus] = useState(null);
+  const [online, setOnline] = useState(null);
   const [result, setResult] = useState(null);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [errorMessage, setErrorMessage] = useState(null);
-  const [chatHistory, setChatHistory] = useState([]);
-  const [isChatting, setIsChatting] = useState(false);
-  const [reelResult, setReelResult] = useState(null);
-  const [isGeneratingReel, setIsGeneratingReel] = useState(false);
+  const [working, setWorking] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(null);
+  const [error, setError] = useState('');
+  const [chat, setChat] = useState({ busy: false, error: '', history: [] });
+  const [clip, setClip] = useState({ busy: false, error: '', data: null });
+  const [view, setView] = useState('source');
+  const [time, setTime] = useState(0);
+  const video = useRef(null);
 
-  // Poll backend health
   useEffect(() => {
-    fetch(`${API_BASE}/api/health`)
-      .then((res) => res.json())
-      .then((data) => setBackendStatus(data))
-      .catch((err) => console.log('Backend health check:', err));
+    fetch('/api/health')
+      .then((response) => setOnline(response.ok))
+      .catch(() => setOnline(false));
   }, []);
 
-  // Process Video Handler
-  const handleProcessVideo = async (payload) => {
-    setIsProcessing(true);
-    setErrorMessage(null);
+  const reset = () => {
     setResult(null);
-    setChatHistory([]);
-    setReelResult(null);
+    setError('');
+    setChat({ busy: false, error: '', history: [] });
+    setClip({ busy: false, error: '', data: null });
+    setView('source');
+    setTime(0);
+  };
 
+  const closeVideo = () => {
+    if (window.confirm('Close this video? Its notes, answers and clip will leave this page.')) reset();
+  };
+
+  const process = async (payload) => {
+    reset();
+    setWorking(true);
+    setUploadPercent(payload.type === 'file' ? 0 : null);
     try {
-      let data;
-      if (payload.type === 'file') {
-        setUploadPercent(0);
-        data = await uploadVideo(`${API_BASE}/api/process`, payload.file, setUploadPercent);
-      } else {
-        const res = await fetch(`${API_BASE}/api/process`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ source: payload.source }),
-        });
-        data = await res.json();
-        if (!res.ok || data.error) {
-          throw new Error(data.error || 'Failed to process video.');
-        }
-      }
-
-      setResult(data);
-      // Trigger cyber celebration confetti
-      try {
-        confetti({
-          particleCount: 80,
-          spread: 70,
-          origin: { y: 0.6 },
-          colors: ['#00f0ff', '#9d4edd', '#00ff9d'],
-        });
-      } catch (e) {}
-    } catch (err) {
-      setErrorMessage(err.message || 'An error occurred during video analysis.');
+      setResult(
+        payload.type === 'file'
+          ? await uploadVideo('/api/process', payload.file, setUploadPercent)
+          : await postJson('/api/process', { source: payload.source }),
+      );
+    } catch (problem) {
+      setError(problem.message);
     } finally {
-      setIsProcessing(false);
-      setUploadPercent(null);
+      setWorking(false);
     }
   };
 
-  // Chat RAG Handler
-  const handleSendMessage = async (question) => {
-    setIsChatting(true);
+  const ask = async (question) => {
+    setChat((old) => ({ ...old, busy: true, error: '' }));
     try {
-      const res = await fetch(`${API_BASE}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Failed to get answer.');
-      }
-      setChatHistory(data.history || []);
-    } catch (err) {
-      alert(`Chat error: ${err.message}`);
-    } finally {
-      setIsChatting(false);
+      const data = await postJson('/api/chat', { question });
+      setChat({ busy: false, error: '', history: data.history });
+      return true;
+    } catch (problem) {
+      setChat((old) => ({ ...old, busy: false, error: problem.message }));
+      return false;
     }
   };
 
-  // Reel Generation Handler
-  const handleGenerateReel = async (reelRequest) => {
-    setIsGeneratingReel(true);
-    setReelResult(null);
+  const makeClip = async (request) => {
+    setClip((old) => ({ ...old, busy: true, error: '' }));
     try {
-      const res = await fetch(`${API_BASE}/api/reel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ request: reelRequest }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        setReelResult({ error: data.error || 'Failed to cut reel.' });
-      } else {
-        setReelResult({
-          script: data.script,
-          reel_url: data.reel_url ? `${API_BASE}${data.reel_url}` : null,
-          error: null,
-        });
-      }
-    } catch (err) {
-      setReelResult({ error: err.message || 'Error communicating with reel service.' });
-    } finally {
-      setIsGeneratingReel(false);
+      const data = await postJson('/api/reel', { request });
+      if (!data.reel_url) throw new Error('No clip was made. Try a different topic.');
+      setClip({ busy: false, error: '', data });
+      video.current?.pause();
+      setView('clip');
+    } catch (problem) {
+      setClip((old) => ({ ...old, busy: false, error: problem.message }));
     }
   };
+
+  const seek = (seconds) => {
+    setView('source');
+    setTime(seconds);
+    if (video.current) video.current.currentTime = seconds;
+  };
+
+  const kept = useMemo(() => clip.data?.selected_segments ?? [], [clip.data]);
+  const keptStarts = useMemo(() => new Set(kept.map((line) => line.start)), [kept]);
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', position: 'relative' }}>
-      <div className="perspective-grid" />
-
-      {/* Navbar */}
-      <Navbar backendStatus={backendStatus} />
-
-      {/* Main Container */}
-      <main style={{ flex: 1, maxWidth: '1280px', width: '100%', margin: '0 auto', padding: '24px 20px 80px', position: 'relative', zIndex: 1 }}>
-        {/* Error Alert */}
-        {errorMessage && (
-          <div style={{
-            maxWidth: '900px',
-            margin: '0 auto 24px',
-            padding: '16px 24px',
-            borderRadius: '16px',
-            background: 'rgba(255, 51, 102, 0.15)',
-            border: '1px solid var(--rose-neon)',
-            color: '#fff',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            boxShadow: '0 0 30px rgba(255, 51, 102, 0.3)',
-          }}>
-            <div>
-              <strong>Pipeline Error:</strong> {errorMessage}
-            </div>
-            <button
-              onClick={() => setErrorMessage(null)}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#fff',
-                cursor: 'pointer',
-                fontWeight: 700,
-                fontSize: '1rem',
-              }}
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Input Station */}
-        <InputStation onProcess={handleProcessVideo} isProcessing={isProcessing} />
-
-        {/* Live Processing HUD */}
-        {isProcessing && uploadPercent !== null && uploadPercent < 100 && (
-          <p role="status" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
-            Uploading video: {uploadPercent}%
-          </p>
-        )}
-        {isProcessing && (uploadPercent === null || uploadPercent === 100) && <ProcessingHUD />}
-
-        {/* Results Matrix */}
+    <div className={`app${result ? ' has-video' : ''}`}>
+      <header className="top">
+        <a className="wordmark" href="/">Relent</a>
+        {result && <h1>{result.title || 'Untitled video'}</h1>}
+        {result && <button type="button" className="button quiet" onClick={closeVideo} disabled={clip.busy || chat.busy}>New video</button>}
+      </header>
+      {online === false && <p className="banner" role="alert">Relent is not running. Start it with <code>python server.py</code>, then reload this page.</p>}
+      {error && <p className="banner" role="alert">{error}</p>}
+      <main>
+        {working && <Working uploadPercent={uploadPercent} />}
+        {!working && !result && <InputStation onProcess={process} disabled={online === false} />}
         {result && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '40px', marginTop: '40px' }}>
-            {/* Executive Summary */}
-            <SummaryDashboard result={result} />
-
-            {/* Video Player & Synchronized Transcript */}
-            <VideoPlayerSection
-              videoUrl={result.video_url ? `${API_BASE}${result.video_url}` : null}
-              transcript={result.transcript}
+          <div className="desk">
+            <Transcript segments={result.segments ?? []} keptStarts={keptStarts} onSeek={seek} />
+            <Viewer
+              video={video} videoUrl={result.video_url} clipUrl={clip.data?.reel_url} view={view} onView={setView}
+              segments={result.segments ?? []} kept={kept} time={time} onTime={setTime} onSeek={seek}
             />
-
-            {/* AI Reel Studio */}
-            <ReelStudio
-              onGenerateReel={handleGenerateReel}
-              isGeneratingReel={isGeneratingReel}
-              reelResult={reelResult}
+            <SidePanel
+              result={result}
+              clip={{ busy: clip.busy, error: clip.error, clip: clip.data, onMake: makeClip }}
+              ask={{ busy: chat.busy, error: chat.error, history: chat.history, onAsk: ask }}
             />
-
-            {/* AI Chat Terminal */}
-            <ChatTerminal
-              onSendMessage={handleSendMessage}
-              isChatting={isChatting}
-              chatHistory={chatHistory}
-            />
-
-            {/* Export & Download Center */}
-            <ExportBar apiBase={API_BASE} />
           </div>
         )}
       </main>
-
-      {/* Footer */}
-      <footer style={{
-        textAlign: 'center',
-        padding: '24px',
-        borderTop: '1px solid rgba(255, 255, 255, 0.05)',
-        color: 'var(--text-muted)',
-        fontSize: '0.85rem',
-        background: 'rgba(6, 8, 16, 0.95)',
-        position: 'relative',
-        zIndex: 1,
-      }}>
-        NEXUS AI VIDEO AGENT &copy; 2026 &bull; Powered by Parakeet, sqlite-vec & FFmpeg
-      </footer>
     </div>
   );
 }

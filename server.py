@@ -274,6 +274,10 @@ async def api_process(request):
                 "open_questions": result.get("open_questions", ""),
                 "transcript": result.get("transcript", ""),
                 "video_url": video_url,
+                "segments": [
+                    {"start": item["start"], "end": item["end"], "text": item["text"]}
+                    for item in result.get("segments", [])
+                ],
                 "segments_count": len(result.get("segments", [])),
             }
         )
@@ -467,11 +471,25 @@ middleware = [Middleware(LocalOnlyMiddleware)]
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 
 
-async def frontend_page(request):
-    index = FRONTEND_DIST / "index.html"
-    if not index.is_file():
-        return Response("Build the frontend with npm ci and npm run build first.", status_code=503)
-    return FileResponse(index)
+# Only these built files are served from the site root. Everything else lives in /assets.
+FRONTEND_FILES = {
+    "/": "index.html",
+    "/app": "app.html",
+    "/app.html": "app.html",
+    "/favicon.svg": "favicon.svg",
+    "/og.png": "og.png",
+    "/robots.txt": "robots.txt",
+    "/sitemap.xml": "sitemap.xml",
+}
+
+
+async def frontend_file(request):
+    file = FRONTEND_DIST / FRONTEND_FILES[request.url.path]
+    if not file.is_file():
+        return Response(
+            "Not found. Build the frontend with npm ci and npm run build.", status_code=404
+        )
+    return FileResponse(file)
 
 
 routes = [
@@ -487,7 +505,7 @@ routes = [
 if (FRONTEND_DIST / "assets").is_dir():
     routes.extend(
         [
-            Route("/", frontend_page),
+            *(Route(path, frontend_file) for path in FRONTEND_FILES),
             Mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets")),
         ]
     )

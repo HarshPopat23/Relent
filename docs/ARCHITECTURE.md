@@ -9,7 +9,7 @@ This document provides a technical overview of **Relent AI**'s modular architect
 ```mermaid
 graph TB
     subgraph Client["Client Layer"]
-        React["Modern React 19 Frontend (Vite)"]
+        React["React 19 Frontend (Vite: / landing, /app editor)"]
         Streamlit["Streamlit Dashboard"]
         CLI["CLI Tool (main.py)"]
     end
@@ -125,7 +125,7 @@ graph TB
 | :--- | :--- |
 | `core/` | AI processing algorithms, RAG pipelines, and LLM chains |
 | `utils/` | Media downloaders, format converters, and chunking |
-| `frontend/` | React 19 + Vite web interface with Tailwind/CSS design system |
+| `frontend/` | React 19 + Vite web interface (`/` landing page and `/app` editor) |
 | `docs/` | Architectural guides, API specs, and configuration docs |
 | `tests/` | Automated test suite with mock fixtures |
 | `downloads/` | Working storage for source video and WAV files |
