@@ -31,14 +31,12 @@ Ingests and processes a video from a single YouTube URL, a local path inside `RE
 #### Request (JSON)
 ```json
 {
-  "source": "https://youtu.be/11Y3B33oCLE",
-  "language": "english"
+  "source": "https://youtu.be/11Y3B33oCLE"
 }
 ```
 
 #### Request (Multipart Form Data)
 - `file`: File blob (`.mp4`, `.mov`, `.wav`, `.mp3`)
-- `language`: `"english"` or `"hinglish"`
 
 #### Response `200 OK`
 ```json

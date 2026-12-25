@@ -55,13 +55,13 @@ from core.video_clipper import build_reel
 from utils.audio_processor import process_input
 
 
-def run_pipeline(source: str, language: str = "english") -> dict:
+def run_pipeline(source: str) -> dict:
     """Execute the end-to-end video intelligence ingestion & analysis pipeline."""
     safe_print(f"🎬 Starting Relent AI pipeline for: {source}")
 
     inputs = process_input(source)  # {"video_path": ..., "wav_chunks": [...]}
 
-    segments = transcribe_all(inputs["wav_chunks"], language=language)
+    segments = transcribe_all(inputs["wav_chunks"])
     transcript = segments_to_text(segments)
 
     safe_print(f"Transcript generated ({len(transcript)} chars, {len(segments)} segments).")
@@ -162,7 +162,7 @@ def format_markdown_report(res: dict) -> str:
 """
 
 
-def interactive_mode(source: str | None = None, language: str = "english"):
+def interactive_mode(source: str | None = None):
     """Interactive CLI terminal session."""
     if not source:
         source = input("Enter YouTube URL or local audio/video file path: ").strip()
@@ -170,7 +170,7 @@ def interactive_mode(source: str | None = None, language: str = "english"):
         safe_print("No input provided. Exiting.")
         return
 
-    result = run_pipeline(source, language)
+    result = run_pipeline(source)
 
     safe_print("\n" + "=" * 60)
     safe_print(f"📌 Title: {result['title']}")
@@ -236,14 +236,6 @@ def main():
         help="YouTube URL or local path to audio/video file",
     )
     parser.add_argument(
-        "--language",
-        "-l",
-        type=str,
-        default="english",
-        choices=["english", "hinglish"],
-        help="Transcription speech engine language (default: english)",
-    )
-    parser.add_argument(
         "--output",
         "-o",
         type=str,
@@ -277,7 +269,7 @@ def main():
     if not args.source:
         parser.error("--source is required when running in non-interactive mode")
 
-    result = run_pipeline(args.source, language=args.language)
+    result = run_pipeline(args.source)
 
     reel_result = None
     if args.reel:

@@ -219,12 +219,10 @@ async def api_process(request):
     """Process YouTube URL, local file, or multipart file upload."""
     content_type = request.headers.get("content-type", "")
     source = ""
-    language = "english"
 
     if "multipart/form-data" in content_type:
         form = await request.form()
         uploaded_file = form.get("file")
-        language = form.get("language", "english")
 
         if not hasattr(uploaded_file, "read"):
             return JSONResponse({"error": "No file uploaded"}, status_code=400)
@@ -236,7 +234,6 @@ async def api_process(request):
         try:
             body = await request.json()
             source = body.get("source", "").strip()
-            language = body.get("language", "english")
         except Exception:
             return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
 
@@ -251,7 +248,7 @@ async def api_process(request):
 
     try:
         # Run blocking video pipeline in worker thread
-        result = await asyncio.to_thread(run_pipeline, source, language)
+        result = await asyncio.to_thread(run_pipeline, source)
         session_state["result"] = result
         session_state["chat_history"] = []
         session_state["last_reel"] = None

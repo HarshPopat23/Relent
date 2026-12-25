@@ -18,7 +18,7 @@ def main():
     sample_source = "https://youtu.be/11Y3B33oCLE"
 
     print(f"Ingesting & processing: {sample_source}")
-    result = run_pipeline(sample_source, language="english")
+    result = run_pipeline(sample_source)
 
     print("\n" + "=" * 60)
     print(f"Title: {result['title']}")

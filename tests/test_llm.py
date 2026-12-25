@@ -13,23 +13,12 @@ from langchain_core.runnables import RunnableLambda
 from core.llm import (
     create_ollama_instance,
     get_llm,
-    is_indic_language,
 )
 
 
 def test_no_fallback_model_means_a_single_model():
     with patch("core.llm.create_ollama_instance", lambda model_name, **kwargs: model_name):
-        assert get_llm(model="primary", fallback_model="", language="hindi") == "primary"
-
-
-def test_is_indic_language():
-    """Verify Indic language detection."""
-    assert is_indic_language("hindi") is True
-    assert is_indic_language("hinglish") is True
-    assert is_indic_language("bengali") is True
-    assert is_indic_language("english") is False
-    assert is_indic_language("french") is False
-    assert is_indic_language(None) is False
+        assert get_llm(model="primary", fallback_model="") == "primary"
 
 
 class _FakeChatOllama(FakeListChatModel):
@@ -61,8 +50,8 @@ def fake_ollama(monkeypatch):
     )
 
 
-def _run_chain(**kwargs):
-    llm = get_llm(model="primary", fallback_model="backup", **kwargs)
+def _run_chain():
+    llm = get_llm(model="primary", fallback_model="backup")
     chain = ChatPromptTemplate.from_messages([("human", "{text}")]) | llm | StrOutputParser()
     return chain.invoke({"text": "hello"})
 
@@ -76,11 +65,6 @@ def test_chain_falls_back_when_primary_fails(fake_ollama):
     _BROKEN.add("primary")
     assert _run_chain() == "answer from backup"
     assert _CALLS == ["primary", "backup"]
-
-
-def test_chain_prefers_fallback_model_for_hindi(fake_ollama):
-    assert _run_chain(language="hindi") == "answer from backup"
-    assert _CALLS == ["backup"]
 
 
 def test_chain_raises_when_both_models_fail(fake_ollama):

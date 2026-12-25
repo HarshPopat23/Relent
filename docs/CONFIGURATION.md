@@ -17,7 +17,7 @@ Relent AI connects to any model hosted on your local [Ollama](https://ollama.com
 | **`mistral:7b`** | 4.1 GB | 8 GB | Strong general reasoning and action extraction | ⚡⚡⚡ |
 | **`qwen2.5:72b-instruct-q4_K_M`** *(Optional)* | ~42 GB | 40-48 GB | Elite reasoning, deep tone-matching, rigorous structured extraction | ⚡ (Requires high RAM/VRAM) |
 
-An optional fallback model (such as Sarvam-M, a 24B model requiring roughly 14 GB even at 4-bit) can be configured via `OLLAMA_FALLBACK_MODEL` if you have a matching model loaded in Ollama. Leave `OLLAMA_FALLBACK_MODEL` empty to disable fallback.
+An optional fallback model can be configured via `OLLAMA_FALLBACK_MODEL` if you have a second model loaded in Ollama. Leave `OLLAMA_FALLBACK_MODEL` empty to disable fallback.
 
 To switch models, set `OLLAMA_MODEL` and optionally `OLLAMA_FALLBACK_MODEL` in `.env`:
 ```ini
@@ -27,9 +27,9 @@ OLLAMA_FALLBACK_MODEL=
 
 ---
 
-## 2. Faster-Whisper Speech-to-Text & Language Routing
+## 2. Faster-Whisper Speech-to-Text
 
-Relent AI defaults to **Whisper Large-v3** + **AI4Bharat IndicWhisper** with intelligent language routing and 8-bit `int8`/`float16` quantization for high-precision multilingual transcription.
+Relent AI defaults to **Whisper Large-v3** (`language="en"`) with 8-bit `int8`/`float16` quantization for English transcription.
 
 | Model Checkpoint | Parameters | Required VRAM / RAM | Relative Speed | Word Error Rate (WER) |
 | :--- | :--- | :--- | :--- | :--- |
@@ -45,7 +45,6 @@ Configure backend and compute quantization in `.env`:
 WHISPER_MODEL=large-v3
 WHISPER_BACKEND=auto         # Options: auto, faster-whisper, whisper
 WHISPER_COMPUTE_TYPE=int8    # Options: int8 (CPU default), float16 (CUDA default), int8_float16
-INDICWHISPER_MODEL=ai4bharat/indicwhisper
 ```
 
 ---
@@ -55,7 +54,6 @@ INDICWHISPER_MODEL=ai4bharat/indicwhisper
 ### GPU Acceleration (NVIDIA CUDA)
 If an NVIDIA GPU is present, Relent AI automatically detects CUDA and assigns:
 - **Whisper**: Uses `device="cuda"` with `float16` or `int8_float16` compute type.
-- **IndicWhisper**: Uses `device="cuda:0"`.
 - **Ollama**: Automatically offloads 100% of LLM transformer layers to GPU VRAM.
 
 ### CPU Fallback & Low-Memory Environments

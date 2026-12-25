@@ -42,7 +42,6 @@ export default function App() {
       if (payload.type === 'file') {
         const formData = new FormData();
         formData.append('file', payload.file);
-        formData.append('language', payload.language);
         res = await fetch(`${API_BASE}/api/process`, {
           method: 'POST',
           body: formData,
@@ -53,7 +52,6 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             source: payload.source,
-            language: payload.language,
           }),
         });
       }

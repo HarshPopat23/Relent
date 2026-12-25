@@ -19,8 +19,8 @@ python main.py
 ## 🛠️ CLI Flags & Options
 
 ```
-usage: relent-ai [-h] [--version] [--source SOURCE] [--language {english,hinglish}]
-                 [--output OUTPUT] [--reel REEL] [--json] [--interactive]
+usage: relent-ai [-h] [--version] [--source SOURCE] [--output OUTPUT]
+                 [--reel REEL] [--json] [--interactive]
 
 Relent AI - Local Neural Video Intelligence & AI Reel Studio
 
@@ -29,8 +29,6 @@ options:
   --version, -v         show program's version number and exit
   --source SOURCE, -s SOURCE
                         YouTube URL or local path to audio/video file
-  --language {english,hinglish}, -l {english,hinglish}
-                        Transcription speech engine language (default: english)
   --output OUTPUT, -o OUTPUT
                         Path to save markdown report (e.g., report.md)
   --reel REEL, -r REEL  Automatically generate a highlight reel with the given prompt
@@ -50,11 +48,10 @@ python main.py \
   --output "reports/nvidia_keynote_summary.md"
 ```
 
-### 2. Transcribe Hinglish Video & Generate a 2-Minute Reel
+### 2. Process Local Video & Generate a 2-Minute Reel
 ```bash
 python main.py \
   --source "downloads/podcast_episode_42.mp4" \
-  --language "hinglish" \
   --reel "2 minute highlight reel of the most impactful tips" \
   --output "podcast_notes.md"
 ```

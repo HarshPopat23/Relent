@@ -46,15 +46,3 @@ University lectures, technical workshops, and engineering keynotes contain dense
    - *"How does the speaker explain backpropagation in transformer architectures?"*
    - *"What were the performance trade-offs mentioned between FP8 and FP4 precision?"*
 4. Get direct answers grounded in the video's exact words with zero guesswork.
-
----
-
-## 4. Multilingual & Hinglish Content Analysis
-
-### The Challenge
-Standard speech-to-text engines often fail or produce gibberish when speakers code-switch between English and Indian regional languages (Hinglish, Hindi-English blend).
-
-### The Relent AI Workflow
-1. Select `hinglish` as the transcription language.
-2. Relent AI routes audio chunks to **AI4Bharat IndicWhisper**, providing accurate acoustic recognition for bilingual conversations.
-3. Summaries, action items, and Q&A remain fully functional in English for international team collaboration.

@@ -24,8 +24,7 @@ body:
       description: Step-by-step instructions to reproduce the issue.
       placeholder: |
         1. Run `python main.py --source "..."`
-        2. Set language to 'hinglish'
-        3. See error traceback
+        2. See error traceback
     validations:
       required: true
 

@@ -26,7 +26,7 @@ from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
 from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 
 
-def get_llm(model: str | None = None, language: str | None = None, **kwargs):
+def get_llm(model: str | None = None, **kwargs):
     from core.llm import get_llm as centralized_get_llm
 
     # temperature=0 for maximum consistency picking IDs; format="json" forces
@@ -34,7 +34,6 @@ def get_llm(model: str | None = None, language: str | None = None, **kwargs):
     return centralized_get_llm(
         model=model or OLLAMA_MODEL,
         fallback_model=OLLAMA_FALLBACK_MODEL,
-        language=language,
         temperature=kwargs.get("temperature", 0),
         format=kwargs.get("format", "json"),
         **{k: v for k, v in kwargs.items() if k not in ("temperature", "format")},

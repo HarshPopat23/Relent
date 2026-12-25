@@ -29,31 +29,8 @@ def safe_print(text: str = "") -> None:
 DEFAULT_MODEL = "qwen2.5:3b-instruct"
 PRIMARY_MODEL = os.getenv("OLLAMA_MODEL", DEFAULT_MODEL)
 # Optional second model, tried when the primary fails. Empty means no fallback.
-FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", ""))
+FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", "")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-
-# Set of Indic / Hindi language identifiers for routing
-INDIC_LANGUAGES = {
-    "hindi",
-    "hinglish",
-    "indic",
-    "bengali",
-    "marathi",
-    "telugu",
-    "tamil",
-    "gujarati",
-    "kannada",
-    "malayalam",
-    "odia",
-    "punjabi",
-}
-
-
-def is_indic_language(lang: str | None) -> bool:
-    """Check if the provided language string corresponds to Hindi / Indic languages."""
-    if not lang:
-        return False
-    return lang.strip().lower() in INDIC_LANGUAGES
 
 
 def create_ollama_instance(
@@ -89,21 +66,18 @@ def create_ollama_instance(
 def get_llm(
     model: str | None = None,
     fallback_model: str | None = None,
-    language: str | None = None,
     temperature: float = 0.3,
     format: str | None = None,
     enable_fallback: bool = True,
     **kwargs: Any,
 ) -> Any:
-    """Instantiate the primary LLM with an optional fallback model."""
+    """Return the primary model, with the optional fallback attached."""
     primary_name = model or os.getenv("OLLAMA_MODEL", PRIMARY_MODEL)
     fallback_name = (
-        os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", FALLBACK_MODEL))
+        os.getenv("OLLAMA_FALLBACK_MODEL", FALLBACK_MODEL)
         if fallback_model is None
         else fallback_model
     )
-
-    prefer_hindi = is_indic_language(language)
 
     if not enable_fallback or not fallback_name or fallback_name == primary_name:
         return create_ollama_instance(
@@ -113,8 +87,7 @@ def get_llm(
             **kwargs,
         )
 
-    first, second = (fallback_name, primary_name) if prefer_hindi else (primary_name, fallback_name)
     options = {"temperature": temperature, "format": format, **kwargs}
-    return create_ollama_instance(first, **options).with_fallbacks(
-        [create_ollama_instance(second, **options)]
+    return create_ollama_instance(primary_name, **options).with_fallbacks(
+        [create_ollama_instance(fallback_name, **options)]
     )

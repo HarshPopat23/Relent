@@ -6,8 +6,7 @@ from core.transcriber import (
     get_device_and_compute_type,
     segments_to_text,
     transcribe_all,
-    transcribe_chunk_indicwhisper,
-    transcribe_chunk_whisper,
+    transcribe_chunk,
     unload_transcribers,
 )
 
@@ -66,12 +65,13 @@ def test_transcribe_chunk_whisper_faster_whisper(mock_load_model):
     )
     mock_load_model.return_value = ("faster_whisper", mock_fw_model, "cpu")
 
-    segments = transcribe_chunk_whisper("test_chunk.wav", chunk_offset=100.0)
+    segments = transcribe_chunk("test_chunk.wav", chunk_offset=100.0)
     assert len(segments) == 2
     assert segments[0]["start"] == 100.5
     assert segments[0]["end"] == 103.2
     assert segments[0]["text"] == "Faster Whisper test transcription."
     assert segments[1]["start"] == 103.5
+    assert mock_fw_model.transcribe.call_args.kwargs["language"] == "en"
 
 
 @patch("core.transcriber.load_model")
@@ -85,29 +85,12 @@ def test_transcribe_chunk_whisper_standard_fallback(mock_load_model):
     }
     mock_load_model.return_value = ("whisper", mock_whisper_model, "cpu")
 
-    segments = transcribe_chunk_whisper("test_chunk.wav", chunk_offset=50.0)
+    segments = transcribe_chunk("test_chunk.wav", chunk_offset=50.0)
     assert len(segments) == 1
     assert segments[0]["start"] == 51.0
     assert segments[0]["end"] == 54.0
     assert segments[0]["text"] == "Standard Whisper fallback."
-
-
-@patch("core.transcriber.load_indicwhisper")
-def test_transcribe_chunk_indicwhisper(mock_load_indic):
-    """Verify IndicWhisper output parsing for Hinglish / Indian languages."""
-    mock_pipe = MagicMock()
-    mock_pipe.return_value = {
-        "chunks": [
-            {"timestamp": (0.0, 5.0), "text": "Hinglish meeting recording chalu hai."},
-        ]
-    }
-    mock_load_indic.return_value = mock_pipe
-
-    segments = transcribe_chunk_indicwhisper("test_hinglish.wav", chunk_offset=20.0)
-    assert len(segments) == 1
-    assert segments[0]["start"] == 20.0
-    assert segments[0]["end"] == 25.0
-    assert "Hinglish meeting" in segments[0]["text"]
+    assert mock_whisper_model.transcribe.call_args.kwargs["language"] == "en"
 
 
 @patch("os.path.exists", return_value=False)
@@ -122,31 +105,19 @@ def test_transcribe_all(mock_transcribe, mock_open, mock_exists):
         {"path": "dummy_test_chunk_1.wav", "offset": 600.0},
     ]
 
-    segments = transcribe_all(wav_chunks, language="english")
+    segments = transcribe_all(wav_chunks)
     assert len(segments) == 2
     assert mock_transcribe.call_count == 2
 
 
-@patch("core.transcriber.transcribe_chunk_indicwhisper")
-@patch("core.transcriber.transcribe_chunk_whisper")
-def test_transcribe_chunk_language_routing(mock_whisper, mock_indic):
-    """Verify transcribe_chunk routes Indic/Hindi languages to IndicWhisper and others to Whisper large-v3."""
-    from core.transcriber import transcribe_chunk
-
-    mock_indic.return_value = [{"text": "Indic text"}]
-    mock_whisper.return_value = [{"text": "English text"}]
-
-    # Hindi / Hinglish / Indic routing
-    res_hinglish = transcribe_chunk("chunk.wav", 0.0, language="hinglish")
-    transcribe_chunk("chunk.wav", 0.0, language="hindi")
-    transcribe_chunk("chunk.wav", 0.0, language="marathi")
-
-    assert mock_indic.call_count == 3
-    assert res_hinglish[0]["text"] == "Indic text"
-
-    # English / Global routing
-    res_english = transcribe_chunk("chunk.wav", 0.0, language="english")
-    transcribe_chunk("chunk.wav", 0.0, language="spanish")
-
-    assert mock_whisper.call_count == 2
-    assert res_english[0]["text"] == "English text"
+def test_old_language_caches_are_not_reused(tmp_path):
+    """Transcripts made before English was fixed may hold another language."""
+    chunk = tmp_path / "chunk.wav"
+    for old in ("english", "hinglish", "hindi"):
+        (tmp_path / f"chunk.wav.{old}.json").write_text('[{"start": 0, "end": 1, "text": "old"}]')
+    fresh = [{"start": 0.0, "end": 1.0, "text": "new"}]
+    with patch("core.transcriber.transcribe_chunk", return_value=fresh) as transcribe:
+        wav_chunks = [{"path": str(chunk), "offset": 0.0}]
+        assert transcribe_all(wav_chunks) == fresh
+        assert transcribe_all(wav_chunks) == fresh
+    transcribe.assert_called_once()

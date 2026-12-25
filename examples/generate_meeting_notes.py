@@ -20,7 +20,7 @@ def main():
         return
 
     print(f"Analyzing meeting recording: {recording_path}")
-    result = run_pipeline(recording_path, language="english")
+    result = run_pipeline(recording_path)
 
     print("\n" + "=" * 60)
     print("📋 ACTION ITEMS:")

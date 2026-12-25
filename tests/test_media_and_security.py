@@ -14,7 +14,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(
         server,
         "run_pipeline",
-        lambda source, language: {
+        lambda source: {
             "video_path": None if source.endswith(".mp3") else source,
             "segments": [],
         },

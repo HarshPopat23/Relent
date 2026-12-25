@@ -6,19 +6,18 @@ export default function InputStation({ onProcess, isProcessing }) {
   const [youtubeUrl, setYoutubeUrl] = useState('https://youtu.be/YBJEiWDPyGs?si=LBU4kBgvfURBVF-b');
   const [localPath, setLocalPath] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
-  const [language, setLanguage] = useState('english');
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (mode === 'youtube') {
       if (!youtubeUrl.trim()) return;
-      onProcess({ type: 'url', source: youtubeUrl.trim(), language });
+      onProcess({ type: 'url', source: youtubeUrl.trim() });
     } else if (mode === 'local') {
       if (!localPath.trim()) return;
-      onProcess({ type: 'url', source: localPath.trim(), language });
+      onProcess({ type: 'url', source: localPath.trim() });
     } else if (mode === 'upload') {
       if (!selectedFile) return;
-      onProcess({ type: 'file', file: selectedFile, language });
+      onProcess({ type: 'file', file: selectedFile });
     }
   };
 
@@ -232,25 +231,7 @@ export default function InputStation({ onProcess, isProcessing }) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Globe size={18} color="var(--cyan-neon)" />
-            <label style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Audio Engine:</label>
-            <select
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-              style={{
-                padding: '8px 14px',
-                background: 'rgba(11, 17, 34, 0.9)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '8px',
-                color: '#fff',
-                fontSize: '0.9rem',
-                outline: 'none',
-                cursor: 'pointer',
-              }}
-            >
-              <option value="english">Whisper Large-v3 (English / Global)</option>
-              <option value="hinglish">AI4Bharat IndicWhisper (Hinglish)</option>
-              <option value="hindi">AI4Bharat IndicWhisper (Hindi / Indic)</option>
-            </select>
+            <span style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', fontWeight: 600 }}>English speech only</span>
           </div>
 
           <button

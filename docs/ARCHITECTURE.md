@@ -30,8 +30,7 @@ graph TB
     end
 
     subgraph Speech["Speech-To-Text Engine"]
-        Whisper["OpenAI Whisper (English)"]
-        IndicWhisper["AI4Bharat IndicWhisper (Hinglish)"]
+        Whisper["Faster-Whisper / OpenAI Whisper (English)"]
         TranscriptMerge["Segment Assembler & Cache"]
     end
 
@@ -73,9 +72,8 @@ graph TB
 2. **Timestamp Normalization**: For each detected speech segment, converts chunk-relative timestamps into global video timestamps:
    $$\text{global\_start} = \text{chunk\_offset} + \text{segment\_start}$$
    $$\text{global\_end} = \text{chunk\_offset} + \text{segment\_end}$$
-3. **Multilingual Support**:
-   - `english`: Whisper model (`small`, `base`, `medium`, `large-v3`).
-   - `hinglish`: Hugging Face `ai4bharat/indicwhisper` pipeline.
+3. **English Transcription**:
+   - Uses Faster-Whisper (default `large-v3`) with `language="en"`, falling back to standard OpenAI Whisper if unavailable.
 4. **Segment Caching**: Produces structured segment objects:
    ```json
    {

@@ -22,7 +22,9 @@
 
 ## 🌟 Overview
 
-**Relent AI** is an end-to-end, privacy-first AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests video from YouTube URLs or local media, transcribes the speech using OpenAI Whisper or AI4Bharat IndicWhisper, summarizes and extracts structured intelligence using local Ollama LLMs, indexes the content into a Chroma vector store for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
+**Relent AI** is an end-to-end, privacy-first AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests English video from YouTube URLs or local media, transcribes the speech using Faster-Whisper or OpenAI Whisper, summarizes and extracts structured intelligence using local Ollama LLMs, indexes the content into a Chroma vector store for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
+
+Relent supports English speech only. Other languages will give unreliable transcripts.
 
 ---
 
@@ -31,7 +33,7 @@
 | Capability | Description |
 | :--- | :--- |
 | 📥 **Universal Ingestion** | One-click processing for **YouTube links**, local audio/video files inside `RELENT_MEDIA_ROOT` (`.mp4`, `.mov`, `.mkv`, `.mp3`, `.wav`), or drag-and-drop web uploads. |
-| 🎙️ **Multi-Engine Transcription** | Language-routed transcription powered by **Whisper Large-v3** and **AI4Bharat IndicWhisper** for Hindi / Hinglish / Indic languages. |
+| 🎙️ **Whisper Transcription** | English speech-to-text powered by **Faster-Whisper (Large-v3)** with standard OpenAI Whisper fallback. |
 | 🧠 **Hierarchical Intelligence** | Defaults to **`qwen2.5:3b-instruct`** via local Ollama (with larger models and an optional fallback configurable through `.env`). |
 | 💬 **Interactive RAG Terminal** | Ask questions and chat directly with your video using semantic vector retrieval without hallucination. |
 | 🎬 **AI Reel Studio** | Automatically cuts, trims, and concatenates exact video segments matching user prompt duration (e.g. *"2-minute product summary reel"*). |
@@ -53,11 +55,8 @@ flowchart TD
     end
 
     subgraph TRANSCRIPTION["2. Speech-to-Text Engine"]
-        D --> E{Language Selector}
-        E -->|English| F[OpenAI Whisper Engine]
-        E -->|Hinglish| G[AI4Bharat IndicWhisper]
-        F --> H[Timestamped Segments JSON]
-        G --> H
+        D --> E[Faster-Whisper / OpenAI Whisper (English)]
+        E --> H[Timestamped Segments JSON]
     end
 
     subgraph INTELLIGENCE["3. LLM Intelligence & Map-Reduce"]
