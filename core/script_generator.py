@@ -101,13 +101,33 @@ def _format_segments_for_prompt(segments: list[dict]) -> str:
     return "\n".join(lines)
 
 
+_NUMBER = r"(?<![\w.:])(\d+(?:\.\d+)?)"
+_GAP = r"[\s\-\u2010-\u2013]*"
+_MINUTES = r"(?:minutes?|mins?)"
+_SECONDS = r"(?:seconds?|secs?|s)"
+_DURATION = re.compile(
+    rf"{_NUMBER}{_GAP}(?:{_MINUTES}|m(?=\s*\d)){_GAP}(?:and\s+)?(\d+(?:\.\d+)?){_GAP}{_SECONDS}\b"
+    rf"|{_NUMBER}{_GAP}({_MINUTES}|{_SECONDS})\b"
+)
+# "the first 30 seconds" is a position in the source, and "the 90s" is a decade.
+_NOT_A_LENGTH = re.compile(r"\b(?:first|last|the)\s+$")
+
+
 def _parse_target_seconds(user_request: str) -> float | None:
-    match = re.search(r"(\d+(?:\.\d+)?)\s*(second|sec|minute|min)", user_request.lower())
-    if not match:
-        return None
-    value, unit = match.groups()
-    unit_seconds = 60 if "min" in unit else 1
-    return float(value) * unit_seconds
+    """Read the requested reel length, or None when the request does not state one."""
+    text = user_request.lower()
+    for match in _DURATION.finditer(text):
+        before = _NOT_A_LENGTH.search(text[: match.start()])
+        if before and (before.group().strip() != "the" or match.group(4) == "s"):
+            continue
+        minutes, seconds, value, unit = match.groups()
+        if minutes is not None:
+            total = float(minutes) * 60 + float(seconds)
+        else:
+            total = float(value) * (60 if unit.startswith("m") else 1)
+        if total > 0:
+            return total
+    return None
 
 
 def _duration_hint(target_seconds: float | None) -> str:

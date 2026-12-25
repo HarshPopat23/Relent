@@ -66,3 +66,33 @@ def test_reel_endpoint_returns_422_for_a_failed_request(monkeypatch):
     assert response.status_code == 422
     assert response.json()["error"]
     assert response.json()["reel_url"] is None
+
+
+@pytest.mark.parametrize(
+    ("request_text", "expected"),
+    [
+        ("2 minute summary", 120),
+        ("2-minute product summary reel", 120),
+        ("2\u2011minute reel", 120),
+        ("Extract a 90-second reel", 90),
+        ("45s teaser", 45),
+        ("30 secs on pricing", 30),
+        ("1.5 min recap", 90),
+        ("1 minute 30 seconds on acids", 90),
+        ("1 min and 15 sec recap", 75),
+        ("1m30s teaser", 90),
+        ("2min overview", 120),
+        ("30-60 second reel", 60),
+        ("show 5 minor mistakes", None),
+        ("top 10 secrets", None),
+        ("3 minerals explained", None),
+        ("best of the 90s", None),
+        ("what he says in the first 30 seconds", None),
+        ("the 2 minute story about acids", 120),
+        ("explain the clip at 1:30", None),
+        ("0 second reel", None),
+        ("make a short reel", None),
+    ],
+)
+def test_requested_duration(request_text, expected):
+    assert sg._parse_target_seconds(request_text) == expected
