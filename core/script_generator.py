@@ -82,6 +82,20 @@ DURATION_TOLERANCE = 0.15
 # 15-20 min video can easily produce 150+ segments in one prompt.
 MAX_SEGMENTS_PER_CALL = 60
 
+# A cut must not change what the speaker meant, so a picked line brings the lines it depends on.
+MAX_CONTEXT_LINES = 3
+MAX_CONTEXT_GAP_SECONDS = 4.0
+# Shorter pieces feel choppy, so they also bring the next line.
+MIN_PASSAGE_SECONDS = 4.0
+# A short line between two kept lines is kept too. It removes a cut.
+MAX_BRIDGE_SECONDS = 3.0
+_FINISHED = re.compile(r"[.?!][\"'\u2019\u201d)\]]*$")
+_NEEDS_LINE_BEFORE = re.compile(
+    r"^(?:and|but|so|or|nor|yet|because|since|although|though|unless|until|then|therefore|"
+    r"however|instead|otherwise|which|that'?s\s+why|that\s+is\s+why)\b",
+    re.IGNORECASE,
+)
+
 
 def _format_segments_for_prompt(segments: list[dict]) -> str:
     lines = []
@@ -126,29 +140,84 @@ def _duration_hint(target_seconds: float | None) -> str:
     return f"Target total duration: approximately {int(target_seconds)} seconds."
 
 
-def _trim_to_duration(
-    segments_in_relevance_order: list[dict], target_seconds: float | None
+def _is_finished(segment: dict) -> bool:
+    return bool(_FINISHED.search(segment["text"].strip()))
+
+
+def _passage(segments: list[dict], index: int, punctuated: bool) -> range:
+    """Return the picked line plus the lines it needs to keep its meaning."""
+
+    def close(left: int) -> bool:
+        gap = segments[left + 1]["start"] - segments[left]["end"]
+        return gap <= MAX_CONTEXT_GAP_SECONDS
+
+    def finished(position: int) -> bool:
+        return not punctuated or _is_finished(segments[position])
+
+    first = last = index
+    if (
+        first > 0
+        and close(first - 1)
+        and _NEEDS_LINE_BEFORE.search(segments[first]["text"].strip())
+    ):
+        first -= 1
+    # An unfinished line before this one is the start of the same sentence.
+    while (
+        first > 0
+        and index - first < MAX_CONTEXT_LINES
+        and not finished(first - 1)
+        and close(first - 1)
+    ):
+        first -= 1
+    while (
+        last + 1 < len(segments)
+        and last - index < MAX_CONTEXT_LINES
+        and close(last)
+        and (
+            not finished(last)
+            or segments[last]["end"] - segments[first]["start"] < MIN_PASSAGE_SECONDS
+        )
+    ):
+        last += 1
+    return range(first, last + 1)
+
+
+def _keep_passages(
+    segments: list[dict], picks: list[dict], target_seconds: float | None
 ) -> list[dict]:
-    """Greedily keep adding segments (in the order given) until the total
-    duration reaches the target, then stop — this is what actually enforces
-    the requested length, since the LLM alone won't reliably self-limit."""
-    if target_seconds is None:
-        return segments_in_relevance_order
+    """Add whole passages, best first, until the requested length is reached.
 
-    max_allowed = target_seconds * (1 + DURATION_TOLERANCE)
+    A passage is added complete or not at all, so the length limit never cuts a sentence.
+    """
+    position = {id(segment): index for index, segment in enumerate(segments)}
+    limit = float("inf") if target_seconds is None else target_seconds * (1 + DURATION_TOLERANCE)
+    # Without punctuation, a missing full stop says nothing about where a sentence ends.
+    punctuated = sum(map(_is_finished, segments)) >= len(segments) * 0.3
+    kept: set[int] = set()
     total = 0.0
-    kept = []
 
-    for seg in segments_in_relevance_order:
-        dur = seg["end"] - seg["start"]
-        if kept and total + dur > max_allowed:
-            continue  # skip this one, but keep looking — a shorter later pick might still fit
-        kept.append(seg)
-        total += dur
-        if total >= target_seconds:
+    def seconds(indexes) -> float:
+        return sum(segments[index]["end"] - segments[index]["start"] for index in indexes)
+
+    for pick in picks:
+        new = set(_passage(segments, position[id(pick)], punctuated)) - kept
+        length = seconds(new)
+        if not new or (kept and total + length > limit):
+            continue  # a shorter later passage might still fit
+        kept |= new
+        total += length
+        if target_seconds is not None and total >= target_seconds:
             break
 
-    return kept
+    for index in sorted(kept):
+        middle = index + 1
+        if middle not in kept and middle + 1 in kept:
+            length = seconds([middle])
+            if length <= MAX_BRIDGE_SECONDS and total + length <= limit:
+                kept.add(middle)
+                total += length
+
+    return [segments[index] for index in sorted(kept)]
 
 
 def _find_int_list_anywhere(parsed) -> list[int] | None:
@@ -247,6 +316,8 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
     Ask the LLM to pick transcript segment IDs (verbatim, in video order) that
     satisfy the user's request (e.g. "script about GSoC, 2 minutes").
 
+    Lines that a picked line depends on are added, so a cut does not change its meaning.
+
     Returns the selected segments UNMODIFIED, in their original video order —
     each still carrying its "start"/"end" timestamps, ready to hand to
     video_clipper.build_reel().
@@ -284,11 +355,8 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
     if not relevance_ordered:
         return []
 
-    # Enforce the requested duration in code, then sort back into video order.
-    trimmed = _trim_to_duration(relevance_ordered, target_seconds)
-    trimmed.sort(key=lambda seg: seg["start"])
-
-    return trimmed
+    # Keep whole thoughts and enforce the requested length, in video order.
+    return _keep_passages(segments, relevance_ordered, target_seconds)
 
 
 def build_script_text(selected_segments: list[dict]) -> str:

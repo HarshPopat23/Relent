@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed Hindi, Hinglish, IndicWhisper, Sarvam, and language-selection options; Relent now transcribes English speech only (`language="en"`).
 
 ### Changed
+- Kept whole thoughts in reels: picked lines now bring unfinished context, joining-word lead-ins, and sentence endings, never cutting a passage in half.
+- Fixed clip freezes and audio loudness by cutting intermediate `.mov` clips with uncompressed PCM audio, tiny fades, frame-aligned padding, and a single final `-14 LUFS` AAC encode.
+- Joined Parakeet words across short pauses before splitting into sentences, and bumped `CACHE_SUFFIX` to `parakeet-v2-lines2.json`.
+- Summarized short transcripts in a single call and enforced a proportional word limit on summaries.
 - Replaced the web UI with the light table landing page (`/`) and new editor (`/app`), prerendered via `scripts/prerender.mjs`.
 - Refactored ML dependency loading (`torch`, `whisper`, `transformers`) to be lazy for instant startup and offline testing.
 - Improved FFmpeg binary resolution with graceful fallback.

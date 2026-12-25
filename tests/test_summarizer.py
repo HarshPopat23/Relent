@@ -1,5 +1,6 @@
 """Unit tests for core/summarizer.py."""
 
+from core import summarizer
 from core.summarizer import (
     generate_subtitle,
     generate_title,
@@ -22,3 +23,20 @@ def test_summarizer_empty_guards():
     assert summarize("   ") == "No transcript content available to summarize."
     assert generate_title("") == "Untitled Video"
     assert generate_subtitle("") == "No description available"
+
+
+def test_a_short_transcript_is_summarized_once_with_a_length_limit(monkeypatch):
+    calls = []
+    monkeypatch.setattr(summarizer, "chat", lambda *args: calls.append(args) or "summary")
+    assert summarize("word " * 300) == "summary"
+    [(system, user)] = calls
+    assert "at most 100 words" in system
+    assert user.split() == ["word"] * 300
+
+
+def test_a_long_transcript_is_summarized_in_parts(monkeypatch):
+    calls = []
+    monkeypatch.setattr(summarizer, "chat", lambda *args: calls.append(args) or "part")
+    summarize("One more sentence here. " * 400)
+    assert len(calls) > 2
+    assert "at most 500 words" in calls[-1][0]

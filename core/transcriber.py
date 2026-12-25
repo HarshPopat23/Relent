@@ -33,7 +33,8 @@ def safe_print(text: str = "") -> None:
 
 # English-only Parakeet. Runs through ONNX Runtime, so PyTorch is not needed.
 SPEECH_MODEL = "nemo-parakeet-tdt-0.6b-v2"
-CACHE_SUFFIX = "parakeet-v2.json"
+# Change this name when the way lines are built changes, so old saved transcripts are not reused.
+CACHE_SUFFIX = "parakeet-v2-lines2.json"
 
 # Reels are cut at segment edges, so segments must be sentence-sized.
 MAX_SEGMENT_SECONDS = 12.0
@@ -108,17 +109,17 @@ def transcribe_chunk(chunk_path: str, chunk_offset: float) -> list[dict]:
         if audio.getnframes() == 0:
             return []
 
-    segments = []
-    for result in load_model().recognize(chunk_path):
-        for sentence in _sentences(_words(result)):
-            segments.append(
-                {
-                    "start": round(chunk_offset + sentence[0]["start"], 2),
-                    "end": round(chunk_offset + sentence[-1]["end"], 2),
-                    "text": " ".join(word["text"] for word in sentence),
-                }
-            )
-    return segments
+    # The speech detector stops at every short pause, often in the middle of a sentence.
+    # Join all its words first, so only sentence ends and long pauses start a new line.
+    words = [word for result in load_model().recognize(chunk_path) for word in _words(result)]
+    return [
+        {
+            "start": round(chunk_offset + sentence[0]["start"], 2),
+            "end": round(chunk_offset + sentence[-1]["end"], 2),
+            "text": " ".join(word["text"] for word in sentence),
+        }
+        for sentence in _sentences(words)
+    ]
 
 
 def unload_transcribers() -> None:

@@ -11,6 +11,10 @@ os.makedirs(REEL_DIR, exist_ok=True)
 
 # Small padding so clips don't feel abruptly cut off mid-word.
 PAD_SECONDS = 0.15
+# A very short fade at each cut stops clicks without being heard as a fade.
+FADE_SECONDS = 0.015
+# Usual loudness for online video, with room below 0 dB so the sound cannot distort.
+LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11"
 
 CPU_ENCODER = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
 NVENC_ENCODER = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
@@ -59,18 +63,26 @@ def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
 def _cut_clip(video_path: str, start: float, end: float, out_path: str, encoder: list[str]) -> None:
     """Cut exactly [start, end] out of the source video. Padding is applied by the caller."""
     duration = max(0.4, end - start)
+    fade_out = duration - FADE_SECONDS
+    # The picture must never end before the sound: a missing frame shows as a freeze at the join.
+    # Sound stays uncompressed here because AAC adds a little silence to every clip.
     run_ffmpeg(
-        ["-ss", f"{start:.3f}", "-i", video_path, "-t", f"{duration:.3f}"]
-        + ["-map", "0:v:0", "-map", "0:a:0?", *encoder, "-pix_fmt", "yuv420p"]
-        + ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+        ["-ss", f"{start:.3f}", "-i", video_path, "-map", "0:v:0", "-map", "0:a:0?"]
+        + ["-vf", "fps=source_fps,tpad=stop_mode=clone:stop_duration=1"]
+        + [
+            "-af",
+            f"afade=t=in:d={FADE_SECONDS},afade=t=out:st={fade_out:.3f}:d={FADE_SECONDS},apad",
+        ]
+        + ["-t", f"{duration:.3f}", *encoder, "-pix_fmt", "yuv420p"]
+        + ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]
         + ["-avoid_negative_ts", "make_zero", out_path],
         "Could not cut this clip.",
     )
 
 
 def _concat_clips(clip_paths: list[str], out_path: str) -> None:
-    """Join clips with ffmpeg's concat demuxer. Safe to stream-copy here since
-    every clip was just re-encoded above with the same codec settings."""
+    """Join clips. The picture is copied because every clip has the same settings.
+    The sound is encoded once, as one track, at a normal loudness."""
     list_file = os.path.join(CLIP_DIR, f"concat_{uuid.uuid4().hex}.txt")
 
     with open(list_file, "w", encoding="utf-8") as f:
@@ -85,8 +97,16 @@ def _concat_clips(clip_paths: list[str], out_path: str) -> None:
         "0",
         "-i",
         list_file,
-        "-c",
+        "-c:v",
         "copy",
+        "-af",
+        f"aresample=async=1:first_pts=0,{LOUDNESS}",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-ar",
+        "48000",
         "-movflags",
         "+faststart",
         out_path,
@@ -105,7 +125,7 @@ def _render(
     clip_paths = []
     try:
         for start, end in ranges:
-            clip_path = os.path.join(CLIP_DIR, f"clip_{uuid.uuid4().hex}.mp4")
+            clip_path = os.path.join(CLIP_DIR, f"clip_{uuid.uuid4().hex}.mov")
             clip_paths.append(clip_path)
             _cut_clip(video_path, start, end, clip_path, encoder)
         _concat_clips(clip_paths, output_path)

@@ -92,6 +92,13 @@ def test_long_pause_and_long_speech_are_split(audio):
     assert segments_to_text(segments).split() == [f"w{i}" for i in range(40)]
 
 
+def test_a_short_pause_does_not_split_a_sentence(audio):
+    before = speech(0.0, 1.0, [(" When", 0.0, 0.3), (" it", 0.3, 0.5), (" freezes", 0.5, 1.0)])
+    after = speech(1.5, 2.6, [(" ice", 0.0, 0.4), (" floats", 0.4, 0.8), (".", 0.8, 0.9)])
+    [segment] = run(audio, [before, after])
+    assert segment == {"start": 0.0, "end": 2.4, "text": "When it freezes ice floats."}
+
+
 def test_missing_end_times_stay_inside_the_speech(audio):
     result = speech(1.0, 2.0, [(" Hi", 0.0, None), (" there", 0.9, None)], ends=False)
     [segment] = run(audio, [result])

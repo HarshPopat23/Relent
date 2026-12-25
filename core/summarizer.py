@@ -49,8 +49,13 @@ def summarize(transcript: str) -> str:
     """Summarize each part, then combine the parts into one summary."""
     if not transcript or not transcript.strip():
         return "No transcript content available to summarize."
-    parts = [chat(MAP_PROMPT, part) for part in split_transcript(transcript)]
-    return chat(REDUCE_PROMPT, "\n\n".join(parts))
+    parts = split_transcript(transcript)
+    # A short transcript fits in one call, so summarizing it twice only adds time and mistakes.
+    if len(parts) > 1:
+        parts = [chat(MAP_PROMPT, part) for part in parts]
+    limit = min(500, max(40, len(transcript.split()) // 3))
+    length_rule = f"- Use at most {limit} words. Skip a section rather than pad it.\n"
+    return chat(REDUCE_PROMPT + length_rule, "\n\n".join(parts))
 
 
 def generate_title(transcript: str) -> str:
