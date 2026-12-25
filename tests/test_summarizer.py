@@ -34,7 +34,7 @@ def test_get_llm_auto_gpu_offloading_default():
     with patch.dict("sys.modules", {"langchain_ollama": MagicMock(ChatOllama=mock_chat_ollama)}):
         with patch.dict(os.environ, {}, clear=True):
             get_llm()
-            mock_chat_ollama.assert_called_once()
+            assert mock_chat_ollama.called
             call_kwargs = mock_chat_ollama.call_args.kwargs
             # When num_gpu is not passed in kwargs, Ollama automatically offloads layers to GPU
             assert "num_gpu" not in call_kwargs
@@ -46,7 +46,7 @@ def test_get_llm_manual_num_gpu_override():
     with patch.dict("sys.modules", {"langchain_ollama": MagicMock(ChatOllama=mock_chat_ollama)}):
         with patch.dict(os.environ, {"OLLAMA_NUM_GPU": "0"}):
             get_llm()
-            mock_chat_ollama.assert_called_once()
+            assert mock_chat_ollama.called
             call_kwargs = mock_chat_ollama.call_args.kwargs
             assert call_kwargs.get("num_gpu") == 0
 

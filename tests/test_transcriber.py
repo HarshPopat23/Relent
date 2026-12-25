@@ -138,15 +138,15 @@ def test_transcribe_chunk_language_routing(mock_whisper, mock_indic):
 
     # Hindi / Hinglish / Indic routing
     res_hinglish = transcribe_chunk("chunk.wav", 0.0, language="hinglish")
-    res_hindi = transcribe_chunk("chunk.wav", 0.0, language="hindi")
-    res_marathi = transcribe_chunk("chunk.wav", 0.0, language="marathi")
+    transcribe_chunk("chunk.wav", 0.0, language="hindi")
+    transcribe_chunk("chunk.wav", 0.0, language="marathi")
 
     assert mock_indic.call_count == 3
     assert res_hinglish[0]["text"] == "Indic text"
 
     # English / Global routing
     res_english = transcribe_chunk("chunk.wav", 0.0, language="english")
-    res_spanish = transcribe_chunk("chunk.wav", 0.0, language="spanish")
+    transcribe_chunk("chunk.wav", 0.0, language="spanish")
 
     assert mock_whisper.call_count == 2
     assert res_english[0]["text"] == "English text"
