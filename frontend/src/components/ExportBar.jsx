@@ -1,7 +1,7 @@
 import React from 'react';
 import { Download, FileCode, FileDown, FileText } from 'lucide-react';
 
-export default function ExportBar({ apiBase = 'http://127.0.0.1:8000' }) {
+export default function ExportBar({ apiBase = '' }) {
   return (
     <div className="glass-card-3d" style={{
       padding: '24px 32px',

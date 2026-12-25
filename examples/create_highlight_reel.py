@@ -15,7 +15,7 @@ from main import run_pipeline, run_reel_pipeline
 def main():
     source = "https://youtu.be/11Y3B33oCLE"
     print(f"Step 1: Processing video {source}...")
-    result = run_pipeline(source, language="english")
+    result = run_pipeline(source)
 
     prompt = "Create a 2-minute highlight reel summarizing the product announcement"
     print(f"\nStep 2: Generating reel with prompt: '{prompt}'...")

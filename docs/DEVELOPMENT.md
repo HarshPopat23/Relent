@@ -13,7 +13,7 @@ relent-ai/
 │   ├── rag_engine.py           # Chroma retrieval & LangChain LCEL RAG chains
 │   ├── script_generator.py     # Prompt-driven segment selection & duration constraints
 │   ├── summarizer.py           # Map-Reduce chunking & hierarchical summarization
-│   ├── transcriber.py          # OpenAI Whisper & AI4Bharat IndicWhisper routers
+│   ├── transcriber.py          # Faster-Whisper & OpenAI Whisper transcription (English)
 │   ├── vector_store.py         # Chroma database management & embeddings
 │   └── video_clipper.py        # FFmpeg loss-free trimming & concat demuxing
 ├── utils/                      # Helper libraries & media processors

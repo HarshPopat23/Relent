@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured YAML GitHub issue forms and PR templates.
 - Comprehensive technical documentation suite (`CLI_REFERENCE.md`, `DEVELOPMENT.md`, `TROUBLESHOOTING.md`).
 
+### Removed
+- Removed YouTube Shorts Studio page, API endpoints, Groq integration, and settings; moved YouTube URL validation to `utils/youtube.py` and loopback request checking into `server.py`.
+- Removed Hindi, Hinglish, IndicWhisper, Sarvam, and language-selection options; Relent now transcribes English speech only (`language="en"`).
+
 ### Changed
 - Refactored ML dependency loading (`torch`, `whisper`, `transformers`) to be lazy for instant startup and offline testing.
 - Improved FFmpeg binary resolution with graceful fallback.

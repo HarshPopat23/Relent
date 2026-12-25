@@ -70,10 +70,6 @@ This guide provides solutions to common issues encountered during setup, video i
    ```dotenv
    OLLAMA_MODEL=qwen2.5:1.5b
    ```
-3. Set CPU fallback in `.env`:
-   ```dotenv
-   INDICWHISPER_DEVICE=cpu
-   ```
 
 ---
 

@@ -1,24 +1,43 @@
 import React, { useState } from 'react';
 import { HardDrive, UploadCloud, Globe, Play, Sparkles, FileVideo, Tv, Film } from 'lucide-react';
 
+// Keep this list the same as VIDEO_MEDIA_TYPES and AUDIO_ONLY_EXTS in the backend.
+const ACCEPTED_EXTENSIONS = [
+  '.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm',
+  '.mp3', '.wav', '.m4a', '.aac', '.flac',
+];
+
 export default function InputStation({ onProcess, isProcessing }) {
-  const [mode, setMode] = useState('youtube'); // 'youtube' | 'local' | 'upload'
-  const [youtubeUrl, setYoutubeUrl] = useState('https://youtu.be/YBJEiWDPyGs?si=LBU4kBgvfURBVF-b');
+  const [mode, setMode] = useState('upload'); // 'upload' | 'local' | 'youtube'
+  const [youtubeUrl, setYoutubeUrl] = useState('');
   const [localPath, setLocalPath] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
-  const [language, setLanguage] = useState('english');
+  const [isDragging, setIsDragging] = useState(false);
+  const [fileError, setFileError] = useState('');
+
+  const chooseFile = (file) => {
+    if (!file) return;
+    const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+    if (!ACCEPTED_EXTENSIONS.includes(extension)) {
+      setSelectedFile(null);
+      setFileError('Choose an MP4, MOV, M4V, MKV, AVI, WebM or common audio file.');
+      return;
+    }
+    setFileError('');
+    setSelectedFile(file);
+  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (mode === 'youtube') {
       if (!youtubeUrl.trim()) return;
-      onProcess({ type: 'url', source: youtubeUrl.trim(), language });
+      onProcess({ type: 'url', source: youtubeUrl.trim() });
     } else if (mode === 'local') {
       if (!localPath.trim()) return;
-      onProcess({ type: 'url', source: localPath.trim(), language });
+      onProcess({ type: 'url', source: localPath.trim() });
     } else if (mode === 'upload') {
       if (!selectedFile) return;
-      onProcess({ type: 'file', file: selectedFile, language });
+      onProcess({ type: 'file', file: selectedFile });
     }
   };
 
@@ -55,29 +74,6 @@ export default function InputStation({ onProcess, isProcessing }) {
         marginBottom: '28px',
         border: '1px solid rgba(255, 255, 255, 0.05)',
       }}>
-        <button
-          type="button"
-          onClick={() => setMode('youtube')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px',
-            padding: '12px 16px',
-            borderRadius: '12px',
-            border: 'none',
-            fontWeight: 600,
-            cursor: 'pointer',
-            transition: 'all 0.25s ease',
-            background: mode === 'youtube' ? 'linear-gradient(135deg, rgba(0, 240, 255, 0.2), rgba(112, 0, 255, 0.3))' : 'transparent',
-            color: mode === 'youtube' ? '#00f0ff' : 'var(--text-secondary)',
-            border: mode === 'youtube' ? '1px solid rgba(0, 240, 255, 0.4)' : '1px solid transparent',
-            boxShadow: mode === 'youtube' ? '0 0 20px rgba(0, 240, 255, 0.2)' : 'none',
-          }}
-        >
-          <Tv size={18} /> YouTube URL
-        </button>
-
         <button
           type="button"
           onClick={() => setMode('upload')}
@@ -123,6 +119,29 @@ export default function InputStation({ onProcess, isProcessing }) {
         >
           <HardDrive size={18} /> Local File Path
         </button>
+
+        <button
+          type="button"
+          onClick={() => setMode('youtube')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '8px',
+            padding: '12px 16px',
+            borderRadius: '12px',
+            border: 'none',
+            fontWeight: 600,
+            cursor: 'pointer',
+            transition: 'all 0.25s ease',
+            background: mode === 'youtube' ? 'linear-gradient(135deg, rgba(0, 240, 255, 0.2), rgba(112, 0, 255, 0.3))' : 'transparent',
+            color: mode === 'youtube' ? '#00f0ff' : 'var(--text-secondary)',
+            border: mode === 'youtube' ? '1px solid rgba(0, 240, 255, 0.4)' : '1px solid transparent',
+            boxShadow: mode === 'youtube' ? '0 0 20px rgba(0, 240, 255, 0.2)' : 'none',
+          }}
+        >
+          <Tv size={18} /> YouTube URL
+        </button>
       </div>
 
       {/* Form Area */}
@@ -153,6 +172,9 @@ export default function InputStation({ onProcess, isProcessing }) {
                 }}
               />
             </div>
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '8px' }}>
+              Only use videos you own or have permission to edit. Uploading the original file is more reliable.
+            </p>
           </div>
         )}
 
@@ -165,7 +187,7 @@ export default function InputStation({ onProcess, isProcessing }) {
               type="text"
               value={localPath}
               onChange={(e) => setLocalPath(e.target.value)}
-              placeholder="e.g. D:\Videos\keynote.mp4 or downloads/YBJEiWDPyGs.mp4"
+              placeholder="e.g. keynote.mp4 (inside the RELENT_MEDIA_ROOT folder)"
               required
               style={{
                 width: '100%',
@@ -189,7 +211,7 @@ export default function InputStation({ onProcess, isProcessing }) {
             </label>
             <div
               style={{
-                border: '2px dashed rgba(0, 240, 255, 0.35)',
+                border: isDragging ? '2px solid rgba(0, 240, 255, 0.8)' : '2px dashed rgba(0, 240, 255, 0.35)',
                 borderRadius: '16px',
                 padding: '36px 20px',
                 textAlign: 'center',
@@ -198,17 +220,23 @@ export default function InputStation({ onProcess, isProcessing }) {
                 transition: 'all 0.3s ease',
               }}
               onClick={() => document.getElementById('file-input').click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                chooseFile(e.dataTransfer.files[0]);
+              }}
             >
               <input
                 id="file-input"
                 type="file"
-                accept="video/*,audio/*"
+                accept={ACCEPTED_EXTENSIONS.join(',')}
                 style={{ display: 'none' }}
-                onChange={(e) => {
-                  if (e.target.files && e.target.files[0]) {
-                    setSelectedFile(e.target.files[0]);
-                  }
-                }}
+                onChange={(e) => chooseFile(e.target.files[0])}
               />
               <FileVideo size={40} color="#00f0ff" style={{ margin: '0 auto 12px', opacity: 0.8 }} />
               {selectedFile ? (
@@ -220,11 +248,16 @@ export default function InputStation({ onProcess, isProcessing }) {
                 </div>
               ) : (
                 <div>
-                  <p style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Click to browse or drop your MP4, MKV, MP3 file here</p>
-                  <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px' }}>Supports all standard video and audio formats</p>
+                  <p style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Click to browse or drop your video or audio file here</p>
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px' }}>MP4, MOV, M4V, MKV, AVI, WebM, MP3, WAV, M4A, AAC, FLAC</p>
                 </div>
               )}
             </div>
+            {fileError && (
+              <p role="alert" style={{ fontSize: '0.85rem', color: 'var(--rose-neon)', marginTop: '8px' }}>
+                {fileError}
+              </p>
+            )}
           </div>
         )}
 
@@ -232,30 +265,12 @@ export default function InputStation({ onProcess, isProcessing }) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Globe size={18} color="var(--cyan-neon)" />
-            <label style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Audio Engine:</label>
-            <select
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-              style={{
-                padding: '8px 14px',
-                background: 'rgba(11, 17, 34, 0.9)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '8px',
-                color: '#fff',
-                fontSize: '0.9rem',
-                outline: 'none',
-                cursor: 'pointer',
-              }}
-            >
-              <option value="english">Whisper Large-v3 (English / Global)</option>
-              <option value="hinglish">AI4Bharat IndicWhisper (Hinglish)</option>
-              <option value="hindi">AI4Bharat IndicWhisper (Hindi / Indic)</option>
-            </select>
+            <span style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', fontWeight: 600 }}>English speech only</span>
           </div>
 
           <button
             type="submit"
-            disabled={isProcessing}
+            disabled={isProcessing || (mode === 'upload' && !selectedFile)}
             className="btn-cyber-primary"
             style={{ minWidth: '220px', justifyContent: 'center' }}
           >

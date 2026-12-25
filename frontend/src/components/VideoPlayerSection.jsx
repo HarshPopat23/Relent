@@ -4,6 +4,7 @@ import { Copy, FileText, Search, Video, Volume2 } from 'lucide-react';
 export default function VideoPlayerSection({ videoUrl, transcript }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [copied, setCopied] = useState(false);
+  const [failedUrl, setFailedUrl] = useState(null);
 
   const handleCopyTranscript = () => {
     navigator.clipboard.writeText(transcript);
@@ -40,9 +41,15 @@ export default function VideoPlayerSection({ videoUrl, transcript }) {
             <video
               src={videoUrl}
               controls
+              onError={() => setFailedUrl(videoUrl)}
               style={{ width: '100%', maxHeight: '420px', display: 'block' }}
             />
           </div>
+          {failedUrl === videoUrl && (
+            <p role="alert" style={{ marginTop: '12px', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+              Your browser cannot play this video format. The transcript and reels still work.
+            </p>
+          )}
         </div>
       )}
 

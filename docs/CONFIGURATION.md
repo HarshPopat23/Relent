@@ -10,24 +10,26 @@ Relent AI connects to any model hosted on your local [Ollama](https://ollama.com
 
 | Model | Size | Recommended RAM/VRAM | Strengths | Speed |
 | :--- | :--- | :--- | :--- | :--- |
-| **`qwen2.5:72b-instruct-q4_K_M`** *(Primary Default)* | ~42 GB | 40-48 GB | Elite reasoning, deep tone-matching, rigorous structured extraction | ⚡⚡⚡ (SOTA Quality) |
-| **`sarvam-m`** *(Hindi-Specialized Fallback)* | ~2.5 GB | 4 GB | Specialized Indian languages / Hindi foundation model & failover | ⚡⚡⚡⚡⚡ (Fast) |
+| **`qwen2.5:3b-instruct`** *(Primary Default)* | ~1.9 GB | 4 GB | Lightweight default for local laptops, fast summaries and extraction | ⚡⚡⚡⚡⚡ (Fast) |
 | **`qwen2.5:7b-instruct`** | 4.7 GB | 8 GB | Superior reasoning, detailed meeting summaries, nuanced question answering | ⚡⚡⚡⚡ |
 | **`llama3.2:3b`** | 2.0 GB | 4 GB | Lightweight, concise summaries, 128k context support | ⚡⚡⚡⚡⚡ |
 | **`llama3.1:8b`** | 4.9 GB | 8 GB | Robust semantic understanding and complex multi-turn RAG chat | ⚡⚡⚡ |
 | **`mistral:7b`** | 4.1 GB | 8 GB | Strong general reasoning and action extraction | ⚡⚡⚡ |
+| **`qwen2.5:72b-instruct-q4_K_M`** *(Optional)* | ~42 GB | 40-48 GB | Elite reasoning, deep tone-matching, rigorous structured extraction | ⚡ (Requires high RAM/VRAM) |
 
-To switch models, set `OLLAMA_MODEL` and `OLLAMA_FALLBACK_MODEL` in `.env`:
+An optional fallback model can be configured via `OLLAMA_FALLBACK_MODEL` if you have a second model loaded in Ollama. Leave `OLLAMA_FALLBACK_MODEL` empty to disable fallback.
+
+To switch models, set `OLLAMA_MODEL` and optionally `OLLAMA_FALLBACK_MODEL` in `.env`:
 ```ini
-OLLAMA_MODEL=qwen2.5:72b-instruct-q4_K_M
-OLLAMA_FALLBACK_MODEL=sarvam-m
+OLLAMA_MODEL=qwen2.5:3b-instruct
+OLLAMA_FALLBACK_MODEL=
 ```
 
 ---
 
-## 2. Faster-Whisper Speech-to-Text & Language Routing
+## 2. Faster-Whisper Speech-to-Text
 
-Relent AI defaults to **Whisper Large-v3** + **AI4Bharat IndicWhisper** with intelligent language routing and 8-bit `int8`/`float16` quantization for high-precision multilingual transcription.
+Relent AI defaults to **Whisper Large-v3** (`language="en"`) with 8-bit `int8`/`float16` quantization for English transcription.
 
 | Model Checkpoint | Parameters | Required VRAM / RAM | Relative Speed | Word Error Rate (WER) |
 | :--- | :--- | :--- | :--- | :--- |
@@ -43,7 +45,6 @@ Configure backend and compute quantization in `.env`:
 WHISPER_MODEL=large-v3
 WHISPER_BACKEND=auto         # Options: auto, faster-whisper, whisper
 WHISPER_COMPUTE_TYPE=int8    # Options: int8 (CPU default), float16 (CUDA default), int8_float16
-INDICWHISPER_MODEL=ai4bharat/indicwhisper
 ```
 
 ---
@@ -53,7 +54,6 @@ INDICWHISPER_MODEL=ai4bharat/indicwhisper
 ### GPU Acceleration (NVIDIA CUDA)
 If an NVIDIA GPU is present, Relent AI automatically detects CUDA and assigns:
 - **Whisper**: Uses `device="cuda"` with `float16` or `int8_float16` compute type.
-- **IndicWhisper**: Uses `device="cuda:0"`.
 - **Ollama**: Automatically offloads 100% of LLM transformer layers to GPU VRAM.
 
 ### CPU Fallback & Low-Memory Environments
@@ -83,7 +83,4 @@ Relent AI defaults to `sentence-transformers/all-MiniLM-L6-v2` for generating em
 - **Top-k Retrieval**: 4 documents
 - **Distance Metric**: Cosine similarity
 
-To customize vector database storage directory:
-```ini
-CHROMA_PERSIST_DIR=vector_db
-```
+The Chroma index is stored in the `vector_db` directory.

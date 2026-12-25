@@ -1,7 +1,7 @@
 import json
-import os
 import re
 import sys
+from itertools import chain, zip_longest
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -22,12 +22,11 @@ def safe_print(text: str = "") -> None:
             pass
 
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:72b-instruct-q4_K_M")
-OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
+from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 
 
-def get_llm(model: str | None = None, language: str | None = None, **kwargs):
+def get_llm(model: str | None = None, **kwargs):
     from core.llm import get_llm as centralized_get_llm
 
     # temperature=0 for maximum consistency picking IDs; format="json" forces
@@ -35,11 +34,34 @@ def get_llm(model: str | None = None, language: str | None = None, **kwargs):
     return centralized_get_llm(
         model=model or OLLAMA_MODEL,
         fallback_model=OLLAMA_FALLBACK_MODEL,
-        language=language,
         temperature=kwargs.get("temperature", 0),
         format=kwargs.get("format", "json"),
         **{k: v for k, v in kwargs.items() if k not in ("temperature", "format")},
     )
+
+
+class ReelSelectionError(Exception):
+    """A reel request that cannot be fulfilled, with a message safe to show the user."""
+
+
+# Commands the reel selector cannot perform. It only picks transcript segments by topic.
+_UNSUPPORTED_EDIT = re.compile(
+    r"^\s*(?:please\s+)?(?:"
+    r"(?:remove|delete|strip|cut\s+out|trim|get\s+rid\s+of)\b.*\b"
+    r"(?:silences?|pauses?|dead\s+air|filler(?:\s+words?)?|noise|mistakes?|(?:first|last)\s+\d+)\b"
+    r"|(?:cut|trim|clip|keep|remove|delete)\b.*\b\d{1,2}:\d{2}\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _reject_unsupported_edit(user_request: str) -> None:
+    if _UNSUPPORTED_EDIT.search(user_request):
+        raise ReelSelectionError(
+            "Reel Studio picks moments by topic. It cannot remove silences or filler words, "
+            "or cut at exact times yet. Describe a topic instead, for example "
+            "'60 second reel about pricing'."
+        )
 
 
 # The LLM never writes new text — it only picks segment IDs. This is what
@@ -77,13 +99,33 @@ def _format_segments_for_prompt(segments: list[dict]) -> str:
     return "\n".join(lines)
 
 
+_NUMBER = r"(?<![\w.:])(\d+(?:\.\d+)?)"
+_GAP = r"[\s\-\u2010-\u2013]*"
+_MINUTES = r"(?:minutes?|mins?)"
+_SECONDS = r"(?:seconds?|secs?|s)"
+_DURATION = re.compile(
+    rf"{_NUMBER}{_GAP}(?:{_MINUTES}|m(?=\s*\d)){_GAP}(?:and\s+)?(\d+(?:\.\d+)?){_GAP}{_SECONDS}\b"
+    rf"|{_NUMBER}{_GAP}({_MINUTES}|{_SECONDS})\b"
+)
+# "the first 30 seconds" is a position in the source, and "the 90s" is a decade.
+_NOT_A_LENGTH = re.compile(r"\b(?:first|last|the)\s+$")
+
+
 def _parse_target_seconds(user_request: str) -> float | None:
-    match = re.search(r"(\d+(?:\.\d+)?)\s*(second|sec|minute|min)", user_request.lower())
-    if not match:
-        return None
-    value, unit = match.groups()
-    unit_seconds = 60 if "min" in unit else 1
-    return float(value) * unit_seconds
+    """Read the requested reel length, or None when the request does not state one."""
+    text = user_request.lower()
+    for match in _DURATION.finditer(text):
+        before = _NOT_A_LENGTH.search(text[: match.start()])
+        if before and (before.group().strip() != "the" or match.group(4) == "s"):
+            continue
+        minutes, seconds, value, unit = match.groups()
+        if minutes is not None:
+            total = float(minutes) * 60 + float(seconds)
+        else:
+            total = float(value) * (60 if unit.startswith("m") else 1)
+        if total > 0:
+            return total
+    return None
 
 
 def _duration_hint(target_seconds: float | None) -> str:
@@ -166,7 +208,9 @@ def _extract_id_list_ordered(raw: str, max_id: int) -> list[int]:
         safe_print(
             f"⚠️ Reel selector: could not extract any segment IDs. Raw model output was:\n{raw[:500]}"
         )
-        return []
+        raise ReelSelectionError(
+            "The AI model returned an unreadable selection. Try again or use a larger model."
+        )
 
     seen = set()
     clean_ids = []
@@ -214,6 +258,12 @@ def _select_from_batch(
     return [segments[i] for i in relevance_ids]
 
 
+def _interleave(ranked_batches: list[list[dict]]) -> list[dict]:
+    """Take every batch's best pick, then every second pick, and so on."""
+    rounds = chain.from_iterable(zip_longest(*ranked_batches))
+    return [segment for segment in rounds if segment is not None]
+
+
 def select_segments_for_request(segments: list[dict], user_request: str) -> list[dict]:
     """
     Ask the LLM to pick transcript segment IDs (verbatim, in video order) that
@@ -224,26 +274,37 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
     video_clipper.build_reel().
 
     Long transcripts are split into batches of MAX_SEGMENTS_PER_CALL segments
-    each, selected independently, then merged — this keeps the prompt small
-    enough for smaller/coder models to follow the instructions reliably.
+    each, selected independently, then interleaved and ranked against each
+    other — this keeps each prompt small enough for smaller/coder models while
+    giving every part of the video a fair chance.
     """
     if not segments:
         return []
 
+    _reject_unsupported_edit(user_request)
+
     target_seconds = _parse_target_seconds(user_request)
 
-    relevance_ordered = []
-    for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL):
-        batch = segments[start : start + MAX_SEGMENTS_PER_CALL]
-        relevance_ordered.extend(_select_from_batch(batch, user_request, target_seconds))
+    picks_per_batch = [
+        _select_from_batch(
+            segments[start : start + MAX_SEGMENTS_PER_CALL], user_request, target_seconds
+        )
+        for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL)
+    ]
+    relevance_ordered = _interleave(picks_per_batch)
+
+    # Batches were ranked separately, so compare their best picks against each other.
+    if target_seconds is not None and sum(map(bool, picks_per_batch)) > 1:
+        finalists = relevance_ordered[:MAX_SEGMENTS_PER_CALL]
+        try:
+            ranked = _select_from_batch(finalists, user_request, target_seconds)
+        except ReelSelectionError:
+            ranked = []
+        # Unranked finalists follow, so a short answer cannot leave the reel too short.
+        relevance_ordered = ranked + [seg for seg in relevance_ordered if seg not in ranked]
 
     if not relevance_ordered:
-        safe_print(
-            "⚠️ Reel selector: no segments matched LLM filter, selecting representative segments."
-        )
-        # Fallback: take segments spread across the video
-        step = max(1, len(segments) // 25)
-        relevance_ordered = segments[::step]
+        return []
 
     # Enforce the requested duration in code, then sort back into video order.
     trimmed = _trim_to_duration(relevance_ordered, target_seconds)

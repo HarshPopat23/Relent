@@ -3,12 +3,12 @@
 # 🎬 Relent AI
 
 ### **Open-Source Neural Video Intelligence & AI Highlight Reel Studio**
-*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — 100% locally with Ollama, Whisper & FFmpeg.*
+*Transform YouTube videos or local recordings into executive summaries, action items, semantic RAG search, and automated highlight reels — all AI processing runs locally with Ollama, Whisper & FFmpeg. YouTube links and first-time model downloads require internet access.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://python.org)
 [![React: 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
-[![FastAPI / Starlette](https://img.shields.io/badge/Backend-Starlette%20%2F%20FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![Starlette](https://img.shields.io/badge/Backend-Starlette-009688?logo=python&logoColor=white)](https://www.starlette.io)
 [![Ollama: Local AI](https://img.shields.io/badge/Ollama-Local%20LLM-black?logo=ollama)](https://ollama.com)
 [![OpenAI Whisper](https://img.shields.io/badge/Whisper-Speech%20to%20Text-412991?logo=openai)](https://github.com/openai/whisper)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Clipping-007808?logo=ffmpeg)](https://ffmpeg.org)
@@ -22,7 +22,9 @@
 
 ## 🌟 Overview
 
-**Relent AI** is an end-to-end, privacy-first AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests video from YouTube URLs or local media, transcribes the speech using OpenAI Whisper or AI4Bharat IndicWhisper, summarizes and extracts structured intelligence using local Ollama LLMs, indexes the content into a Chroma vector store for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
+**Relent AI** is an end-to-end, privacy-first AI video intelligence platform designed for developers, creators, researchers, and enterprise teams. It ingests English video from YouTube URLs or local media, transcribes the speech using Faster-Whisper or OpenAI Whisper, summarizes and extracts structured intelligence using local Ollama LLMs, indexes the content into a Chroma vector store for semantic RAG Q&A, and automatically clips targeted video reels using FFmpeg based on plain natural language instructions.
+
+Relent supports English speech only. Other languages will give unreliable transcripts.
 
 ---
 
@@ -30,15 +32,15 @@
 
 | Capability | Description |
 | :--- | :--- |
-| 📥 **Universal Ingestion** | One-click processing for **YouTube links**, local audio/video files (`.mp4`, `.mov`, `.mkv`, `.mp3`, `.wav`), or drag-and-drop web uploads. |
-| 🎙️ **Multi-Engine Transcription** | Language-routed transcription powered by **Whisper Large-v3** and **AI4Bharat IndicWhisper** for Hindi / Hinglish / Indic languages. |
-| 🧠 **Hierarchical Intelligence** | Reasoning and tone-matching powered by **Qwen2.5-72B (4-bit)** as primary LLM, backed by **Sarvam-M** as Hindi-specialized fallback. |
+| 📥 **Universal Ingestion** | One-click processing for **YouTube links**, local audio/video files inside `RELENT_MEDIA_ROOT` (`.mp4`, `.mov`, `.mkv`, `.mp3`, `.wav`), or drag-and-drop web uploads. |
+| 🎙️ **Whisper Transcription** | English speech-to-text powered by **Faster-Whisper (Large-v3)** with standard OpenAI Whisper fallback. |
+| 🧠 **Hierarchical Intelligence** | Defaults to **`qwen2.5:3b-instruct`** via local Ollama (with larger models and an optional fallback configurable through `.env`). |
 | 💬 **Interactive RAG Terminal** | Ask questions and chat directly with your video using semantic vector retrieval without hallucination. |
 | 🎬 **AI Reel Studio** | Automatically cuts, trims, and concatenates exact video segments matching user prompt duration (e.g. *"2-minute product summary reel"*). |
 | 📄 **Multi-Format Export** | Download intelligence reports in **PDF**, **Markdown**, or plain text formats. |
 | 🎨 **Dual User Interfaces** | Modern Cyberpunk/Glassmorphic **React + Vite App** (`http://127.0.0.1:5173`) and a standalone **Streamlit Dashboard** (`http://127.0.0.1:8501`). |
 | 💻 **Scriptable CLI** | Fully scriptable command-line interface (`relent-ai`) with JSON export for CI/CD and automation pipelines. |
-| 🔒 **100% Local & Private** | Runs entirely on your own hardware via Ollama and local Whisper models without sending data to third-party cloud APIs. |
+| 🔒 **Local-First & Private** | All AI processing runs locally on your own hardware via Ollama and local Whisper models. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). YouTube links and first-time model downloads require internet access. |
 
 ---
 
@@ -53,11 +55,8 @@ flowchart TD
     end
 
     subgraph TRANSCRIPTION["2. Speech-to-Text Engine"]
-        D --> E{Language Selector}
-        E -->|English| F[OpenAI Whisper Engine]
-        E -->|Hinglish| G[AI4Bharat IndicWhisper]
-        F --> H[Timestamped Segments JSON]
-        G --> H
+        D --> E[Faster-Whisper / OpenAI Whisper (English)]
+        E --> H[Timestamped Segments JSON]
     end
 
     subgraph INTELLIGENCE["3. LLM Intelligence & Map-Reduce"]
@@ -86,35 +85,11 @@ flowchart TD
 
 ---
 
-## Local YouTube Shorts Studio
-
-Paste a YouTube link to generate up to ten distinct **9:16 MP4s** with a headline overlay, synchronized burned-in captions, and the video's original voice. The original picture is kept in view against a blurred background. Each short includes a title, description, hashtags, and its time range in the source. The ranking favors a strong opening and a self-contained moment.
-
-### Run without Docker
-
-1. Install Python 3.10+, Node.js 22.12+, and FFmpeg/FFprobe with `libass` and `libx264` on your PATH. Relent enables the installed Node.js runtime for yt-dlp's YouTube downloads.
-2. From the repository root, create and activate a virtual environment. On Windows PowerShell use `.\.venv\Scripts\Activate.ps1`; on macOS/Linux use `source .venv/bin/activate`.
-
-   ```bash
-   python -m venv .venv
-   # Activate .venv before running the remaining commands.
-   python -m pip install -r requirements-shorts.txt
-   npm --prefix frontend ci
-   npm --prefix frontend run build
-   ```
-
-3. Create a `.env` in the repository root and set `GROQ_API_KEY` to your own [Groq API key](https://console.groq.com/keys). The default models are `whisper-large-v3-turbo` and `openai/gpt-oss-20b`. To override them, set `GROQ_TRANSCRIPTION_MODEL` or `GROQ_CHAT_MODEL`.
-4. Run `python server.py` from the repository root and open [Shorts Studio](http://127.0.0.1:8000/shorts). Paste a link to a finished YouTube video you can reuse, then download each MP4 and the batch metadata. Outputs are saved under `shorts_output/`.
-
-The Shorts Studio uses your Groq account's [free-tier limits](https://console.groq.com/docs/rate-limits). Groq receives audio and transcript excerpts for inference, while FFmpeg renders the video locally. Use a source up to 30 minutes long. Short or quiet videos can yield fewer than ten clips. Captions use local fonts, so install a font for the source language if glyphs are missing. YouTube downloads require access to the video page and its media servers. If your network uses a trusted custom CA, set `SSL_CERT_FILE` to your CA bundle before starting Relent so the downloader can verify that connection.
-
----
-
 ## 🚀 Quickstart
 
 ### Prerequisites
 - **Python 3.10+**
-- **Node.js 18+** & **npm** (for modern React UI)
+- **Node.js 22.12+** & **npm** (for the React UI and yt-dlp's YouTube downloads)
 - **Ollama**: [Download & Install Ollama](https://ollama.com)
 
 ### 1. Clone & Setup Environment
@@ -166,7 +141,10 @@ Open your browser at:
 Relent AI includes a powerful command-line interface:
 
 ```bash
-# Process a video and save markdown intelligence report
+# Process a local video file and save markdown intelligence report
+python main.py --source "video.mp4" --output "report.md"
+
+# Process a YouTube video (only use videos you own or have permission to edit)
 python main.py --source "https://youtu.be/11Y3B33oCLE" --output "report.md"
 
 # Generate a 2-minute highlight reel directly from terminal

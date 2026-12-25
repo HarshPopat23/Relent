@@ -33,21 +33,33 @@ os.makedirs(CHROMA_DIR, exist_ok=True)
 
 
 def get_embeddings():
-    """Load the embedding model."""
+    """Load the embedding model, falling back to Chroma's ONNX all-MiniLM-L6-v2 if torch fails."""
     try:
         import torch
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
+        from langchain_huggingface import HuggingFaceEmbeddings
+
+        return HuggingFaceEmbeddings(
+            model_name=EMBEDDING_MODEL,
+            model_kwargs={"device": device},
+            encode_kwargs={"normalize_embeddings": True},
+        )
     except Exception:
-        device = "cpu"
+        from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+        from langchain_core.embeddings import Embeddings
 
-    from langchain_huggingface import HuggingFaceEmbeddings
+        class _OnnxMiniLMEmbeddings(Embeddings):
+            def __init__(self):
+                self._ef = DefaultEmbeddingFunction()
 
-    return HuggingFaceEmbeddings(
-        model_name=EMBEDDING_MODEL,
-        model_kwargs={"device": device},
-        encode_kwargs={"normalize_embeddings": True},
-    )
+            def embed_documents(self, texts: list[str]) -> list[list[float]]:
+                return [[float(x) for x in vec] for vec in self._ef(texts)]
+
+            def embed_query(self, text: str) -> list[float]:
+                return [float(x) for x in self._ef([text])[0]]
+
+        return _OnnxMiniLMEmbeddings()
 
 
 def build_vector_store(transcript: str):

@@ -139,7 +139,7 @@ def build_meeting_pdf(result: dict, chat_history: list[dict]) -> bytes:
 # ----------------------------
 input_mode = st.radio(
     "Input source",
-    ["YouTube URL", "Local file path", "Upload video/audio file"],
+    ["Upload video/audio file", "Local file path", "YouTube URL"],
     horizontal=True,
 )
 
@@ -162,15 +162,7 @@ else:
         type=["mp3", "wav", "m4a", "aac", "flac", "mp4", "mkv", "mov", "avi", "webm"],
     )
 
-language = st.selectbox(
-    "Transcription Engine & Language",
-    ["english", "hinglish", "hindi"],
-    format_func=lambda x: {
-        "english": "Whisper Large-v3 (English / Global)",
-        "hinglish": "AI4Bharat IndicWhisper (Hinglish)",
-        "hindi": "AI4Bharat IndicWhisper (Hindi / Indic)",
-    }.get(x, x),
-)
+st.caption("English speech only.")
 
 # ----------------------------
 # Run Pipeline
@@ -188,10 +180,7 @@ if st.button("Generate Video Report", use_container_width=True):
 
             with st.spinner("Processing video... This may take a few minutes."):
                 try:
-                    st.session_state.result = run_pipeline(
-                        source=source,
-                        language=language,
-                    )
+                    st.session_state.result = run_pipeline(source=source)
                     st.session_state.chat_history = []
                     st.session_state.reel_result = None
                     st.success("Video processed successfully!")
@@ -203,10 +192,7 @@ if st.button("Generate Video Report", use_container_width=True):
         else:
             with st.spinner("Processing video... This may take a few minutes."):
                 try:
-                    st.session_state.result = run_pipeline(
-                        source=source,
-                        language=language,
-                    )
+                    st.session_state.result = run_pipeline(source=source)
                     st.session_state.chat_history = []
                     st.session_state.reel_result = None
                     st.success("Video processed successfully!")

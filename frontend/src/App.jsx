@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import confetti from 'canvas-confetti';
-import ShortsStudio from './components/ShortsStudio';
 import Navbar from './components/Navbar';
 import InputStation from './components/InputStation';
 import ProcessingHUD from './components/ProcessingHUD';
@@ -9,16 +8,11 @@ import VideoPlayerSection from './components/VideoPlayerSection';
 import ReelStudio from './components/ReelStudio';
 import ChatTerminal from './components/ChatTerminal';
 import ExportBar from './components/ExportBar';
+import { uploadVideo } from './upload';
 
-const API_BASE = 'http://127.0.0.1:8000';
+const API_BASE = '';
 
 export default function App() {
-  return window.location.pathname.replace(/\/$/, '') === '/shorts'
-    ? <ShortsStudio />
-    : <VideoAnalysis />;
-}
-
-function VideoAnalysis() {
   const [backendStatus, setBackendStatus] = useState(null);
   const [result, setResult] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -27,6 +21,7 @@ function VideoAnalysis() {
   const [isChatting, setIsChatting] = useState(false);
   const [reelResult, setReelResult] = useState(null);
   const [isGeneratingReel, setIsGeneratingReel] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState(null);
 
   // Poll backend health
   useEffect(() => {
@@ -45,29 +40,20 @@ function VideoAnalysis() {
     setReelResult(null);
 
     try {
-      let res;
+      let data;
       if (payload.type === 'file') {
-        const formData = new FormData();
-        formData.append('file', payload.file);
-        formData.append('language', payload.language);
-        res = await fetch(`${API_BASE}/api/process`, {
-          method: 'POST',
-          body: formData,
-        });
+        setUploadPercent(0);
+        data = await uploadVideo(`${API_BASE}/api/process`, payload.file, setUploadPercent);
       } else {
-        res = await fetch(`${API_BASE}/api/process`, {
+        const res = await fetch(`${API_BASE}/api/process`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            source: payload.source,
-            language: payload.language,
-          }),
+          body: JSON.stringify({ source: payload.source }),
         });
-      }
-
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Failed to process video.');
+        data = await res.json();
+        if (!res.ok || data.error) {
+          throw new Error(data.error || 'Failed to process video.');
+        }
       }
 
       setResult(data);
@@ -84,6 +70,7 @@ function VideoAnalysis() {
       setErrorMessage(err.message || 'An error occurred during video analysis.');
     } finally {
       setIsProcessing(false);
+      setUploadPercent(null);
     }
   };
 
@@ -178,13 +165,16 @@ function VideoAnalysis() {
           </div>
         )}
 
-        <a className="btn-cyber-secondary" href="/shorts">Open Shorts Studio</a>
-
         {/* Input Station */}
         <InputStation onProcess={handleProcessVideo} isProcessing={isProcessing} />
 
         {/* Live Processing HUD */}
-        {isProcessing && <ProcessingHUD />}
+        {isProcessing && uploadPercent !== null && uploadPercent < 100 && (
+          <p role="status" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
+            Uploading video: {uploadPercent}%
+          </p>
+        )}
+        {isProcessing && (uploadPercent === null || uploadPercent === 100) && <ProcessingHUD />}
 
         {/* Results Matrix */}
         {result && (

@@ -4,7 +4,6 @@ Provides vector retrieval and grounded conversational intelligence
 over meeting and video transcripts using Chroma and Ollama.
 """
 
-import os
 import sys
 
 # Ensure UTF-8 output
@@ -26,18 +25,16 @@ def safe_print(text: str = "") -> None:
             pass
 
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:72b-instruct-q4_K_M")
-OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
+from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 
 
-def get_llm(model: str | None = None, language: str | None = None, **kwargs):
+def get_llm(model: str | None = None, **kwargs):
     from core.llm import get_llm as centralized_get_llm
 
     return centralized_get_llm(
         model=model or OLLAMA_MODEL,
         fallback_model=OLLAMA_FALLBACK_MODEL,
-        language=language,
         temperature=kwargs.get("temperature", 0.3),
         **{k: v for k, v in kwargs.items() if k != "temperature"},
     )

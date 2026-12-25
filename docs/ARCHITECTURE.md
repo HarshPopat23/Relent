@@ -20,7 +20,7 @@ graph TB
         ChatEndpoint["/api/chat"]
         ReelEndpoint["/api/reel"]
         ExportEndpoint["/api/download/{format}"]
-        MediaEndpoint["/api/media/{folder}/{filename}"]
+        MediaEndpoint["/api/media/source/{media_id} & /api/media/{folder}/{filename}"]
     end
 
     subgraph AudioEngine["Audio Ingestion & Chunking"]
@@ -30,8 +30,7 @@ graph TB
     end
 
     subgraph Speech["Speech-To-Text Engine"]
-        Whisper["OpenAI Whisper (English)"]
-        IndicWhisper["AI4Bharat IndicWhisper (Hinglish)"]
+        Whisper["Faster-Whisper / OpenAI Whisper (English)"]
         TranscriptMerge["Segment Assembler & Cache"]
     end
 
@@ -61,8 +60,8 @@ graph TB
 ## 2. Core Subsystems
 
 ### A. Ingestion & Audio Normalization (`utils/audio_processor.py`)
-1. **Source Parsing**: Automatically distinguishes between YouTube URLs and local audio/video filepaths.
-2. **Download & Extraction**: Uses `yt-dlp` to download the best combined MP4 container and saves it into `downloads/`.
+1. **Source Parsing**: Accepts a single YouTube URL (via `youtube_url`) or a local audio/video file inside `RELENT_MEDIA_ROOT` on the API, while streaming uploads into `downloads/` under a server-generated filename.
+2. **Download & Extraction**: Uses `yt-dlp` to download the combined MP4 container and saves it into `downloads/`.
 3. **Format Standardization**: Uses `pydub` and `static_ffmpeg` to resample the audio track to **mono 16 kHz WAV** (`_converted.wav`), which is optimal for Whisper's acoustic feature extractor.
 4. **Time-Preserving Audio Chunking**: Splits large files into 10-minute blocks (`_converted.wav_chunk_i.wav`) while recording each chunk's absolute `start_offset` in seconds. This ensures long videos (hours long) do not exceed memory limits while allowing sub-second segment timestamp remapping.
 
@@ -73,9 +72,8 @@ graph TB
 2. **Timestamp Normalization**: For each detected speech segment, converts chunk-relative timestamps into global video timestamps:
    $$\text{global\_start} = \text{chunk\_offset} + \text{segment\_start}$$
    $$\text{global\_end} = \text{chunk\_offset} + \text{segment\_end}$$
-3. **Multilingual Support**:
-   - `english`: Whisper model (`small`, `base`, `medium`, `large-v3`).
-   - `hinglish`: Hugging Face `ai4bharat/indicwhisper` pipeline.
+3. **English Transcription**:
+   - Uses Faster-Whisper (default `large-v3`) with `language="en"`, falling back to standard OpenAI Whisper if unavailable.
 4. **Segment Caching**: Produces structured segment objects:
    ```json
    {

@@ -1,7 +1,7 @@
 """Relent AI - Speech-to-Text Engine.
 
-High-efficiency neural transcription powered by Faster-Whisper (int8/float16)
-with dynamic GPU auto-detection and fallback to standard Whisper and IndicWhisper.
+High-efficiency English neural transcription powered by Faster-Whisper (int8/float16)
+with dynamic GPU auto-detection and fallback to standard Whisper.
 """
 
 import gc
@@ -36,28 +36,10 @@ WHISPER_COMPUTE_TYPE = os.getenv(
     "WHISPER_COMPUTE_TYPE", ""
 )  # e.g., "int8", "float16", "int8_float16"
 
-# Path or HF repo id of your installed IndicWhisper checkpoint
-INDICWHISPER_MODEL = os.getenv("INDICWHISPER_MODEL", "ai4bharat/indicwhisper")
-INDICWHISPER_DEVICE = os.getenv("INDICWHISPER_DEVICE", "")
-
-# Supported Indic languages for automatic routing to IndicWhisper
-INDIC_LANGUAGES = {
-    "hinglish",
-    "hindi",
-    "indic",
-    "bengali",
-    "marathi",
-    "telugu",
-    "tamil",
-    "gujarati",
-    "kannada",
-    "malayalam",
-    "odia",
-    "punjabi",
-}
+# Relent supports English speech only. Fixing the language also stops Whisper guessing it.
+WHISPER_LANGUAGE = "en"
 
 _model_entry = None
-_indicwhisper_pipe = None
 
 
 def get_device_and_compute_type() -> tuple[str, str]:
@@ -87,7 +69,6 @@ def load_model():
         device, compute_type = get_device_and_compute_type()
         model_dir = os.getenv("WHISPER_MODEL_DIR", os.path.join(os.getcwd(), "whisper_models"))
         os.makedirs(model_dir, exist_ok=True)
-
         loaded = False
 
         # 1. Attempt Faster-Whisper (CTranslate2 int8 / float16)
@@ -134,47 +115,15 @@ def load_model():
     return _model_entry
 
 
-def load_indicwhisper():
-    """Load AI4Bharat IndicWhisper with GPU auto-detection for Hinglish transcripts."""
-    global _indicwhisper_pipe
-
-    if _indicwhisper_pipe is None:
-        from transformers import pipeline
-
-        device_setting = INDICWHISPER_DEVICE
-        if not device_setting:
-            try:
-                import torch
-
-                device_setting = "cuda:0" if torch.cuda.is_available() else "cpu"
-            except Exception:
-                device_setting = "cpu"
-
-        safe_print(
-            f"Loading IndicWhisper model: '{INDICWHISPER_MODEL}' on {str(device_setting).upper()}..."
-        )
-
-        _indicwhisper_pipe = pipeline(
-            task="automatic-speech-recognition",
-            model=INDICWHISPER_MODEL,
-            device=device_setting,
-            chunk_length_s=25,
-            return_timestamps=True,
-        )
-
-        safe_print("IndicWhisper model loaded.")
-
-    return _indicwhisper_pipe
-
-
-def transcribe_chunk_whisper(chunk_path: str, chunk_offset: float) -> list[dict]:
-    """Transcribe one audio chunk with Faster-Whisper or standard Whisper."""
+def transcribe_chunk(chunk_path: str, chunk_offset: float) -> list[dict]:
+    """Transcribe one English audio chunk with Faster-Whisper or standard Whisper."""
     engine_type, model, device = load_model()
     segments = []
 
     if engine_type == "faster_whisper":
         segments_iter, _ = model.transcribe(
             chunk_path,
+            language=WHISPER_LANGUAGE,
             task="transcribe",
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},
@@ -198,7 +147,9 @@ def transcribe_chunk_whisper(chunk_path: str, chunk_offset: float) -> list[dict]
             )
     else:
         use_fp16 = device == "cuda"
-        result = model.transcribe(chunk_path, task="transcribe", fp16=use_fp16)
+        result = model.transcribe(
+            chunk_path, language=WHISPER_LANGUAGE, task="transcribe", fp16=use_fp16
+        )
         for seg in result.get("segments", []):
             text = seg.get("text", "").strip()
             if not text:
@@ -214,51 +165,10 @@ def transcribe_chunk_whisper(chunk_path: str, chunk_offset: float) -> list[dict]
     return segments
 
 
-def transcribe_chunk_indicwhisper(chunk_path: str, chunk_offset: float) -> list[dict]:
-    """Transcribe one audio chunk with IndicWhisper for Hinglish / Indian languages."""
-    pipe = load_indicwhisper()
-    result = pipe(chunk_path)
-
-    segments = []
-    for chunk in result.get("chunks", []):
-        text = chunk.get("text", "").strip()
-        if not text:
-            continue
-
-        start_rel, end_rel = chunk.get("timestamp", (None, None))
-        if start_rel is None:
-            continue
-        if end_rel is None:
-            end_rel = start_rel
-
-        segments.append(
-            {
-                "start": round(chunk_offset + float(start_rel), 2),
-                "end": round(chunk_offset + float(end_rel), 2),
-                "text": text,
-            }
-        )
-
-    return segments
-
-
-def transcribe_chunk(
-    chunk_path: str,
-    chunk_offset: float,
-    language: str = "english",
-) -> list[dict]:
-    """Route transcription to Faster-Whisper (large-v3) or IndicWhisper based on selected language."""
-    if language.lower() in INDIC_LANGUAGES:
-        return transcribe_chunk_indicwhisper(chunk_path, chunk_offset)
-
-    return transcribe_chunk_whisper(chunk_path, chunk_offset)
-
-
 def unload_transcribers():
     """Release Whisper models from memory so Ollama has full RAM/VRAM for LLM generation."""
-    global _model_entry, _indicwhisper_pipe
+    global _model_entry
     _model_entry = None
-    _indicwhisper_pipe = None
 
     gc.collect()
     try:
@@ -270,21 +180,15 @@ def unload_transcribers():
         pass
 
 
-def transcribe_all(
-    wav_chunks: list[dict],
-    language: str = "english",
-) -> list[dict]:
+def transcribe_all(wav_chunks: list[dict]) -> list[dict]:
     """Transcribe all audio chunks and return one flat, time-ordered list of segments."""
-    is_indic = language.lower() in INDIC_LANGUAGES
-    engine = "IndicWhisper" if is_indic else f"Faster-Whisper ({WHISPER_MODEL})"
-
-    safe_print(f"Using {engine} for transcription.")
+    safe_print(f"Transcribing English speech with Whisper ({WHISPER_MODEL}).")
 
     all_segments = []
     total_chunks = len(wav_chunks)
 
     for i, chunk in enumerate(wav_chunks, start=1):
-        cache_file = f"{chunk['path']}.{language}.json"
+        cache_file = f"{chunk['path']}.{WHISPER_LANGUAGE}.json"
         if os.path.exists(cache_file):
             try:
                 with open(cache_file, encoding="utf-8") as f:
@@ -297,11 +201,7 @@ def transcribe_all(
 
         safe_print(f"Transcribing chunk {i}/{total_chunks}...")
 
-        segments = transcribe_chunk(
-            chunk["path"],
-            chunk["offset"],
-            language=language,
-        )
+        segments = transcribe_chunk(chunk["path"], chunk["offset"])
 
         try:
             with open(cache_file, "w", encoding="utf-8") as f:

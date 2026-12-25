@@ -44,20 +44,24 @@ except ImportError:
 from core import __version__
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
 from core.rag_engine import ask_question, build_rag_chain
-from core.script_generator import build_script_text, select_segments_for_request
+from core.script_generator import (
+    ReelSelectionError,
+    build_script_text,
+    select_segments_for_request,
+)
 from core.summarizer import generate_subtitle, generate_title, summarize
 from core.transcriber import segments_to_text, transcribe_all
 from core.video_clipper import build_reel
 from utils.audio_processor import process_input
 
 
-def run_pipeline(source: str, language: str = "english") -> dict:
+def run_pipeline(source: str) -> dict:
     """Execute the end-to-end video intelligence ingestion & analysis pipeline."""
     safe_print(f"🎬 Starting Relent AI pipeline for: {source}")
 
     inputs = process_input(source)  # {"video_path": ..., "wav_chunks": [...]}
 
-    segments = transcribe_all(inputs["wav_chunks"], language=language)
+    segments = transcribe_all(inputs["wav_chunks"])
     transcript = segments_to_text(segments)
 
     safe_print(f"Transcript generated ({len(transcript)} chars, {len(segments)} segments).")
@@ -96,7 +100,15 @@ def run_reel_pipeline(result: dict, user_request: str) -> dict:
             "error": "No transcript segments available to build a reel.",
         }
 
-    selected = select_segments_for_request(segments, user_request)
+    try:
+        selected = select_segments_for_request(segments, user_request)
+    except ReelSelectionError as exc:
+        return {
+            "script": "",
+            "selected_segments": [],
+            "reel_path": None,
+            "error": str(exc),
+        }
 
     if not selected:
         return {
@@ -150,7 +162,7 @@ def format_markdown_report(res: dict) -> str:
 """
 
 
-def interactive_mode(source: str | None = None, language: str = "english"):
+def interactive_mode(source: str | None = None):
     """Interactive CLI terminal session."""
     if not source:
         source = input("Enter YouTube URL or local audio/video file path: ").strip()
@@ -158,7 +170,7 @@ def interactive_mode(source: str | None = None, language: str = "english"):
         safe_print("No input provided. Exiting.")
         return
 
-    result = run_pipeline(source, language)
+    result = run_pipeline(source)
 
     safe_print("\n" + "=" * 60)
     safe_print(f"📌 Title: {result['title']}")
@@ -224,14 +236,6 @@ def main():
         help="YouTube URL or local path to audio/video file",
     )
     parser.add_argument(
-        "--language",
-        "-l",
-        type=str,
-        default="english",
-        choices=["english", "hinglish"],
-        help="Transcription speech engine language (default: english)",
-    )
-    parser.add_argument(
         "--output",
         "-o",
         type=str,
@@ -265,7 +269,7 @@ def main():
     if not args.source:
         parser.error("--source is required when running in non-interactive mode")
 
-    result = run_pipeline(args.source, language=args.language)
+    result = run_pipeline(args.source)
 
     reel_result = None
     if args.reel:

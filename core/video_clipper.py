@@ -28,20 +28,32 @@ os.makedirs(REEL_DIR, exist_ok=True)
 PAD_SECONDS = 0.15
 
 
+def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
+    """Pad each segment, then join ranges that touch so no source time is used twice."""
+    ranges: list[tuple[float, float]] = []
+    for segment in sorted(segments, key=lambda item: item["start"]):
+        start = max(0.0, segment["start"] - PAD_SECONDS)
+        end = segment["end"] + PAD_SECONDS
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
+        else:
+            ranges.append((start, end))
+    return ranges
+
+
 def _cut_clip(video_path: str, start: float, end: float, out_path: str) -> None:
-    """Cut one [start, end] slice out of the source video."""
-    start_pos = max(0.0, start - PAD_SECONDS)
-    duration = max(0.4, (end - start) + (2 * PAD_SECONDS))
+    """Cut exactly [start, end] out of the source video. Padding is applied by the caller."""
+    duration = max(0.4, end - start)
 
     cmd = [
         get_ffmpeg_path(),
         "-y",
         "-ss",
-        f"{start_pos:.2f}",
+        f"{start:.3f}",
         "-i",
         video_path,
         "-t",
-        f"{duration:.2f}",
+        f"{duration:.3f}",
         "-c:v",
         "libx264",
         "-preset",
@@ -117,9 +129,9 @@ def build_reel(
     clip_paths = []
 
     try:
-        for i, seg in enumerate(selected_segments):
+        for i, (start, end) in enumerate(_merge_padded_ranges(selected_segments)):
             clip_path = os.path.join(CLIP_DIR, f"clip_{uuid.uuid4().hex}_{i}.mp4")
-            _cut_clip(video_path, seg["start"], seg["end"], clip_path)
+            _cut_clip(video_path, start, end, clip_path)
             clip_paths.append(clip_path)
 
         output_name = output_name or f"reel_{uuid.uuid4().hex}.mp4"

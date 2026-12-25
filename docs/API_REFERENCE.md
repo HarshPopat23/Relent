@@ -14,6 +14,8 @@ Checks backend status, connected LLM model, and active video state.
 {
   "status": "online",
   "model": "qwen2.5:3b-instruct",
+  "fallback_model": "",
+  "whisper_model": "large-v3",
   "base_url": "http://localhost:11434",
   "has_active_video": true
 }
@@ -24,19 +26,17 @@ Checks backend status, connected LLM model, and active video state.
 ## 2. Video Processing
 
 ### `POST /api/process`
-Ingests and processes a video from a YouTube URL, local path, or file upload.
+Ingests and processes a video from a single YouTube URL, a local path inside `RELENT_MEDIA_ROOT`, or a file upload. Non-loopback hosts and foreign origins are rejected with `403`.
 
 #### Request (JSON)
 ```json
 {
-  "source": "https://youtu.be/11Y3B33oCLE",
-  "language": "english"
+  "source": "https://youtu.be/11Y3B33oCLE"
 }
 ```
 
 #### Request (Multipart Form Data)
 - `file`: File blob (`.mp4`, `.mov`, `.wav`, `.mp3`)
-- `language`: `"english"` or `"hinglish"`
 
 #### Response `200 OK`
 ```json
@@ -49,7 +49,7 @@ Ingests and processes a video from a YouTube URL, local path, or file upload.
   "key_decisions": "1. Transition data centers to Blackwell architecture...",
   "open_questions": "1. Expected timeline for quantum acceleration...",
   "transcript": "Full text transcript...",
-  "video_url": "/api/media/downloads/11Y3B33oCLE.mp4",
+  "video_url": "/api/media/source/0123456789abcdef0123456789abcdef",
   "segments_count": 142
 }
 ```

@@ -1,9 +1,10 @@
 import asyncio
 import os
 import sys
-import tempfile
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 # Ensure UTF-8 output on Windows consoles
 if hasattr(sys.stdout, "reconfigure"):
@@ -29,26 +30,39 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
-from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
+from core.llm import OLLAMA_BASE_URL
+from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
 from core.rag_engine import ask_question
 from main import run_pipeline, run_reel_pipeline
-from shorts_api import shorts_routes
+from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
+from utils.youtube import youtube_url
 
 # In-memory storage for active video session
 session_state = {
     "result": None,
     "chat_history": [],
     "last_reel": None,
+    "source_media": None,
 }
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:72b-instruct-q4_K_M")
-OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("SARVAM_MODEL", "sarvam-m"))
+VIDEO_MEDIA_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+}
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
+
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
 
 def clean_pdf_text(text: str) -> str:
@@ -144,48 +158,113 @@ async def api_health(request):
     )
 
 
+def resolve_source(source: str) -> str:
+    """Accept one YouTube link, or a media file inside RELENT_MEDIA_ROOT."""
+    if source.lower().startswith(("http://", "https://")):
+        return youtube_url(source)
+    # Check before touching the disk: resolving a UNC path makes Windows contact that server.
+    if source.startswith(("\\\\", "//")) or "\x00" in source:
+        raise ValueError("Network paths are not supported.")
+    root = Path(os.getenv("RELENT_MEDIA_ROOT") or "media").resolve()
+    path = (root / source).resolve()
+    suffix = path.suffix.lower()
+    if (
+        not path.is_relative_to(root)
+        or (suffix not in VIDEO_MEDIA_TYPES and suffix not in AUDIO_ONLY_EXTS)
+        or not path.is_file()
+    ):
+        raise ValueError(
+            "Choose a video or audio file inside the Relent media folder. "
+            "Set RELENT_MEDIA_ROOT in .env to change that folder."
+        )
+    return str(path)
+
+
+async def save_upload(uploaded_file) -> Path:
+    """Stream an upload into the downloads folder under a name the client cannot choose."""
+    suffix = Path(uploaded_file.filename or "").suffix.lower()
+    if suffix not in VIDEO_MEDIA_TYPES and suffix not in AUDIO_ONLY_EXTS:
+        raise ValueError("Upload an MP4, MOV, M4V, MKV, AVI, WebM or common audio file.")
+    path = Path(DOWNLOAD_DIR) / f"upload_{uuid4().hex}{suffix}"
+    try:
+        with path.open("wb") as target:
+            while chunk := await uploaded_file.read(UPLOAD_CHUNK_BYTES):
+                await asyncio.to_thread(target.write, chunk)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def publish_source(video_path: str | None) -> str | None:
+    """Expose only the active source video, under an unguessable URL."""
+    session_state["source_media"] = None
+    if not video_path or not os.path.isfile(video_path):
+        return None
+    media_id = uuid4().hex
+    session_state["source_media"] = {"id": media_id, "path": os.path.abspath(video_path)}
+    return f"/api/media/source/{media_id}"
+
+
+async def api_source_media(request):
+    media = session_state.get("source_media")
+    if not media or request.path_params["media_id"] != media["id"]:
+        return JSONResponse({"error": "File not found"}, status_code=404)
+    if not os.path.isfile(media["path"]):
+        return JSONResponse({"error": "File not found"}, status_code=404)
+    suffix = Path(media["path"]).suffix.lower()
+    return FileResponse(media["path"], media_type=VIDEO_MEDIA_TYPES.get(suffix, "video/mp4"))
+
+
 async def api_process(request):
     """Process YouTube URL, local file, or multipart file upload."""
     content_type = request.headers.get("content-type", "")
     source = ""
-    language = "english"
 
     if "multipart/form-data" in content_type:
+        # Check the declared size first, so an oversized file is refused before it is stored.
+        declared = request.headers.get("content-length", "")
+        if not declared.isdigit():
+            return JSONResponse({"error": "The upload size is missing."}, status_code=411)
+        if int(declared) > MAX_UPLOAD_MB * 1024 * 1024:
+            return JSONResponse(
+                {"error": f"This file is too large. The limit is {MAX_UPLOAD_MB} MB."},
+                status_code=413,
+            )
         form = await request.form()
         uploaded_file = form.get("file")
-        language = form.get("language", "english")
 
-        if uploaded_file is None:
+        if not hasattr(uploaded_file, "read"):
             return JSONResponse({"error": "No file uploaded"}, status_code=400)
-
-        suffix = os.path.splitext(uploaded_file.filename)[1]
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
-            content = await uploaded_file.read()
-            tmp_file.write(content)
-            source = tmp_file.name
+        try:
+            source = str(await save_upload(uploaded_file))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     else:
         try:
             body = await request.json()
             source = body.get("source", "").strip()
-            language = body.get("language", "english")
         except Exception:
             return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
 
     if not source:
         return JSONResponse({"error": "Source URL or file path is required."}, status_code=400)
 
+    if "multipart/form-data" not in content_type:
+        try:
+            source = resolve_source(source)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
     try:
         # Run blocking video pipeline in worker thread
-        result = await asyncio.to_thread(run_pipeline, source, language)
+        result = await asyncio.to_thread(run_pipeline, source)
         session_state["result"] = result
         session_state["chat_history"] = []
         session_state["last_reel"] = None
 
         # Build media URL if video file exists
-        video_url = None
-        if result.get("video_path") and os.path.exists(result["video_path"]):
-            video_name = os.path.basename(result["video_path"])
-            video_url = f"/api/media/downloads/{video_name}"
+        video_url = publish_source(result.get("video_path"))
 
         return JSONResponse(
             {
@@ -268,7 +347,8 @@ async def api_reel(request):
                 "reel_url": reel_url,
                 "selected_segments": reel_result.get("selected_segments", []),
                 "error": reel_result.get("error"),
-            }
+            },
+            status_code=422 if reel_result.get("error") else 200,
         )
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -339,8 +419,9 @@ async def api_serve_media(request):
     if folder not in allowed_folders:
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
-    filepath = os.path.join(allowed_folders[folder], filename)
-    if not os.path.exists(filepath):
+    base = Path(allowed_folders[folder]).resolve()
+    filepath = (base / filename).resolve()
+    if filepath.parent != base or not filepath.is_file():
         return JSONResponse({"error": "File not found"}, status_code=404)
 
     return FileResponse(filepath, media_type="video/mp4")
@@ -350,15 +431,41 @@ async def api_serve_media(request):
 # Application Setup
 # ----------------------------------------------------
 
-middleware = [
-    Middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-]
+
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def is_local_request(request) -> bool:
+    origin = request.headers.get("origin")
+    try:
+        host = request.url.hostname
+        return host in LOOPBACK_HOSTS and (
+            not origin or urlsplit(origin).hostname in LOOPBACK_HOSTS
+        )
+    except ValueError:
+        return False
+
+
+class LocalOnlyMiddleware:
+    """Reject requests from other websites and requests for non-loopback host names.
+
+    CORS alone is not enough: it hides responses but still lets another site trigger a POST.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not is_local_request(Request(scope)):
+            response = JSONResponse(
+                {"error": "Relent only accepts requests from this computer."}, status_code=403
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+middleware = [Middleware(LocalOnlyMiddleware)]
 
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 
@@ -371,13 +478,12 @@ async def frontend_page(request):
 
 
 routes = [
-    *shorts_routes,
-    Route("/shorts", frontend_page),
     Route("/api/health", api_health, methods=["GET"]),
     Route("/api/process", api_process, methods=["POST"]),
     Route("/api/chat", api_chat, methods=["POST"]),
     Route("/api/reel", api_reel, methods=["POST"]),
     Route("/api/download/{format}", api_download, methods=["GET"]),
+    Route("/api/media/source/{media_id}", api_source_media, methods=["GET"]),
     Route("/api/media/{folder}/{filename}", api_serve_media, methods=["GET"]),
 ]
 
@@ -389,7 +495,9 @@ if (FRONTEND_DIST / "assets").is_dir():
         ]
     )
 
-app = Starlette(debug=True, routes=routes, middleware=middleware)
+DEBUG = os.getenv("DEBUG", "false").lower() in ("true", "1")
+
+app = Starlette(debug=DEBUG, routes=routes, middleware=middleware)
 
 
 def main():

@@ -15,7 +15,8 @@ FROM python:3.10-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    DEBIAN_FRONTEND=noninteractive
+    DEBIAN_FRONTEND=noninteractive \
+    HOST=0.0.0.0
 
 WORKDIR /app
 
@@ -29,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Python requirements
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt "yt-dlp[deno]"
 
 # Copy source code
 COPY . .
@@ -38,8 +39,8 @@ COPY . .
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
 # Create necessary directories
-RUN mkdir -p downloads clips reels vector_db whisper_models
+RUN mkdir -p downloads clips reels media vector_db whisper_models
 
-EXPOSE 8000 8501 5173
+EXPOSE 8000
 
 CMD ["python", "server.py"]
