@@ -9,7 +9,7 @@ __author__ = "Relent AI Community"
 __license__ = "MIT"
 
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
-from core.rag_engine import ask_question, build_rag_chain, load_rag_chain
+from core.rag_engine import ask_question, build_rag_chain
 from core.script_generator import build_script_text, select_segments_for_request
 from core.summarizer import generate_subtitle, generate_title, summarize
 from core.transcriber import segments_to_text, transcribe_all
@@ -23,7 +23,6 @@ __all__ = [
     "extract_questions",
     "ask_question",
     "build_rag_chain",
-    "load_rag_chain",
     "build_script_text",
     "select_segments_for_request",
     "generate_subtitle",

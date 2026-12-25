@@ -1,120 +1,82 @@
-"""Unit tests for core/llm.py."""
+"""Language model calls, tested through the real OpenAI SDK against a local server."""
 
-import os
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 import pytest
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.output_parsers import StrOutputParser
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnableLambda
 
-from core.llm import (
-    create_ollama_instance,
-    get_llm,
-)
+from core import extractor, rag_engine, script_generator, summarizer
+from core.llm import LLMError, chat
 
 
-def test_no_fallback_model_means_a_single_model():
-    with patch("core.llm.create_ollama_instance", lambda model_name, **kwargs: model_name):
-        assert get_llm(model="primary", fallback_model="") == "primary"
+def test_chat_sends_both_messages_to_the_primary_model(fake_openai):
+    assert chat("be brief", "hello {not a template}", temperature=0.1) == "answer"
+    [request] = fake_openai.requests
+    assert request["path"] == "/v1/chat/completions"
+    assert request["model"] == "primary"
+    assert request["temperature"] == 0.1
+    assert [m["content"] for m in request["messages"]] == ["be brief", "hello {not a template}"]
 
 
-class _FakeChatOllama(FakeListChatModel):
-    """Real LangChain chat model that stands in for ChatOllama without a server."""
-
-    model: str
-    responses: list[str] = ["unused"]
-
-    def _call(self, messages, stop=None, run_manager=None, **kwargs):
-        _CALLS.append(self.model)
-        if self.model in _BROKEN:
-            raise RuntimeError(f"{self.model} is unavailable")
-        return _REPLIES.get(self.model, f"answer from {self.model}")
+@pytest.mark.parametrize("failure", [404, None, "  "])
+def test_fallback_answers_when_the_primary_fails(fake_openai, failure):
+    fake_openai.replies = {"primary": failure, "backup": "from backup"}
+    assert chat("s", "u") == "from backup"
 
 
-_CALLS: list[str] = []
-_BROKEN: set[str] = set()
-_REPLIES: dict[str, str] = {}
+def test_the_first_error_is_reported_without_upstream_details(fake_openai):
+    fake_openai.replies = {"primary": 404, "backup": 400}
+    with pytest.raises(LLMError, match="ollama pull primary") as error:
+        chat("s", "u")
+    assert "secret" not in str(error.value)
 
 
-@pytest.fixture
-def fake_ollama(monkeypatch):
-    _CALLS.clear()
-    _BROKEN.clear()
-    _REPLIES.clear()
-    monkeypatch.setattr(
-        "core.llm.create_ollama_instance",
-        lambda model_name, **kwargs: _FakeChatOllama(model=model_name),
-    )
+def test_unreachable_service_gives_a_clear_error(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr("core.llm.OLLAMA_BASE_URL", "http://127.0.0.1:9")
+    with pytest.raises(LLMError, match="Could not reach"):
+        chat("s", "u")
 
 
-def _run_chain():
-    llm = get_llm(model="primary", fallback_model="backup")
-    chain = ChatPromptTemplate.from_messages([("human", "{text}")]) | llm | StrOutputParser()
-    return chain.invoke({"text": "hello"})
+def test_summary_covers_every_part_then_combines_them(fake_openai):
+    transcript = "Acids donate protons to bases. " * 250
+    parts = len(summarizer.split_transcript(transcript))
+    assert parts > 1
+    assert summarizer.summarize(transcript) == "answer"
+    assert len(fake_openai.requests) == parts + 1
+    assert "Key Takeaways" in fake_openai.requests[-1]["messages"][0]["content"]
 
 
-def test_chain_uses_primary(fake_ollama):
-    assert _run_chain() == "answer from primary"
-    assert _CALLS == ["primary"]
+def test_titles_lose_their_quotes(fake_openai):
+    fake_openai.default = '"Acids and Bases"'
+    assert summarizer.generate_title("text") == "Acids and Bases"
+    assert summarizer.generate_subtitle("text") == "Acids and Bases"
 
 
-def test_chain_falls_back_when_primary_fails(fake_ollama):
-    _BROKEN.add("primary")
-    assert _run_chain() == "answer from backup"
-    assert _CALLS == ["primary", "backup"]
-
-
-def test_chain_raises_when_both_models_fail(fake_ollama):
-    _BROKEN.update({"primary", "backup"})
-    with pytest.raises(RuntimeError, match="primary is unavailable"):
-        _run_chain()
-
-
-def test_every_feature_builds_a_real_chain(fake_ollama):
-    """Regression: these all raised TypeError while the LLM was not a Runnable."""
-    from core import extractor, script_generator, summarizer
-
-    text = "A short transcript about chemistry."
-    for feature in (
-        summarizer.generate_title,
-        summarizer.generate_subtitle,
-        summarizer.summarize,
+def test_extractors_send_the_transcript(fake_openai):
+    for extract in (
         extractor.extract_action_items,
         extractor.extract_key_decisions,
         extractor.extract_questions,
     ):
-        assert feature(text).startswith("answer from")
+        assert extract("Riya will send the notes.") == "answer"
+        assert fake_openai.requests[-1]["messages"][1]["content"] == "Riya will send the notes."
 
-    _REPLIES[script_generator.OLLAMA_MODEL] = '{"segment_ids": [1]}'
+
+def test_reel_selection_requires_json_and_returns_the_chosen_segments(fake_openai):
+    fake_openai.default = '{"segment_ids": [1]}'
     segments = [
         {"start": 0.0, "end": 5.0, "text": "intro"},
-        {"start": 5.0, "end": 10.0, "text": "main point"},
+        {"start": 5.0, "end": 10.0, "text": "main {point}"},
     ]
     assert script_generator.select_segments_for_request(segments, "main point") == [segments[1]]
+    [request] = fake_openai.requests
+    assert request["response_format"]["json_schema"]["strict"] is True
+    assert "main {point}" in request["messages"][1]["content"]
 
 
-def test_rag_chain_answers_with_a_real_chain(fake_ollama, monkeypatch):
-    from core import rag_engine
-
-    monkeypatch.setattr("core.vector_store.build_vector_store", lambda transcript: None)
-    monkeypatch.setattr(
-        "core.vector_store.get_retriever",
-        lambda store, k=4: RunnableLambda(lambda q: [SimpleNamespace(page_content="context")]),
-    )
-    chain = rag_engine.build_rag_chain("transcript")
-    assert rag_engine.ask_question(chain, "what?").startswith("answer from")
-
-
-def test_create_ollama_instance_gpu_detection():
-    """Verify create_ollama_instance respects OLLAMA_NUM_GPU."""
-    mock_chat_ollama = MagicMock()
-    with patch.dict("sys.modules", {"langchain_ollama": MagicMock(ChatOllama=mock_chat_ollama)}):
-        with patch.dict(os.environ, {"OLLAMA_NUM_GPU": "0"}):
-            create_ollama_instance("qwen2.5:72b-instruct-q4_K_M")
-            mock_chat_ollama.assert_called_once()
-            kwargs = mock_chat_ollama.call_args.kwargs
-            assert kwargs.get("num_gpu") == 0
-            assert "72b" in kwargs.get("model", "")
+def test_questions_are_answered_from_the_matching_transcript(fake_openai):
+    retriever = SimpleNamespace(invoke=lambda q: [SimpleNamespace(page_content="Acids give H+.")])
+    assert rag_engine.ask_question(rag_engine.TranscriptChat(retriever), "What do acids do?")
+    message = fake_openai.requests[0]["messages"][1]["content"]
+    assert "Acids give H+." in message
+    assert "What do acids do?" in message

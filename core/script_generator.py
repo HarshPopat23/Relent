@@ -1,7 +1,9 @@
 import json
 import re
 import sys
-from itertools import chain, zip_longest
+from itertools import zip_longest
+
+from core.llm import chat
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -22,22 +24,12 @@ def safe_print(text: str = "") -> None:
             pass
 
 
-from core.llm import FALLBACK_MODEL as OLLAMA_FALLBACK_MODEL
-from core.llm import PRIMARY_MODEL as OLLAMA_MODEL
-
-
-def get_llm(model: str | None = None, **kwargs):
-    from core.llm import get_llm as centralized_get_llm
-
-    # temperature=0 for maximum consistency picking IDs; format="json" forces
-    # Ollama to constrain output to valid JSON
-    return centralized_get_llm(
-        model=model or OLLAMA_MODEL,
-        fallback_model=OLLAMA_FALLBACK_MODEL,
-        temperature=kwargs.get("temperature", 0),
-        format=kwargs.get("format", "json"),
-        **{k: v for k, v in kwargs.items() if k not in ("temperature", "format")},
-    )
+SELECTION_SCHEMA = {
+    "type": "object",
+    "properties": {"segment_ids": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["segment_ids"],
+    "additionalProperties": False,
+}
 
 
 class ReelSelectionError(Exception):
@@ -79,7 +71,7 @@ Rules:
 - If nothing in the transcript matches the topic, return an empty list.
 
 Respond with ONLY a JSON object of this exact shape, nothing else:
-{{"segment_ids": [7, 2, 8, 3]}}
+{"segment_ids": [7, 2, 8, 3]}
 """
 
 # How much over the requested duration we allow before we stop adding segments.
@@ -229,39 +221,25 @@ def _select_from_batch(
     if not segments:
         return []
 
-    from langchain_core.output_parsers import StrOutputParser
-    from langchain_core.prompts import ChatPromptTemplate
-
-    llm = get_llm()
-
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            ("system", SELECTOR_SYSTEM_PROMPT),
-            (
-                "human",
-                "User request: {user_request}\n{duration_hint}\n\nTranscript segments:\n{segments}",
-            ),
-        ]
+    raw = chat(
+        SELECTOR_SYSTEM_PROMPT,
+        f"User request: {user_request}\n{_duration_hint(target_seconds)}\n\n"
+        f"Transcript segments:\n{_format_segments_for_prompt(segments)}",
+        temperature=0,
+        json_schema=SELECTION_SCHEMA,
     )
-
-    chain = prompt | llm | StrOutputParser()
-
-    raw = chain.invoke(
-        {
-            "user_request": user_request,
-            "duration_hint": _duration_hint(target_seconds),
-            "segments": _format_segments_for_prompt(segments),
-        }
-    )
-
     relevance_ids = _extract_id_list_ordered(raw, max_id=len(segments) - 1)
     return [segments[i] for i in relevance_ids]
 
 
 def _interleave(ranked_batches: list[list[dict]]) -> list[dict]:
     """Take every batch's best pick, then every second pick, and so on."""
-    rounds = chain.from_iterable(zip_longest(*ranked_batches))
-    return [segment for segment in rounds if segment is not None]
+    return [
+        segment
+        for picks in zip_longest(*ranked_batches)
+        for segment in picks
+        if segment is not None
+    ]
 
 
 def select_segments_for_request(segments: list[dict], user_request: str) -> list[dict]:

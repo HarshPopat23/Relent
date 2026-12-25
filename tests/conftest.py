@@ -1,7 +1,10 @@
 """Pytest shared test fixtures and mock objects for Relent AI."""
 
+import json
 import os
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -85,3 +88,57 @@ def sample_transcript(sample_segments):
 @fixture_decorator
 def sample_pipeline_result(sample_segments, sample_transcript):
     return get_sample_pipeline_result(sample_segments, sample_transcript)
+
+
+class FakeOpenAIServer:
+    """A local HTTP server that speaks the OpenAI API, so tests use the real SDK."""
+
+    def __init__(self):
+        self.requests = []
+        self.replies = {}  # model name -> text, None for an empty answer, or an HTTP status
+        self.default = "answer"
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.requests.append(
+                    {"path": self.path, "auth": self.headers.get("Authorization"), **body}
+                )
+                reply = fake.replies.get(body["model"], fake.default)
+                if isinstance(reply, int):
+                    status, data = reply, {"error": {"message": "secret upstream detail"}}
+                else:
+                    message = {"role": "assistant", "content": reply}
+                    choice = {"index": 0, "finish_reason": "stop", "message": message}
+                    status = 200
+                    data = {"id": "1", "object": "chat.completion", "created": 0}
+                    data |= {"model": body["model"], "choices": [choice]}
+                payload = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@fixture_decorator
+def fake_openai(monkeypatch):
+    server = FakeOpenAIServer()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr("core.llm.OLLAMA_BASE_URL", server.url)
+    monkeypatch.setattr("core.llm.PRIMARY_MODEL", "primary")
+    monkeypatch.setattr("core.llm.FALLBACK_MODEL", "backup")
+    yield server
+    server.close()

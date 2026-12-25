@@ -33,10 +33,6 @@ from tests.test_cli import (
 from tests.test_extractor import (
     test_extractor_empty_guards,
 )
-from tests.test_rag_engine import (
-    test_ask_question_mock,
-    test_format_docs,
-)
 from tests.test_script_generator import (
     test_build_script_text,
     test_extract_id_list_ordered,
@@ -99,9 +95,6 @@ def run_all_tests():
         # Video Clipper
         ("test_clipper_directories_exist", lambda: test_clipper_directories_exist()),
         ("test_build_reel_missing_video", lambda: test_build_reel_missing_video()),
-        # RAG Engine
-        ("test_format_docs", lambda: test_format_docs()),
-        ("test_ask_question_mock", lambda: test_ask_question_mock()),
         # CLI
         ("test_format_markdown_report", lambda: test_format_markdown_report(fixtures_result)),
         ("test_cli_version", lambda: test_cli_version()),
