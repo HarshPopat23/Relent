@@ -18,9 +18,10 @@ relent-ai/
 │   └── video_clipper.py        # FFmpeg loss-free trimming & concat demuxing
 ├── utils/                      # Helper libraries & media processors
 │   └── audio_processor.py      # yt-dlp downloader, 16kHz WAV converter, audio chunker
-├── frontend/                   # Modern React 19 + Vite web interface
-│   ├── src/components/         # UI sections (HUD, VideoPlayer, ReelStudio, Chat)
-│   └── src/index.css           # Glassmorphism & Cyberpunk CSS design system
+├── frontend/                   # React 19 + Vite web interface (`/` landing, `/app` editor)
+│   ├── src/components/         # Editor sections (InputStation, Viewer, Transcript, SidePanel, Working)
+│   ├── src/landing/            # Prerendered landing page and lazy-loaded FilmScene
+│   └── src/index.css           # Editor styles
 ├── tests/                      # Automated test suite
 │   ├── conftest.py             # Mock fixtures for offline test execution
 │   └── test_*.py               # Unit and integration test files
@@ -46,7 +47,7 @@ relent-ai/
 2. **Frontend Setup**:
    ```bash
    cd frontend
-   npm install
+   npm ci
    ```
 
 3. **Running the Dual Development Servers**:

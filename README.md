@@ -38,7 +38,7 @@ Relent supports English speech only. Other languages will give unreliable transc
 | 💬 **Interactive RAG Terminal** | Ask questions and chat directly with your video using semantic vector retrieval without hallucination. |
 | 🎬 **AI Reel Studio** | Automatically cuts, trims, and concatenates exact video segments matching user prompt duration (e.g. *"2-minute product summary reel"*). |
 | 📄 **Multi-Format Export** | Download intelligence reports in **PDF**, **Markdown**, or plain text formats. |
-| 🎨 **Dual User Interfaces** | Modern Cyberpunk/Glassmorphic **React + Vite App** (`http://127.0.0.1:5173`) and a standalone **Streamlit Dashboard** (`http://127.0.0.1:8501`). |
+| 🎨 **Dual User Interfaces** | **React + Vite Web UI** (landing page at `/` and editor at `/app` on `http://127.0.0.1:8000`, or Vite dev server at `http://127.0.0.1:5173`) and a standalone **Streamlit Dashboard** (`http://127.0.0.1:8501`). |
 | 💻 **Scriptable CLI** | Fully scriptable command-line interface (`relent-ai`) with JSON export for CI/CD and automation pipelines. |
 | 🔒 **Private by Design** | Video and audio stay on this computer. Only transcript text is sent to your chosen AI service (set a spending limit on your API key); using local Ollama keeps transcript text on this computer too. Local file paths sent to the API must be inside `RELENT_MEDIA_ROOT` (default: `media/`). |
 
@@ -75,7 +75,7 @@ flowchart TD
     end
 
     subgraph UI["5. Presentation Layer"]
-        L --> R[React 19 Frontend :5173 / Streamlit App :8501 / CLI :relent-ai]
+        L --> R[React 19 Frontend / & /app / Streamlit App :8501 / CLI :relent-ai]
         M --> R
         P --> R
         Q --> R
@@ -133,7 +133,8 @@ chmod +x scripts/run_dev.sh
 ```
 
 Open your browser at:
-- 🌐 **Modern React App**: [http://127.0.0.1:5173](http://127.0.0.1:5173)
+- 🌐 **Landing Page**: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
+- 🎬 **Editor**: [http://127.0.0.1:8000/app](http://127.0.0.1:8000/app)
 - 📊 **Streamlit Dashboard**: [http://127.0.0.1:8501](http://127.0.0.1:8501)
 - 🔌 **API Health Check**: [http://127.0.0.1:8000/api/health](http://127.0.0.1:8000/api/health)
 

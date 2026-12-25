@@ -1,0 +1,103 @@
+import { useState } from 'react';
+import { Download, Send } from 'lucide-react';
+
+const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minutes', '3 minute']];
+const NOTES = [['summary', 'Summary'], ['action_items', 'Action items'], ['key_decisions', 'Decisions'], ['open_questions', 'Open questions']];
+const FILES = [['pdf', 'PDF'], ['markdown', 'Markdown'], ['summary', 'Summary'], ['transcript', 'Transcript']];
+
+function ClipTab({ busy, error, clip, onMake }) {
+  const [topic, setTopic] = useState('');
+  const [length, setLength] = useState('1 minute');
+  const submit = (event) => {
+    event.preventDefault();
+    if (topic.trim() && !busy) onMake(`${length} clip about ${topic.trim()}`);
+  };
+  return (
+    <>
+      <form className="stack" onSubmit={submit}>
+        <label htmlFor="topic">What should the clip be about?</label>
+        <textarea id="topic" rows="3" value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="For example: why ice floats on water" />
+        <fieldset>
+          <legend>Length</legend>
+          {LENGTHS.map(([label, value]) => (
+            <label key={value}><input type="radio" name="length" checked={length === value} onChange={() => setLength(value)} /><span>{label}</span></label>
+          ))}
+        </fieldset>
+        <button className="button" disabled={!topic.trim() || busy}>{busy ? 'Cutting your clip' : 'Make the clip'}</button>
+      </form>
+      <div aria-live="polite">
+        {busy && <><progress aria-label="Making the clip" /><p className="hint">Choosing sentences and cutting. This can take a few minutes.</p></>}
+      </div>
+      {error && <p className="problem" role="alert">{error}</p>}
+      {clip && (
+        <div className="result">
+          <a className="button" href={clip.reel_url} download="relent-clip.mp4"><Download size={18} aria-hidden="true" />Download clip</a>
+          <h3>What the clip says</h3>
+          <p>{clip.script}</p>
+          <p className="hint">Watch the clip before you post it. A cut can drop words that change the meaning.</p>
+        </div>
+      )}
+    </>
+  );
+}
+
+function AskTab({ busy, error, history, onAsk }) {
+  const [question, setQuestion] = useState('');
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!question.trim() || busy) return;
+    if (await onAsk(question.trim())) setQuestion('');
+  };
+  return (
+    <>
+      <div className="answers" aria-live="polite">
+        {!history.length && !busy && <p className="hint">Ask about anything said in the video. Answers come from the transcript.</p>}
+        {history.map((item, index) => (
+          <article key={index}><h3>{item.question}</h3><p>{item.answer}</p></article>
+        ))}
+        {busy && <p className="hint">Looking through the transcript.</p>}
+      </div>
+      {error && <p className="problem" role="alert">{error}</p>}
+      <form className="ask" onSubmit={submit}>
+        <label className="hidden" htmlFor="question">Your question</label>
+        <input id="question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask a question" />
+        <button className="button icon" aria-label="Ask" disabled={!question.trim() || busy}><Send size={18} aria-hidden="true" /></button>
+      </form>
+    </>
+  );
+}
+
+function NotesTab({ result }) {
+  return (
+    <>
+      {NOTES.map(([key, label]) => result[key] && <article key={key} className="note"><h3>{label}</h3><p>{result[key]}</p></article>)}
+      <h3>Download</h3>
+      <div className="files">{FILES.map(([format, label]) => <a key={format} href={`/api/download/${format}`} download>{label}</a>)}</div>
+    </>
+  );
+}
+
+export default function SidePanel(props) {
+  const [tab, setTab] = useState('clip');
+  const tabs = { clip: 'Clip', ask: 'Ask', notes: 'Notes' };
+  const move = (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!step) return;
+    const names = Object.keys(tabs);
+    const next = names[(names.indexOf(tab) + step + names.length) % names.length];
+    setTab(next);
+    document.getElementById(`tab-${next}`).focus();
+  };
+  return (
+    <section className="panel side">
+      <div className="tabs" role="tablist" aria-label="Tools" onKeyDown={move}>
+        {Object.entries(tabs).map(([name, label]) => (
+          <button key={name} id={`tab-${name}`} type="button" role="tab" aria-selected={tab === name} aria-controls={`panel-${name}`} tabIndex={tab === name ? 0 : -1} onClick={() => setTab(name)}>{label}</button>
+        ))}
+      </div>
+      <div id="panel-clip" role="tabpanel" aria-labelledby="tab-clip" className="body" hidden={tab !== 'clip'}><ClipTab {...props.clip} /></div>
+      <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" className="body" hidden={tab !== 'ask'}><AskTab {...props.ask} /></div>
+      <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" className="body" hidden={tab !== 'notes'}><NotesTab result={props.result} /></div>
+    </section>
+  );
+}

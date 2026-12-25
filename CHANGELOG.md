@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed Hindi, Hinglish, IndicWhisper, Sarvam, and language-selection options; Relent now transcribes English speech only (`language="en"`).
 
 ### Changed
+- Replaced the web UI with the light table landing page (`/`) and new editor (`/app`), prerendered via `scripts/prerender.mjs`.
 - Refactored ML dependency loading (`torch`, `whisper`, `transformers`) to be lazy for instant startup and offline testing.
 - Improved FFmpeg binary resolution with graceful fallback.
 - Standardized test suite with fast offline mock fixtures.
