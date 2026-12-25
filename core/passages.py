@@ -7,13 +7,15 @@ speech that fit the requested length, with as few cuts as possible.
 
 import re
 
-from core.video_clipper import MAX_KEPT_PAUSE_SECONDS, PAD_SECONDS
+from core.video_clipper import MAX_KEPT_PAUSE_SECONDS, PAD_SECONDS, reel_seconds
 
 # Worth of one second of speech.
 BEST, GOOD, NEXT_TO_BEST, OTHER = 3.0, 1.0, 0.3, -0.6
 # A cut must earn its place: four seconds of the best speech pay for one cut.
 CUT_COST = 12.0
 BROKEN_SENTENCE_COST = 1000.0
+# Speech past the requested length must be clearly good to be worth it.
+EXTRA_SECOND_COST = 2.0
 # Lines further apart than this do not belong to the same sentence.
 MAX_SENTENCE_PAUSE_SECONDS = 4.0
 MAX_TIME_STEPS = 400
@@ -25,6 +27,13 @@ _LOST_START = re.compile(
     r"that'?s\s+why|that\s+is\s+why|(?:none|some|all|both|each)\s+of\s+(?:this|that|these|those|them))\b",
     re.IGNORECASE,
 )
+# A passage must not stop on a line that only announces the next one.
+_LEADS_ON = re.compile(
+    r"(?::|\b(?:(?:want|like)\s+to\s+ask(?:\s+(?:all|each|every\s+one)\s+of)?(?:\s+you)?|"
+    r"let\s+me\s+(?:tell|show|explain|ask)(?:\s+(?:to\s+)?you)?|for\s+example|as\s+follows|"
+    r"(?:here(?:'s|\s+is)|this\s+is)\s+(?:why|how|what)))\W*$",
+    re.IGNORECASE,
+)
 _WEAK_START = re.compile(r"^(?:and|so|this|that|these|those|it|it's|they|he|she)\b", re.IGNORECASE)
 
 
@@ -32,7 +41,31 @@ def _finished(segment: dict) -> bool:
     return bool(_FINISHED.search(segment["text"].strip()))
 
 
-def _worth(count: int, best: set[int], good: set[int]) -> list[float]:
+def split_passages(segments: list[dict]) -> list[range]:
+    """Split the transcript into parts of about 15 to 45 seconds that end with a sentence."""
+    parts = []
+    first = 0
+    for i, segment in enumerate(segments):
+        if i + 1 == len(segments):
+            parts.append(range(first, i + 1))
+            break
+        length = segment["end"] - segments[first]["start"]
+        after = segments[i + 1]
+        pause = after["start"] - segment["end"]
+        good_place = _finished(segment) and not _LOST_START.search(after["text"].strip())
+        if (
+            (good_place and length >= 15 and pause >= 1.2)
+            or (good_place and length >= 30)
+            or (_finished(segment) and length >= 45)
+            or length >= 60
+        ):
+            parts.append(range(first, i + 1))
+            first = i + 1
+    return parts
+
+
+def worth_from_marks(count: int, best: set[int], good: set[int]) -> list[float]:
+    """Worth of each line when the model only marked lines."""
     values = []
     for index in range(count):
         if index in best:
@@ -46,11 +79,55 @@ def _worth(count: int, best: set[int], good: set[int]) -> list[float]:
     return values
 
 
+def worth_from_scores(
+    count: int, parts: list[range], scores: dict[int, int], best: set[int], good: set[int]
+) -> list[float]:
+    """Worth of each line from its passage's score (0 to 10), adjusted by the marked lines."""
+    # Some models never give a high score, so the best passages always count as at least 8.
+    top = max(scores.values())
+    lift = max(0, 8 - top)
+    values = [-1.0] * count
+    marked_parts = {n for n, part in enumerate(parts) if any(i in best or i in good for i in part)}
+    for number, part in enumerate(parts):
+        score = scores.get(number, 0)
+        base = max(-1.0, min(BEST, (score + (lift if score >= top - 1 else 0) - 4) / 2))
+        for i in part:
+            values[i] = base
+            if number in marked_parts and base > 0:
+                if i in best:
+                    values[i] = min(BEST, max(base + 0.5, 1.5))
+                elif i not in good:
+                    values[i] = base - 0.5
+    return values
+
+
 def choose_passages(
-    segments: list[dict], best: set[int], good: set[int], limit_seconds: float | None
+    segments: list[dict],
+    worth: list[float],
+    limit_seconds: float | None = None,
+    target_seconds: float | None = None,
 ) -> list[dict]:
-    """Return the lines of the best passages, in video order, within the length limit."""
-    if not segments or not (best or good):
+    """Return the lines of the best passages, in video order, within the length limit.
+
+    worth is the value of one second of each line. Below zero means it does not help.
+    When the reel is far too short, more cuts are allowed, but never lines that do not help.
+    """
+    picked: list[dict] = []
+    for cut_cost in (CUT_COST, CUT_COST / 2, CUT_COST / 4):
+        picked = _best_passages(segments, worth, limit_seconds, target_seconds, cut_cost)
+        if target_seconds is None or reel_seconds(picked) >= target_seconds * 0.75:
+            break
+    return picked
+
+
+def _best_passages(
+    segments: list[dict],
+    worth: list[float],
+    limit_seconds: float | None,
+    target_seconds: float | None,
+    cut_cost: float,
+) -> list[dict]:
+    if not segments or max(worth) <= 0:
         return []
     if limit_seconds is None:
         limit_seconds = segments[-1]["end"] - segments[0]["start"] + len(segments)
@@ -58,7 +135,6 @@ def choose_passages(
     count = len(segments)
     step = max(0.25, limit_seconds / MAX_TIME_STEPS)
     slots = int(limit_seconds / step) + 1
-    worth = _worth(count, best, good)
     # Without punctuation, a missing full stop says nothing about where a sentence ends.
     punctuated = sum(map(_finished, segments)) >= count * 0.3
     nothing = float("-inf")
@@ -86,15 +162,19 @@ def choose_passages(
         before, spoken = spoken, spoken + speech + pause
         extend_by = round(spoken / step) - round(before / step)
         start_by = max(1, round((speech + 2 * PAD_SECONDS) / step))
-        start_cost = CUT_COST
+        start_cost = cut_cost
         text = segment["text"].strip()
         if continues[i]:
             start_cost += BROKEN_SENTENCE_COST
         elif i and _LOST_START.search(text):
-            start_cost += CUT_COST
+            start_cost += cut_cost
         elif i and _WEAK_START.search(text):
-            start_cost += CUT_COST / 3
-        stop_cost = BROKEN_SENTENCE_COST if continues[i] else 0.0
+            start_cost += cut_cost / 3
+        stop_cost = 0.0
+        if continues[i]:
+            stop_cost = BROKEN_SENTENCE_COST
+        elif i and _LEADS_ON.search(segments[i - 1]["text"].strip()):
+            stop_cost = cut_cost
 
         new_skipped, new_kept, skip_from, keep_from = [], [], [], []
         for t in range(slots):
@@ -108,9 +188,14 @@ def choose_passages(
         history.append((skip_from, keep_from, extend_by, start_by))
         skipped, kept = new_skipped, new_kept
 
-    total, t, is_kept = max(
-        max((value, -t, False) for t, value in enumerate(skipped)),
-        max((value, -t, True) for t, value in enumerate(kept)),
+    def final(value: float, t: int) -> float:
+        extra = 0.0 if target_seconds is None else max(0.0, t * step - target_seconds)
+        return value - extra * EXTRA_SECOND_COST
+
+    last_stop_cost = cut_cost if _LEADS_ON.search(segments[-1]["text"].strip()) else 0.0
+    _, t, is_kept = max(
+        max((final(value, t), -t, False) for t, value in enumerate(skipped)),
+        max((final(value - last_stop_cost, t), -t, True) for t, value in enumerate(kept)),
     )
     t = -t
     chosen = []
@@ -124,7 +209,7 @@ def choose_passages(
             is_kept = skip_from[t]
     if not chosen:
         # Nothing was worth a cut, so return the best single line with the rest of its sentence.
-        first = last = min(best or good)
+        first = last = max(range(count), key=lambda i: worth[i])
         while continues[first]:
             first -= 1
         while last + 1 < count and continues[last + 1]:

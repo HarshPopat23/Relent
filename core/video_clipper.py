@@ -13,12 +13,16 @@ os.makedirs(REEL_DIR, exist_ok=True)
 # Small padding so clips don't feel abruptly cut off mid-word.
 PAD_SECONDS = 0.15
 # Keep a speaker's pause between two lines that follow each other. Cutting it looks like a jump.
-MAX_KEPT_PAUSE_SECONDS = 2.0
+MAX_KEPT_PAUSE_SECONDS = 2.5
 # A very short fade at each cut stops clicks without being heard as a fade.
 FADE_SECONDS = 0.015
 AUDIO_RATE = 48000
 # Usual loudness for online video, with room below 0 dB so the sound cannot distort.
-LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11"
+# The filter alone sometimes lets a peak through, so a limiter at -2.4 dB follows it.
+LOUDNESS = (
+    "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=192000,"
+    "alimiter=limit=0.76:level=disabled:attack=1:release=50"
+)
 
 CPU_ENCODER = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
 NVENC_ENCODER = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]

@@ -94,7 +94,7 @@ def test_merge_padded_ranges(spans, expected):
 
 @pytest.mark.parametrize(
     ("numbers", "pause", "joined"),
-    [((4, 5), 1.8, True), ((4, 5), 2.5, False), ((4, 6), 1.0, False)],
+    [((4, 5), 1.8, True), ((4, 5), 3.0, False), ((4, 6), 1.0, False)],
 )
 def test_only_lines_that_follow_each_other_keep_their_pause(numbers, pause, joined):
     before = {"start": 10.0, "end": 15.0, "line": numbers[0]}

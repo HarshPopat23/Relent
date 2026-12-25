@@ -3,7 +3,12 @@ import re
 import sys
 
 from core.llm import chat
-from core.passages import choose_passages
+from core.passages import (
+    choose_passages,
+    split_passages,
+    worth_from_marks,
+    worth_from_scores,
+)
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -29,6 +34,25 @@ SELECTION_SCHEMA = {
     "type": "object",
     "properties": {"best": _LINE_IDS, "good": _LINE_IDS},
     "required": ["best", "good"],
+    "additionalProperties": False,
+}
+
+
+SCORE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "subject": {"type": "string"},
+        "scores": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, "score": {"type": "integer"}},
+                "required": ["id", "score"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["subject", "scores"],
     "additionalProperties": False,
 }
 
@@ -74,6 +98,25 @@ Read all the lines first. Then mark lines for the user's request:
 Respond with ONLY a JSON object of this exact shape, nothing else:
 {"best": [4, 5, 6, 7], "good": [12, 13]}
 """
+
+SCORE_SYSTEM_PROMPT = """You help choose the parts of a long video for a short one. You score every passage.
+
+First write "subject": what exactly the user wants to see, in a few words. If the request is about a person, the subject is that person's own life and actions.
+
+Then give every passage a score from 0 to 10:
+- 9 or 10: it is directly about the subject and must be in the short video.
+- 6 to 8: it clearly helps to tell the subject.
+- 3 to 5: it is only loosely related.
+- 0 to 2: it is about something else.
+
+Be strict. General advice, greetings and stories about other people are about something else, unless the user asked for them. Most passages in a long video should get a low score. Compare the passages with each other before you score. Score every ID once.
+
+Respond with ONLY a JSON object of this exact shape, nothing else:
+{"subject": "how the bridge was built", "scores": [{"id": 0, "score": 2}, {"id": 1, "score": 9}]}
+"""
+
+# How much transcript one scoring request may hold. It must fit in a small model's memory.
+MAX_SCORING_CHARACTERS = 9000
 
 # How much over the requested duration we allow before we stop adding segments.
 DURATION_TOLERANCE = 0.15
@@ -220,12 +263,67 @@ def _mark_batch(
     return _read_marks(raw, max_id=len(segments) - 1)
 
 
+def _score_batch(parts: list[str], user_request: str) -> dict[int, int]:
+    """Ask the model to score the passages of one batch. Returns {position in batch: score}."""
+    passages = "\n\n".join(f"[{number}] {text}" for number, text in enumerate(parts))
+    raw = chat(
+        SCORE_SYSTEM_PROMPT,
+        f"User request: {user_request}\n\nPassages:\n{passages}",
+        temperature=0,
+        json_schema=SCORE_SCHEMA,
+    )
+    try:
+        rows = json.loads(raw)["scores"]
+        return {
+            row["id"]: min(10, max(0, row["score"]))
+            for row in rows
+            if type(row["id"]) is int and type(row["score"]) is int and 0 <= row["id"] < len(parts)
+        }
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def _score_passages(segments: list[dict], parts: list[range], user_request: str) -> dict[int, int]:
+    """Score every passage of the video. Returns {} when the model's answer is not usable."""
+    texts = [" ".join(segments[i]["text"].strip() for i in part) for part in parts]
+    batches: list[list[int]] = [[]]
+    size = 0
+    for number, text in enumerate(texts):
+        if batches[-1] and size + len(text) > MAX_SCORING_CHARACTERS:
+            batches.append([])
+            size = 0
+        batches[-1].append(number)
+        size += len(text)
+    scores: dict[int, int] = {}
+    for batch in batches:
+        answer = _score_batch([texts[number] for number in batch], user_request)
+        scores.update({batch[position]: score for position, score in answer.items()})
+    # A model that skips many passages did not follow the task, so its scores are not safe to use.
+    return scores if len(scores) >= len(parts) * 0.7 else {}
+
+
+def _mark_lines(
+    segments: list[dict], lines: list[int], user_request: str, target_seconds: float | None
+) -> tuple[set[int], set[int]]:
+    best: set[int] = set()
+    good: set[int] = set()
+    for start in range(0, len(lines), MAX_SEGMENTS_PER_CALL):
+        batch = lines[start : start + MAX_SEGMENTS_PER_CALL]
+        batch_best, batch_good = _mark_batch(
+            [segments[i] for i in batch], user_request, target_seconds
+        )
+        best.update(batch[i] for i in batch_best)
+        good.update(batch[i] for i in batch_good)
+    return best, good
+
+
 def select_segments_for_request(segments: list[dict], user_request: str) -> list[dict]:
     """
     Choose the transcript lines for a reel, e.g. for "script about GSoC, 2 minutes".
 
-    The model marks useful lines in batches of MAX_SEGMENTS_PER_CALL. Code then finds the
-    whole passages with the most useful speech that fit the requested length.
+    1. The model scores every passage, so all parts of the video are compared.
+    2. It marks lines inside the best passages only.
+    3. Code finds the whole passages worth most that fit the requested length.
 
     Returns the lines UNMODIFIED, in video order, ready for video_clipper.build_reel().
     """
@@ -234,17 +332,33 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
 
     _reject_unsupported_edit(user_request)
     target_seconds = _parse_target_seconds(user_request)
-
-    best: set[int] = set()
-    good: set[int] = set()
-    for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL):
-        batch = segments[start : start + MAX_SEGMENTS_PER_CALL]
-        batch_best, batch_good = _mark_batch(batch, user_request, target_seconds)
-        best.update(start + i for i in batch_best)
-        good.update(start + i for i in batch_good)
-
     limit = None if target_seconds is None else target_seconds * (1 + DURATION_TOLERANCE)
-    return choose_passages(segments, best, good, limit)
+    parts = split_passages(segments)
+    scores = _score_passages(segments, parts, user_request)
+
+    if not scores:
+        safe_print("⚠️ The AI model did not score the passages, so lines are marked directly.")
+        marks = _mark_lines(segments, list(range(len(segments))), user_request, target_seconds)
+        worth = worth_from_marks(len(segments), *marks)
+        return choose_passages(segments, worth, limit, target_seconds)
+
+    safe_print(f"Passage scores: {[scores.get(number, 0) for number in range(len(parts))]}")
+    top = max(scores.values())
+    if top <= 2:
+        return []
+
+    likely = [
+        i
+        for number, part in enumerate(parts)
+        if scores.get(number, 0) >= max(3, top - 4)
+        for i in part
+    ]
+    try:
+        best, good = _mark_lines(segments, likely, user_request, target_seconds)
+    except ReelSelectionError:
+        best, good = set(), set()  # the passage scores are enough
+    worth = worth_from_scores(len(segments), parts, scores, best, good)
+    return choose_passages(segments, worth, limit, target_seconds)
 
 
 def build_script_text(selected_segments: list[dict]) -> str:

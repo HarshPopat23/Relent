@@ -109,7 +109,7 @@ graph TB
 ---
 
 ### F. Intelligent Reel Generation (`core/script_generator.py` & `core/video_clipper.py`)
-1. **Line Marking Prompt**: The LLM only marks existing transcript lines as "best" or "good" for the request. `core/passages.py` then finds the whole passages with the most useful speech that fit the requested length, with as few cuts as possible. No text is generated.
+1. **Passage Scoring**: The LLM scores every passage of the transcript from 0 to 10 for the request, so all parts of the video are compared. It then marks lines inside the best passages only. `core/passages.py` finds the whole passages worth most that fit the requested length, with few cuts. A reel can be shorter than requested when the video has too little on the topic. No text is generated.
 2. **Verbatim Validation**: Validates that selected segment IDs exist in the transcript and preserves chronological order.
 3. **Lossless FFmpeg Trimming**: Extracts each segment losslessly using `-ss` and `-to` parameters:
    ```bash
