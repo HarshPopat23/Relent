@@ -1,13 +1,18 @@
 """Unit tests for core/video_clipper.py."""
 
 import os
+import shutil
+import subprocess
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from core.video_clipper import (
     CLIP_DIR,
     REEL_DIR,
     _concat_clips,
     _cut_clip,
+    _merge_padded_ranges,
     build_reel,
     get_ffmpeg_path,
 )
@@ -75,3 +80,40 @@ def test_concat_clips_mock(mock_subprocess):
     assert "-f" in cmd
     assert "concat" in cmd
     assert "final_reel.mp4" in cmd
+
+
+@pytest.mark.parametrize(
+    ("spans", "expected"),
+    [
+        ([(10, 15), (15, 20), (20, 25), (25, 30)], [(9.85, 30.15)]),
+        ([(10, 15), (15.2, 20)], [(9.85, 20.15)]),
+        ([(10, 15), (16, 20)], [(9.85, 15.15), (15.85, 20.15)]),
+        ([(10, 20), (12, 14)], [(9.85, 20.15)]),
+        ([(0, 5)], [(0.0, 5.15)]),
+    ],
+)
+def test_merge_padded_ranges(spans, expected):
+    ranges = _merge_padded_ranges([{"start": s, "end": e} for s, e in spans])
+    assert [pytest.approx(r) for r in expected] == ranges
+
+
+def _duration(path):
+    command = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]
+    return float(subprocess.check_output([*command, str(path)], text=True))
+
+
+@pytest.mark.parametrize(("starts", "expected"), [((10, 15, 20, 25), 20.3), ((5, 15, 25), 15.9)])
+def test_reel_does_not_repeat_source_time(tmp_path, monkeypatch, starts, expected):
+    if not all(shutil.which(binary) for binary in ("ffmpeg", "ffprobe")):
+        pytest.skip("FFmpeg and FFprobe are required")
+    monkeypatch.setattr("core.video_clipper.CLIP_DIR", str(tmp_path))
+    monkeypatch.setattr("core.video_clipper.REEL_DIR", str(tmp_path))
+    source = tmp_path / "source.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30"]
+        + ["-f", "lavfi", "-i", "sine=440", "-t", "40", "-c:v", "libx264", "-c:a", "aac"]
+        + [str(source)],
+        check=True,
+    )
+    reel = build_reel(str(source), [{"start": s, "end": s + 5} for s in starts])
+    assert _duration(reel) == pytest.approx(expected, abs=0.15)
