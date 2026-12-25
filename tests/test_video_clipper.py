@@ -82,8 +82,7 @@ def test_concat_clips_mock(mock_subprocess):
     [
         ([(10, 15), (15, 20), (20, 25), (25, 30)], [(9.85, 30.15)]),
         ([(10, 15), (15.2, 20)], [(9.85, 20.15)]),
-        ([(10, 15), (16, 20)], [(9.85, 20.15)]),
-        ([(10, 15), (16.5, 20)], [(9.85, 15.15), (16.35, 20.15)]),
+        ([(10, 15), (16, 20)], [(9.85, 15.15), (15.85, 20.15)]),
         ([(10, 20), (12, 14)], [(9.85, 20.15)]),
         ([(0, 5)], [(0.0, 5.15)]),
     ],
@@ -91,6 +90,16 @@ def test_concat_clips_mock(mock_subprocess):
 def test_merge_padded_ranges(spans, expected):
     ranges = _merge_padded_ranges([{"start": s, "end": e} for s, e in spans])
     assert [pytest.approx(r) for r in expected] == ranges
+
+
+@pytest.mark.parametrize(
+    ("numbers", "pause", "joined"),
+    [((4, 5), 1.8, True), ((4, 5), 2.5, False), ((4, 6), 1.0, False)],
+)
+def test_only_lines_that_follow_each_other_keep_their_pause(numbers, pause, joined):
+    before = {"start": 10.0, "end": 15.0, "line": numbers[0]}
+    after = {"start": 15.0 + pause, "end": 20.0 + pause, "line": numbers[1]}
+    assert (len(_merge_padded_ranges([before, after])) == 1) is joined
 
 
 def _duration(path):

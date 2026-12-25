@@ -92,6 +92,12 @@ def test_long_pause_and_long_speech_are_split(audio):
     assert segments_to_text(segments).split() == [f"w{i}" for i in range(40)]
 
 
+def test_a_separate_space_token_starts_a_new_word(audio):
+    tokens = [(" an", 0.0, 0.2), (" ", 0.2, 0.3), ("ed", 0.3, 0.4), ("ucation", 0.4, 0.9)]
+    [segment] = run(audio, [speech(0.0, 1.0, tokens)])
+    assert segment["text"] == "an education"
+
+
 def test_a_short_pause_does_not_split_a_sentence(audio):
     before = speech(0.0, 1.0, [(" When", 0.0, 0.3), (" it", 0.3, 0.5), (" freezes", 0.5, 1.0)])
     after = speech(1.5, 2.6, [(" ice", 0.0, 0.4), (" floats", 0.4, 0.8), (".", 0.8, 0.9)])

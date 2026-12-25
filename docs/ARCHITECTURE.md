@@ -9,7 +9,7 @@ This document provides a technical overview of **Relent AI**'s modular architect
 ```mermaid
 graph TB
     subgraph Client["Client Layer"]
-        React["React 19 Frontend (Vite: / landing, /app editor)"]
+        React["Modern React 19 Frontend (Vite)"]
         Streamlit["Streamlit Dashboard"]
         CLI["CLI Tool (main.py)"]
     end
@@ -109,7 +109,7 @@ graph TB
 ---
 
 ### F. Intelligent Reel Generation (`core/script_generator.py` & `core/video_clipper.py`)
-1. **Segment Selection Prompt**: Instructs the LLM to select existing transcript segment IDs that fit the user prompt's duration (e.g., 60 seconds, 2 minutes) without generating fictitious text.
+1. **Line Marking Prompt**: The LLM only marks existing transcript lines as "best" or "good" for the request. `core/passages.py` then finds the whole passages with the most useful speech that fit the requested length, with as few cuts as possible. No text is generated.
 2. **Verbatim Validation**: Validates that selected segment IDs exist in the transcript and preserves chronological order.
 3. **Lossless FFmpeg Trimming**: Extracts each segment losslessly using `-ss` and `-to` parameters:
    ```bash
@@ -125,7 +125,7 @@ graph TB
 | :--- | :--- |
 | `core/` | AI processing algorithms, RAG pipelines, and LLM chains |
 | `utils/` | Media downloaders, format converters, and chunking |
-| `frontend/` | React 19 + Vite web interface (`/` landing page and `/app` editor) |
+| `frontend/` | React 19 + Vite web interface with Tailwind/CSS design system |
 | `docs/` | Architectural guides, API specs, and configuration docs |
 | `tests/` | Automated test suite with mock fixtures |
 | `downloads/` | Working storage for source video and WAV files |

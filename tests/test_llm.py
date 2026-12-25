@@ -101,12 +101,13 @@ def test_extractors_send_the_transcript(fake_openai):
 
 
 def test_reel_selection_requires_json_and_returns_the_chosen_segments(fake_openai):
-    fake_openai.default = '{"segment_ids": [1]}'
+    fake_openai.default = '{"best": [1], "good": []}'
     segments = [
-        {"start": 0.0, "end": 5.0, "text": "intro"},
-        {"start": 5.0, "end": 10.0, "text": "main {point}"},
+        {"start": 0.0, "end": 30.0, "text": "intro"},
+        {"start": 40.0, "end": 45.0, "text": "main {point}"},
     ]
-    assert script_generator.select_segments_for_request(segments, "main point") == [segments[1]]
+    picked = script_generator.select_segments_for_request(segments, "10 second main point")
+    assert picked == [segments[1]]
     [request] = fake_openai.requests
     assert request["response_format"]["json_schema"]["strict"] is True
     assert "main {point}" in request["messages"][1]["content"]

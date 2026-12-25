@@ -1,10 +1,9 @@
 import json
 import re
 import sys
-from itertools import zip_longest
 
 from core.llm import chat
-from core.video_clipper import reel_seconds
+from core.passages import choose_passages
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -25,10 +24,11 @@ def safe_print(text: str = "") -> None:
             pass
 
 
+_LINE_IDS = {"type": "array", "items": {"type": "integer"}}
 SELECTION_SCHEMA = {
     "type": "object",
-    "properties": {"segment_ids": {"type": "array", "items": {"type": "integer"}}},
-    "required": ["segment_ids"],
+    "properties": {"best": _LINE_IDS, "good": _LINE_IDS},
+    "required": ["best", "good"],
     "additionalProperties": False,
 }
 
@@ -57,22 +57,22 @@ def _reject_unsupported_edit(user_request: str) -> None:
         )
 
 
-# The LLM never writes new text — it only picks segment IDs. This is what
-# guarantees "all words must be from the video": the script text is built
-# later by literally joining the chosen segments' original text.
-SELECTOR_SYSTEM_PROMPT = """You are selecting exact sentences from a video transcript to build a short reel/script.
+# The LLM never writes new text and never orders a story. It only marks lines. The script is
+# built later by joining the chosen lines, so every word is from the video.
+SELECTOR_SYSTEM_PROMPT = """You help cut a short video from a longer one. You mark the transcript lines that matter.
 
-You will be given a numbered list of transcript segments. Each line looks like:
+Each line looks like:
 [ID] (duration_seconds) text
 
-Rules:
-- You must choose ONLY from the given segment IDs. Never invent text.
-- Choose segments that are relevant to the user's requested topic.
-- Order the IDs by RELEVANCE, most important/on-topic first — NOT by video order (the code will re-sort them into video order afterward, and will cut your list off once it hits the requested duration, so put your best picks first).
-- If nothing in the transcript matches the topic, return an empty list.
+Read all the lines first. Then mark lines for the user's request:
+- "best": lines that directly tell or answer what the user asked for. Mark the whole story or argument, from the line where it begins to the line where it ends, not only its strongest sentence.
+- "good": lines that clearly support it, such as a reason, an example or a result.
+- Leave out everything else: greetings, other topics, and lines that only share a word with the request.
+- Use only the given IDs. Put an ID in one list only.
+- If nothing matches the request, return two empty lists.
 
 Respond with ONLY a JSON object of this exact shape, nothing else:
-{"segment_ids": [7, 2, 8, 3]}
+{"best": [4, 5, 6, 7], "good": [12, 13]}
 """
 
 # How much over the requested duration we allow before we stop adding segments.
@@ -82,20 +82,6 @@ DURATION_TOLERANCE = 0.15
 # Smaller/coder models lose instruction-following over long inputs, and a
 # 15-20 min video can easily produce 150+ segments in one prompt.
 MAX_SEGMENTS_PER_CALL = 60
-
-# A cut must not change what the speaker meant, so a picked line brings the lines it depends on.
-MAX_CONTEXT_LINES = 3
-MAX_CONTEXT_GAP_SECONDS = 4.0
-# Shorter pieces feel choppy, so they also bring the next line.
-MIN_PASSAGE_SECONDS = 4.0
-# A short line between two kept lines is kept too. It removes a cut.
-MAX_BRIDGE_SECONDS = 3.0
-_FINISHED = re.compile(r"[.?!][\"'\u2019\u201d)\]]*$")
-_NEEDS_LINE_BEFORE = re.compile(
-    r"^(?:and|but|so|or|nor|yet|because|since|although|though|unless|until|then|therefore|"
-    r"however|instead|otherwise|which|that'?s\s+why|that\s+is\s+why)\b",
-    re.IGNORECASE,
-)
 
 
 def _format_segments_for_prompt(segments: list[dict]) -> str:
@@ -139,85 +125,6 @@ def _duration_hint(target_seconds: float | None) -> str:
     if target_seconds is None:
         return "No specific duration requested — pick a concise set covering the topic."
     return f"Target total duration: approximately {int(target_seconds)} seconds."
-
-
-def _is_finished(segment: dict) -> bool:
-    return bool(_FINISHED.search(segment["text"].strip()))
-
-
-def _passage(segments: list[dict], index: int, punctuated: bool) -> range:
-    """Return the picked line plus the lines it needs to keep its meaning."""
-
-    def close(left: int) -> bool:
-        gap = segments[left + 1]["start"] - segments[left]["end"]
-        return gap <= MAX_CONTEXT_GAP_SECONDS
-
-    def finished(position: int) -> bool:
-        return not punctuated or _is_finished(segments[position])
-
-    first = last = index
-    if (
-        first > 0
-        and close(first - 1)
-        and _NEEDS_LINE_BEFORE.search(segments[first]["text"].strip())
-    ):
-        first -= 1
-    # An unfinished line before this one is the start of the same sentence.
-    while (
-        first > 0
-        and index - first < MAX_CONTEXT_LINES
-        and not finished(first - 1)
-        and close(first - 1)
-    ):
-        first -= 1
-    while (
-        last + 1 < len(segments)
-        and last - index < MAX_CONTEXT_LINES
-        and close(last)
-        and (
-            not finished(last)
-            or segments[last]["end"] - segments[first]["start"] < MIN_PASSAGE_SECONDS
-        )
-    ):
-        last += 1
-    return range(first, last + 1)
-
-
-def _keep_passages(
-    segments: list[dict], picks: list[dict], target_seconds: float | None
-) -> list[dict]:
-    """Add whole passages, best first, until the requested length is reached.
-
-    A passage is added complete or not at all, so the length limit never cuts a sentence.
-    """
-    position = {id(segment): index for index, segment in enumerate(segments)}
-    limit = float("inf") if target_seconds is None else target_seconds * (1 + DURATION_TOLERANCE)
-    # Without punctuation, a missing full stop says nothing about where a sentence ends.
-    punctuated = sum(map(_is_finished, segments)) >= len(segments) * 0.3
-    kept: set[int] = set()
-
-    def length(indexes: set[int]) -> float:
-        return reel_seconds([segments[index] for index in indexes])
-
-    for pick in picks:
-        wider = kept | set(_passage(segments, position[id(pick)], punctuated))
-        if kept and length(wider) > limit:
-            continue  # a shorter later passage might still fit
-        kept = wider
-        if target_seconds is not None and length(kept) >= target_seconds:
-            break
-
-    for index in sorted(kept):
-        middle = index + 1
-        if middle not in kept and middle + 1 in kept:
-            line = segments[middle]
-            if (
-                line["end"] - line["start"] <= MAX_BRIDGE_SECONDS
-                and length(kept | {middle}) <= limit
-            ):
-                kept.add(middle)
-
-    return [segments[index] for index in sorted(kept)]
 
 
 def _find_int_list_anywhere(parsed) -> list[int] | None:
@@ -283,13 +190,26 @@ def _extract_id_list_ordered(raw: str, max_id: int) -> list[int]:
     return clean_ids
 
 
-def _select_from_batch(
-    segments: list[dict], user_request: str, target_seconds: float | None
-) -> list[dict]:
-    """Run one LLM selection call over a single batch of segments (<= MAX_SEGMENTS_PER_CALL)."""
-    if not segments:
-        return []
+def _read_marks(raw: str, max_id: int) -> tuple[list[int], list[int]]:
+    """Read the marked line IDs. Small models sometimes return one plain list instead of two."""
 
+    def valid(ids) -> list[int]:
+        return [i for i in ids if type(i) is int and 0 <= i <= max_id]
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("best"), list):
+        good = parsed.get("good")
+        return valid(parsed["best"]), valid(good if isinstance(good, list) else [])
+    return _extract_id_list_ordered(raw, max_id), []
+
+
+def _mark_batch(
+    segments: list[dict], user_request: str, target_seconds: float | None
+) -> tuple[list[int], list[int]]:
+    """Ask the model to mark the best and good lines of one batch."""
     raw = chat(
         SELECTOR_SYSTEM_PROMPT,
         f"User request: {user_request}\n{_duration_hint(target_seconds)}\n\n"
@@ -297,66 +217,34 @@ def _select_from_batch(
         temperature=0,
         json_schema=SELECTION_SCHEMA,
     )
-    relevance_ids = _extract_id_list_ordered(raw, max_id=len(segments) - 1)
-    return [segments[i] for i in relevance_ids]
-
-
-def _interleave(ranked_batches: list[list[dict]]) -> list[dict]:
-    """Take every batch's best pick, then every second pick, and so on."""
-    return [
-        segment
-        for picks in zip_longest(*ranked_batches)
-        for segment in picks
-        if segment is not None
-    ]
+    return _read_marks(raw, max_id=len(segments) - 1)
 
 
 def select_segments_for_request(segments: list[dict], user_request: str) -> list[dict]:
     """
-    Ask the LLM to pick transcript segment IDs (verbatim, in video order) that
-    satisfy the user's request (e.g. "script about GSoC, 2 minutes").
+    Choose the transcript lines for a reel, e.g. for "script about GSoC, 2 minutes".
 
-    Lines that a picked line depends on are added, so a cut does not change its meaning.
+    The model marks useful lines in batches of MAX_SEGMENTS_PER_CALL. Code then finds the
+    whole passages with the most useful speech that fit the requested length.
 
-    Returns the selected segments UNMODIFIED, in their original video order —
-    each still carrying its "start"/"end" timestamps, ready to hand to
-    video_clipper.build_reel().
-
-    Long transcripts are split into batches of MAX_SEGMENTS_PER_CALL segments
-    each, selected independently, then interleaved and ranked against each
-    other — this keeps each prompt small enough for smaller/coder models while
-    giving every part of the video a fair chance.
+    Returns the lines UNMODIFIED, in video order, ready for video_clipper.build_reel().
     """
     if not segments:
         return []
 
     _reject_unsupported_edit(user_request)
-
     target_seconds = _parse_target_seconds(user_request)
 
-    picks_per_batch = [
-        _select_from_batch(
-            segments[start : start + MAX_SEGMENTS_PER_CALL], user_request, target_seconds
-        )
-        for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL)
-    ]
-    relevance_ordered = _interleave(picks_per_batch)
+    best: set[int] = set()
+    good: set[int] = set()
+    for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL):
+        batch = segments[start : start + MAX_SEGMENTS_PER_CALL]
+        batch_best, batch_good = _mark_batch(batch, user_request, target_seconds)
+        best.update(start + i for i in batch_best)
+        good.update(start + i for i in batch_good)
 
-    # Batches were ranked separately, so compare their best picks against each other.
-    if target_seconds is not None and sum(map(bool, picks_per_batch)) > 1:
-        finalists = relevance_ordered[:MAX_SEGMENTS_PER_CALL]
-        try:
-            ranked = _select_from_batch(finalists, user_request, target_seconds)
-        except ReelSelectionError:
-            ranked = []
-        # Unranked finalists follow, so a short answer cannot leave the reel too short.
-        relevance_ordered = ranked + [seg for seg in relevance_ordered if seg not in ranked]
-
-    if not relevance_ordered:
-        return []
-
-    # Keep whole thoughts and enforce the requested length, in video order.
-    return _keep_passages(segments, relevance_ordered, target_seconds)
+    limit = None if target_seconds is None else target_seconds * (1 + DURATION_TOLERANCE)
+    return choose_passages(segments, best, good, limit)
 
 
 def build_script_text(selected_segments: list[dict]) -> str:

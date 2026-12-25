@@ -16,7 +16,7 @@ def make_segments(count, seconds=5.0):
 
 
 def test_no_match_reports_an_error_and_renders_nothing(monkeypatch):
-    monkeypatch.setattr(sg, "_select_from_batch", lambda *args: [])
+    monkeypatch.setattr(sg, "_mark_batch", lambda *args: ([], []))
     monkeypatch.setattr("main.build_reel", lambda *args: pytest.fail("must not render"))
     result = run_reel_pipeline({"segments": make_segments(240), "video_path": "x.mp4"}, "dragons")
     assert result["error"]
@@ -34,7 +34,7 @@ def test_no_match_reports_an_error_and_renders_nothing(monkeypatch):
     ],
 )
 def test_unsupported_edits_are_refused_before_calling_the_model(monkeypatch, request_text):
-    monkeypatch.setattr(sg, "_select_from_batch", lambda *args: pytest.fail("must not call model"))
+    monkeypatch.setattr(sg, "_mark_batch", lambda *args: pytest.fail("must not call model"))
     with pytest.raises(sg.ReelSelectionError, match="topic"):
         sg.select_segments_for_request(make_segments(3), request_text)
 
@@ -98,43 +98,21 @@ def test_requested_duration(request_text, expected):
     assert sg._parse_target_seconds(request_text) == expected
 
 
-def test_long_video_is_covered_when_everything_matches(monkeypatch):
-    monkeypatch.setattr(sg, "_select_from_batch", lambda batch, *args: list(batch))
+def test_the_best_moment_is_found_in_any_part_of_a_long_video(monkeypatch):
     segments = make_segments(240)  # 20 minutes, four batches
-    selected = sg.select_segments_for_request(segments, "60 second reel")
-    assert sum(s["end"] - s["start"] for s in selected) == 60
-    assert {int(s["start"] // 300) for s in selected} == {0, 1, 2, 3}
+
+    def mark(batch, *args):
+        return [i for i, s in enumerate(batch) if 1000 <= s["start"] < 1025], []
+
+    monkeypatch.setattr(sg, "_mark_batch", mark)
+    selected = sg.select_segments_for_request(segments, "30 second reel")
+    assert set(range(1000, 1025, 5)) <= {s["start"] for s in selected}
     assert selected == sorted(selected, key=lambda s: s["start"])
+    assert sum(s["end"] - s["start"] for s in selected) <= 34.5
 
 
-def test_final_ranking_prefers_the_best_moment_wherever_it_is(monkeypatch):
-    segments = make_segments(240)
-    best = segments[200]
-
-    def rank(batch, *args):
-        return sorted(batch, key=lambda s: s is not best)
-
-    monkeypatch.setattr(sg, "_select_from_batch", rank)
-    assert sg.select_segments_for_request(segments, "5 second reel") == [best]
-
-
-def test_failed_final_ranking_keeps_the_balanced_order(monkeypatch):
+def test_each_part_of_the_video_is_marked_once(monkeypatch):
     calls = []
-
-    def rank(batch, *args):
-        calls.append(len(batch))
-        if len(calls) == 5:
-            raise sg.ReelSelectionError("unreadable")
-        return list(batch)
-
-    monkeypatch.setattr(sg, "_select_from_batch", rank)
-    selected = sg.select_segments_for_request(make_segments(240), "60 second reel")
-    assert calls == [60, 60, 60, 60, 60]
-    assert {int(s["start"] // 300) for s in selected} == {0, 1, 2, 3}
-
-
-def test_short_video_makes_one_model_call(monkeypatch):
-    calls = []
-    monkeypatch.setattr(sg, "_select_from_batch", lambda batch, *a: calls.append(1) or list(batch))
-    sg.select_segments_for_request(make_segments(60), "60 second reel")
-    assert len(calls) == 1
+    monkeypatch.setattr(sg, "_mark_batch", lambda batch, *a: calls.append(len(batch)) or ([0], []))
+    sg.select_segments_for_request(make_segments(130), "60 second reel")
+    assert calls == [60, 60, 10]

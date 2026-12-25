@@ -12,8 +12,8 @@ os.makedirs(REEL_DIR, exist_ok=True)
 
 # Small padding so clips don't feel abruptly cut off mid-word.
 PAD_SECONDS = 0.15
-# Keep a natural pause instead of cutting it out. Every cut inside one thought looks like a jump.
-MAX_KEPT_PAUSE_SECONDS = 1.0
+# Keep a speaker's pause between two lines that follow each other. Cutting it looks like a jump.
+MAX_KEPT_PAUSE_SECONDS = 2.0
 # A very short fade at each cut stops clicks without being heard as a fade.
 FADE_SECONDS = 0.015
 AUDIO_RATE = 48000
@@ -51,16 +51,25 @@ def _encoder() -> list[str]:
     return CPU_ENCODER
 
 
+def _continues(before: dict, after: dict) -> bool:
+    """True when nothing was left out between two lines and the pause is a natural one."""
+    if "line" not in before or after.get("line") != before["line"] + 1:
+        return False
+    return after["start"] - before["end"] <= MAX_KEPT_PAUSE_SECONDS
+
+
 def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
-    """Pad each segment, then join ranges that touch or have only a natural pause between them."""
+    """Pad each segment, then join ranges that touch or continue the same speech."""
     ranges: list[tuple[float, float]] = []
+    previous = None
     for segment in sorted(segments, key=lambda item: item["start"]):
         start = max(0.0, segment["start"] - PAD_SECONDS)
         end = segment["end"] + PAD_SECONDS
-        if ranges and segment["start"] - (ranges[-1][1] - PAD_SECONDS) <= MAX_KEPT_PAUSE_SECONDS:
+        if ranges and (start <= ranges[-1][1] or _continues(previous, segment)):
             ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
         else:
             ranges.append((start, end))
+        previous = segment
     return ranges
 
 

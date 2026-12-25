@@ -34,7 +34,7 @@ def safe_print(text: str = "") -> None:
 # English-only Parakeet. Runs through ONNX Runtime, so PyTorch is not needed.
 SPEECH_MODEL = "nemo-parakeet-tdt-0.6b-v2"
 # Change this name when the way lines are built changes, so old saved transcripts are not reused.
-CACHE_SUFFIX = "parakeet-v2-lines2.json"
+CACHE_SUFFIX = "parakeet-v2-lines3.json"
 
 # Reels are cut at segment edges, so segments must be sentence-sized.
 MAX_SEGMENT_SECONDS = 12.0
@@ -62,7 +62,11 @@ def load_model():
     )
     vad = onnx_asr.load_vad("silero", providers=["CPUExecutionProvider"])
     return model.with_timestamps().with_vad(
-        vad, max_speech_duration_s=20, min_silence_duration_ms=300, speech_pad_ms=100
+        # Long pieces give the model context. With short ones it ends a sentence at every pause.
+        vad,
+        max_speech_duration_s=30,
+        min_silence_duration_ms=1000,
+        speech_pad_ms=100,
     )
 
 
@@ -72,17 +76,21 @@ def _words(result) -> list[dict]:
     starts = result.timestamps or []
     ends = result.end_timestamps or [None] * len(tokens)
     words = []
+    new_word = True
     for token, start, end in zip(tokens, starts, ends, strict=True):
-        if not token.strip():
+        # The model can send a space as its own token, for example " " then "ed" for "education".
+        if not token.strip(" \u2581"):
+            new_word = True
             continue
         begin = result.start + start
         finish = result.start + (start + LAST_TOKEN_SECONDS if end is None else end)
         finish = min(max(finish, begin), max(result.end, begin))
-        if words and not token.startswith((" ", "\u2581")):
+        if words and not new_word and not token.startswith((" ", "\u2581")):
             words[-1]["text"] += token
             words[-1]["end"] = finish
         else:
             words.append({"start": begin, "end": finish, "text": token.lstrip(" \u2581")})
+        new_word = False
     return words
 
 
@@ -155,6 +163,10 @@ def transcribe_all(wav_chunks: list[dict]) -> list[dict]:
         else:
             safe_print(f"Loaded saved transcript for part {i}/{total_chunks}.")
         all_segments.extend(segments)
+
+    # The line number tells the reel builder which lines follow each other.
+    for number, segment in enumerate(all_segments):
+        segment["line"] = number
 
     unload_transcribers()
     safe_print("Transcription completed.")
