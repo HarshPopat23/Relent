@@ -42,6 +42,30 @@ def get_llm(model: str | None = None, language: str | None = None, **kwargs):
     )
 
 
+class ReelSelectionError(Exception):
+    """A reel request that cannot be fulfilled, with a message safe to show the user."""
+
+
+# Commands the reel selector cannot perform. It only picks transcript segments by topic.
+_UNSUPPORTED_EDIT = re.compile(
+    r"^\s*(?:please\s+)?(?:"
+    r"(?:remove|delete|strip|cut\s+out|trim|get\s+rid\s+of)\b.*\b"
+    r"(?:silences?|pauses?|dead\s+air|filler(?:\s+words?)?|noise|mistakes?|(?:first|last)\s+\d+)\b"
+    r"|(?:cut|trim|clip|keep|remove|delete)\b.*\b\d{1,2}:\d{2}\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _reject_unsupported_edit(user_request: str) -> None:
+    if _UNSUPPORTED_EDIT.search(user_request):
+        raise ReelSelectionError(
+            "Reel Studio picks moments by topic. It cannot remove silences or filler words, "
+            "or cut at exact times yet. Describe a topic instead, for example "
+            "'60 second reel about pricing'."
+        )
+
+
 # The LLM never writes new text — it only picks segment IDs. This is what
 # guarantees "all words must be from the video": the script text is built
 # later by literally joining the chosen segments' original text.
@@ -166,7 +190,9 @@ def _extract_id_list_ordered(raw: str, max_id: int) -> list[int]:
         safe_print(
             f"⚠️ Reel selector: could not extract any segment IDs. Raw model output was:\n{raw[:500]}"
         )
-        return []
+        raise ReelSelectionError(
+            "The AI model returned an unreadable selection. Try again or use a larger model."
+        )
 
     seen = set()
     clean_ids = []
@@ -230,6 +256,8 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
     if not segments:
         return []
 
+    _reject_unsupported_edit(user_request)
+
     target_seconds = _parse_target_seconds(user_request)
 
     relevance_ordered = []
@@ -238,12 +266,7 @@ def select_segments_for_request(segments: list[dict], user_request: str) -> list
         relevance_ordered.extend(_select_from_batch(batch, user_request, target_seconds))
 
     if not relevance_ordered:
-        safe_print(
-            "⚠️ Reel selector: no segments matched LLM filter, selecting representative segments."
-        )
-        # Fallback: take segments spread across the video
-        step = max(1, len(segments) // 25)
-        relevance_ordered = segments[::step]
+        return []
 
     # Enforce the requested duration in code, then sort back into video order.
     trimmed = _trim_to_duration(relevance_ordered, target_seconds)

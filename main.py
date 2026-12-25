@@ -44,7 +44,11 @@ except ImportError:
 from core import __version__
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
 from core.rag_engine import ask_question, build_rag_chain
-from core.script_generator import build_script_text, select_segments_for_request
+from core.script_generator import (
+    ReelSelectionError,
+    build_script_text,
+    select_segments_for_request,
+)
 from core.summarizer import generate_subtitle, generate_title, summarize
 from core.transcriber import segments_to_text, transcribe_all
 from core.video_clipper import build_reel
@@ -96,7 +100,15 @@ def run_reel_pipeline(result: dict, user_request: str) -> dict:
             "error": "No transcript segments available to build a reel.",
         }
 
-    selected = select_segments_for_request(segments, user_request)
+    try:
+        selected = select_segments_for_request(segments, user_request)
+    except ReelSelectionError as exc:
+        return {
+            "script": "",
+            "selected_segments": [],
+            "reel_path": None,
+            "error": str(exc),
+        }
 
     if not selected:
         return {

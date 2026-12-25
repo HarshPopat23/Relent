@@ -268,7 +268,8 @@ async def api_reel(request):
                 "reel_url": reel_url,
                 "selected_segments": reel_result.get("selected_segments", []),
                 "error": reel_result.get("error"),
-            }
+            },
+            status_code=422 if reel_result.get("error") else 200,
         )
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
