@@ -29,14 +29,15 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
-from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from core.rag_engine import ask_question
+from core.shorts import youtube_url
 from main import run_pipeline, run_reel_pipeline
-from shorts_api import shorts_routes
+from shorts_api import is_local_request, shorts_routes
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
 
 # In-memory storage for active video session
@@ -156,6 +157,28 @@ async def api_health(request):
     )
 
 
+def resolve_source(source: str) -> str:
+    """Accept one YouTube link, or a media file inside RELENT_MEDIA_ROOT."""
+    if source.lower().startswith(("http://", "https://")):
+        return youtube_url(source)
+    # Check before touching the disk: resolving a UNC path makes Windows contact that server.
+    if source.startswith(("\\\\", "//")) or "\x00" in source:
+        raise ValueError("Network paths are not supported.")
+    root = Path(os.getenv("RELENT_MEDIA_ROOT") or "media").resolve()
+    path = (root / source).resolve()
+    suffix = path.suffix.lower()
+    if (
+        not path.is_relative_to(root)
+        or (suffix not in VIDEO_MEDIA_TYPES and suffix not in AUDIO_ONLY_EXTS)
+        or not path.is_file()
+    ):
+        raise ValueError(
+            "Choose a video or audio file inside the Relent media folder. "
+            "Set RELENT_MEDIA_ROOT in .env to change that folder."
+        )
+    return str(path)
+
+
 async def save_upload(uploaded_file) -> Path:
     """Stream an upload into the downloads folder under a name the client cannot choose."""
     suffix = Path(uploaded_file.filename or "").suffix.lower()
@@ -219,6 +242,12 @@ async def api_process(request):
 
     if not source:
         return JSONResponse({"error": "Source URL or file path is required."}, status_code=400)
+
+    if "multipart/form-data" not in content_type:
+        try:
+            source = resolve_source(source)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
     try:
         # Run blocking video pipeline in worker thread
@@ -383,8 +412,9 @@ async def api_serve_media(request):
     if folder not in allowed_folders:
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
-    filepath = os.path.join(allowed_folders[folder], filename)
-    if not os.path.exists(filepath):
+    base = Path(allowed_folders[folder]).resolve()
+    filepath = (base / filename).resolve()
+    if filepath.parent != base or not filepath.is_file():
         return JSONResponse({"error": "File not found"}, status_code=404)
 
     return FileResponse(filepath, media_type="video/mp4")
@@ -394,15 +424,27 @@ async def api_serve_media(request):
 # Application Setup
 # ----------------------------------------------------
 
-middleware = [
-    Middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-]
+
+class LocalOnlyMiddleware:
+    """Reject requests from other websites and requests for non-loopback host names.
+
+    CORS alone is not enough: it hides responses but still lets another site trigger a POST.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not is_local_request(Request(scope)):
+            response = JSONResponse(
+                {"error": "Relent only accepts requests from this computer."}, status_code=403
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+middleware = [Middleware(LocalOnlyMiddleware)]
 
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 
@@ -434,7 +476,9 @@ if (FRONTEND_DIST / "assets").is_dir():
         ]
     )
 
-app = Starlette(debug=True, routes=routes, middleware=middleware)
+DEBUG = os.getenv("DEBUG", "false").lower() in ("true", "1")
+
+app = Starlette(debug=DEBUG, routes=routes, middleware=middleware)
 
 
 def main():

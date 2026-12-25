@@ -19,7 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 
-def _local_request(request) -> bool:
+def is_local_request(request) -> bool:
     origin = request.headers.get("origin")
     try:
         host = request.url.hostname
@@ -47,7 +47,7 @@ def _run_batch(url, key):
 
 
 async def create_shorts(request):
-    if not _local_request(request):
+    if not is_local_request(request):
         return _error("The Shorts Studio is available on localhost.", 403)
     if request.headers.get("content-type", "").split(";")[0] != "application/json":
         return _error("Send the YouTube link as JSON.", 415)
@@ -63,7 +63,7 @@ async def create_shorts(request):
 
 
 async def short_file(request):
-    if not _local_request(request):
+    if not is_local_request(request):
         return _error("The Shorts Studio is available on localhost.", 403)
     batch = SHORTS_DIR / str(request.path_params["batch"])
     index = request.path_params.get("index")

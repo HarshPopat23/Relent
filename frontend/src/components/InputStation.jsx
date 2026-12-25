@@ -165,7 +165,7 @@ export default function InputStation({ onProcess, isProcessing }) {
               type="text"
               value={localPath}
               onChange={(e) => setLocalPath(e.target.value)}
-              placeholder="e.g. D:\Videos\keynote.mp4 or downloads/YBJEiWDPyGs.mp4"
+              placeholder="e.g. keynote.mp4 (inside the RELENT_MEDIA_ROOT folder)"
               required
               style={{
                 width: '100%',

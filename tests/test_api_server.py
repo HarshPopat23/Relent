@@ -20,7 +20,7 @@ _client = None
 def get_client():
     global _client
     if _client is None:
-        _client = TestClient(app)
+        _client = TestClient(app, base_url="http://127.0.0.1:8000")
     return _client
 
 

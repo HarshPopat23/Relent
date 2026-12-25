@@ -10,7 +10,7 @@ import ReelStudio from './components/ReelStudio';
 import ChatTerminal from './components/ChatTerminal';
 import ExportBar from './components/ExportBar';
 
-const API_BASE = 'http://127.0.0.1:8000';
+const API_BASE = '';
 
 export default function App() {
   return window.location.pathname.replace(/\/$/, '') === '/shorts'

@@ -54,3 +54,72 @@ def test_audio_upload_has_no_player(client):
 def test_unsupported_upload_is_rejected_and_not_saved(client, tmp_path):
     assert upload(client, name="playlist.m3u8").status_code == 400
     assert not list(Path(tmp_path).iterdir())
+
+
+@pytest.fixture
+def media_root(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "lesson.mp4").write_bytes(b"video")
+    (root / "notes.txt").write_text("private")
+    (tmp_path / "outside.mp4").write_bytes(b"outside")
+    monkeypatch.setenv("RELENT_MEDIA_ROOT", str(root))
+    return root
+
+
+def test_local_files_are_limited_to_the_media_folder(client, media_root):
+    def process(source):
+        return client.post("/api/process", json={"source": str(source)}).status_code
+
+    assert process("lesson.mp4") == 200
+    assert process(media_root / "lesson.mp4") == 200
+    for blocked in (
+        media_root.parent / "outside.mp4",
+        "../outside.mp4",
+        "notes.txt",
+        "missing.mp4",
+        "/etc/passwd",
+        "\\\\server\\share\\lesson.mp4",
+        "//server/share/lesson.mp4",
+    ):
+        assert process(blocked) == 400, blocked
+
+
+def test_only_youtube_links_are_downloaded(client):
+    def process(source):
+        return client.post("/api/process", json={"source": source}).status_code
+
+    assert process("https://youtu.be/abcdefghijk") == 200
+    assert process("http://127.0.0.1:11434/api/tags") == 400
+    assert process("https://example.com/video.mp4") == 400
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "null"])
+@pytest.mark.parametrize("content_type", ["application/json", "text/plain"])
+def test_other_websites_cannot_start_work(client, monkeypatch, origin, content_type):
+    monkeypatch.setattr(server, "run_pipeline", lambda *a: pytest.fail("pipeline must not run"))
+    response = client.post(
+        "/api/process",
+        content='{"source": "https://youtu.be/abcdefghijk"}',
+        headers={"Origin": origin, "Content-Type": content_type},
+    )
+    assert response.status_code == 403
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_rebound_host_names_are_rejected(client):
+    assert client.get("/api/health", headers={"Host": "evil.example"}).status_code == 403
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:5173", "http://localhost:8000"])
+def test_the_local_frontend_is_allowed(client, origin):
+    assert client.get("/api/health", headers={"Origin": origin}).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["..%2Fserver.py", "..%5Cserver.py", "%2e%2e", "."])
+def test_media_route_cannot_leave_its_folder(client, name):
+    assert client.get(f"/api/media/downloads/{name}").status_code in {403, 404}
+
+
+def test_debug_is_off_by_default():
+    assert server.app.debug is False

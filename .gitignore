@@ -83,3 +83,6 @@ video_notes_*.md
 
 # Shorts Studio output
 /shorts_output/
+
+# Local media library
+/media/

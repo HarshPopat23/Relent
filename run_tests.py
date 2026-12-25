@@ -138,7 +138,7 @@ def run_all_tests():
             test_clean_pdf_text,
         )
 
-        client = TestClient(app)
+        client = TestClient(app, base_url="http://127.0.0.1:8000")
         tests.extend(
             [
                 ("test_clean_pdf_text", lambda: test_clean_pdf_text()),
