@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Vertical and square videos follow the person who speaks (LR-ASD), and shots without a face follow what catches the eye (UNISAL). Both models run on this computer.
+- `scripts/record_chat_edits.py` saves the raw answers of the model for chat edits.
 - Standardized open-source packaging with PEP 518/621 `pyproject.toml`.
 - CLI script entry points (`relent-ai`, `relent-ai-server`).
 - Advanced non-interactive CLI flags (`--source`, `--language`, `--reel`, `--output`, `--json`).

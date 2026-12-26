@@ -27,9 +27,12 @@ if sys.platform == "win32":
     # own connections on this computer are tried again. Every other error is still raised.
     import socket
 
+    # Windows gives the ports in order and reserves them in blocks of 100, often several in a row.
+    TRIES = 600
+
     def _try_again(method):
         def call(self, address):
-            for attempt in range(30):
+            for attempt in range(TRIES):
                 try:
                     return method(self, address)
                 except PermissionError as exc:
@@ -38,7 +41,7 @@ if sys.platform == "win32":
                         "::1",
                         "localhost",
                     )
-                    if getattr(exc, "winerror", None) != 10013 or not here or attempt == 29:
+                    if getattr(exc, "winerror", None) != 10013 or not here or attempt == TRIES - 1:
                         raise
 
         return call
@@ -51,11 +54,11 @@ if sys.platform == "win32":
     _pair = socket.socketpair
 
     def _new_pair(*args, **kwargs):
-        for attempt in range(30):
+        for attempt in range(TRIES):
             try:
                 return _pair(*args, **kwargs)
             except PermissionError as exc:
-                if getattr(exc, "winerror", None) != 10013 or attempt == 29:
+                if getattr(exc, "winerror", None) != 10013 or attempt == TRIES - 1:
                     raise
 
     socket.socketpair = _new_pair
