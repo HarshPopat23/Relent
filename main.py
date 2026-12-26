@@ -51,7 +51,7 @@ from core.script_generator import (
     build_script_text,
     select_segments_for_request,
 )
-from core.summarizer import generate_subtitle, generate_title, summarize
+from core.summarizer import about, generate_subtitle, generate_title, summarize
 from core.transcriber import segments_to_text, transcribe_all
 from core.video_clipper import build_reel
 from utils.audio_processor import process_input
@@ -117,7 +117,9 @@ def run_reel_pipeline(result: dict, user_request: str) -> dict:
         }
 
     try:
-        selected = select_segments_for_request(segments, user_request, result.get("title", ""))
+        selected = select_segments_for_request(
+            segments, user_request, about(result.get("title", ""), result.get("summary", ""))
+        )
     except ReelSelectionError as exc:
         return {
             "script": "",

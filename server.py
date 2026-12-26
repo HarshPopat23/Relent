@@ -1367,11 +1367,8 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             raise RuntimeError("No transcript segments available to build a suggestion.")
         report("Choosing moments", 0.25)
         try:
-            # Line numbers tell the cutter which lines follow each other, so that a natural pause
-            # between two kept sentences stays in the clip.
-            numbered = [{**line, "line": number} for number, line in enumerate(segments)]
             selected, info = select_segments_with_info(
-                numbered, user_request, about(project["name"], result.get("summary", ""))
+                segments, user_request, about(project["name"], result.get("summary", ""))
             )
         except ReelSelectionError as exc:
             raise RuntimeError(str(exc)) from exc
@@ -1404,18 +1401,10 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         revision = project["revision"]
         result = project.get("result") or {}
         segments = result.get("segments", [])
-        seen = result.get("seen", [])
         crops = None
-        if timeline.get("shape") != "source" and timeline.get("crop_x") is None and seen:
-            crops = [
-                vision.crop_for(
-                    timeline_seconds(timeline, clip["in"]),
-                    timeline_seconds(timeline, clip["out"]),
-                    seen,
-                )
-                for clip in timeline["clips"]
-            ]
-        report("Rendering video", 0.3)
+        if timeline.get("shape") != "source" and timeline.get("crop_x") is None:
+            crops = vision.follow_faces(project.get("video_path"), timeline, report)
+        report("Rendering video", 0.4)
         reel_path = render_timeline(project.get("video_path"), timeline, segments, crops=crops)
         report("Saving video", 0.9)
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
@@ -1435,7 +1424,11 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         segments = result.get("segments", [])
         report("Planning edits", 0.3)
         edits, reply, refused = plan_edits(
-            user_request, project["timeline"], segments, seen=result.get("seen", [])
+            user_request,
+            project["timeline"],
+            segments,
+            seen=result.get("seen", []),
+            video=about(project["name"], result.get("summary", "")),
         )
         report("Checking cuts", 0.8)
         proposal = make_proposal(

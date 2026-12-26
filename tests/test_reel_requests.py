@@ -144,7 +144,11 @@ def test_only_likely_passages_are_marked_line_by_line(monkeypatch):
     monkeypatch.setattr(sg, "_mark_batch", lambda batch, *a: marked.extend(batch) or ([], []))
     segments = make_segments(40)
     selected = sg.select_segments_for_request(segments, "60 second reel")
-    assert selected == marked == segments[: len(marked)]
+    assert (
+        selected
+        == marked
+        == [{**line, "line": number} for number, line in enumerate(segments[: len(marked)])]
+    )
     assert len(marked) < 20
 
 
@@ -204,3 +208,19 @@ def test_scores_are_kept_when_the_ranking_is_unusable(monkeypatch):
     monkeypatch.setattr(sg, "_score_batch", lambda texts, *a: dict.fromkeys(range(len(texts)), 9))
     monkeypatch.setattr(sg, "chat", lambda *args, **kwargs: next(replies))
     assert sg.select_segments_for_request(make_segments(40), "30 second reel")
+
+
+def test_lines_that_follow_each_other_become_one_piece(monkeypatch):
+    """A saved project has no line numbers. The pauses between its sentences must still stay."""
+    from core.video_clipper import kept_ranges
+
+    segments = [
+        {"start": i * 5.0, "end": i * 5.0 + 4.0, "text": f"Sentence {i}."} for i in range(8)
+    ]
+    monkeypatch.setattr(
+        sg, "_score_batch", lambda parts, *args: dict.fromkeys(range(len(parts)), 9)
+    )
+    monkeypatch.setattr(sg, "_rank", lambda *args: [])
+    monkeypatch.setattr(sg, "_mark_batch", lambda batch, *a: (list(range(len(batch))), []))
+    selected = sg.select_segments_for_request(segments, "clip about sentences")
+    assert len(selected) == 8 and len(kept_ranges(selected)) == 1

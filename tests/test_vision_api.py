@@ -52,7 +52,7 @@ def test_project_without_picture_gives_409(tmp_path):
         assert client.post(f"/api/projects/{pid}/look", json={"describe": False}).status_code == 409
 
 
-def test_crop_for_used_per_piece_and_user_crop_wins(tmp_path, monkeypatch):
+def test_automatic_crop_used_per_piece_and_user_crop_wins(tmp_path, monkeypatch):
     video = tmp_path / "v.mp4"
     video.write_bytes(b"mp4")
     reels = tmp_path / "reels"
@@ -102,11 +102,13 @@ def test_crop_for_used_per_piece_and_user_crop_wins(tmp_path, monkeypatch):
         {"title": "Crop test", "transcript": "", "segments": [], "clips": [], "seen": seen},
         tl,
     )
+    steps = [[(0, 0.25), (30, 0.6)], [(0, 0.8)]]
+    monkeypatch.setattr(server.vision, "follow_faces", lambda path, timeline, report: steps)
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
-        # Automatic crop uses crop_for per piece
+        # Automatic crop follows the camera shots of each piece
         j1 = wait_for_job(client, client.post(f"/api/projects/{pid}/render").json()["job_id"])
         assert j1["status"] == "done"
-        assert captured[-1] == [0.25, 0.8]
+        assert captured[-1] == steps
 
         # User crop_x wins over automatic
         client.post(

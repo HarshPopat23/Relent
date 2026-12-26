@@ -162,7 +162,8 @@ def test_a_natural_pause_does_not_split_a_clip(tmp_path, monkeypatch):
 
     def select(lines, request, video):
         asked.append(video)
-        return [lines[1], lines[2], lines[3], lines[5]], {"parts": [], "scores": {}}
+        chosen = [{**lines[i], "line": i} for i in (1, 2, 3, 5)]
+        return chosen, {"parts": [], "scores": {}}
 
     monkeypatch.setattr(server, "select_segments_with_info", select)
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:

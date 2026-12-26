@@ -107,7 +107,7 @@ def test_reel_selection_requires_json_and_returns_the_chosen_segments(fake_opena
         {"start": 40.0, "end": 45.0, "text": "main {point}"},
     ]
     picked = script_generator.select_segments_for_request(segments, "10 second main point")
-    assert picked == [segments[1]]
+    assert picked == [{**segments[1], "line": 1}]
     assert len(fake_openai.requests) == 2
     for request in fake_openai.requests:
         assert request["response_format"]["json_schema"]["strict"] is True

@@ -41,7 +41,7 @@ def test_edit_job_never_changes_timeline_and_409_while_waiting(tmp_path, monkeyp
     monkeypatch.setattr(
         server,
         "plan_edits",
-        lambda req, tl, lines, seen=None: (
+        lambda req, tl, lines, seen=None, video="": (
             [
                 {
                     "op": {"type": "set", "captions": True},
@@ -80,7 +80,7 @@ def test_unclear_or_prompt_injection_produces_message_not_error(tmp_path, monkey
     monkeypatch.setattr(
         server,
         "plan_edits",
-        lambda req, tl, lines, seen=None: ([], "I cannot add music.", []),
+        lambda req, tl, lines, seen=None, video="": ([], "I cannot add music.", []),
     )
 
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
@@ -102,7 +102,7 @@ def test_failed_model_call_shows_message_and_leaves_project_unchanged(tmp_path, 
     app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
     pid, orig_tl = _make_project(app)
 
-    def boom(req, tl, lines, seen=None):
+    def boom(req, tl, lines, seen=None, video=""):
         raise LLMError("The AI service is unavailable.")
 
     monkeypatch.setattr(server, "plan_edits", boom)

@@ -22,23 +22,29 @@ except ImportError:
 
 
 if sys.platform == "win32":
-    # Windows sometimes refuses a free local port with error 10013, because another program
-    # (Hyper-V, WSL or Docker) has reserved it. A new port then works. This only helps the tests'
-    # own sockets: every other error is still raised.
+    # Windows gives each connection a local port. When that port is one that Hyper-V, WSL or Docker
+    # has reserved, connecting fails with error 10013, and the next port works. Only the tests'
+    # own connections on this computer are tried again. Every other error is still raised.
     import socket
 
-    _bind = socket.socket.bind
+    def _try_again(method):
+        def call(self, address):
+            for attempt in range(30):
+                try:
+                    return method(self, address)
+                except PermissionError as exc:
+                    here = isinstance(address, tuple) and address[0] in (
+                        "127.0.0.1",
+                        "::1",
+                        "localhost",
+                    )
+                    if getattr(exc, "winerror", None) != 10013 or not here or attempt == 29:
+                        raise
 
-    def _bind_again(self, address):
-        for attempt in range(20):
-            try:
-                return _bind(self, address)
-            except PermissionError as exc:
-                free_port = isinstance(address, tuple) and address[1] == 0
-                if getattr(exc, "winerror", None) != 10013 or not free_port or attempt == 19:
-                    raise
+        return call
 
-    socket.socket.bind = _bind_again
+    socket.socket.bind = _try_again(socket.socket.bind)
+    socket.socket.connect = _try_again(socket.socket.connect)
 
 
 def get_sample_segments():

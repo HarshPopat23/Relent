@@ -95,6 +95,10 @@ def make_proposal(
         ):
             continue
         old, new = heard(draft, lines), heard(changed, lines)
+        if old and not new:
+            # A few silent seconds at the end are not an edit that anyone asked for.
+            problems.append(f"{edit['label']}: This would leave no speech in the edit.")
+            continue
         changes.append(
             {
                 "id": len(changes) + 1,

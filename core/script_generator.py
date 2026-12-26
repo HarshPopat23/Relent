@@ -449,6 +449,8 @@ def select_segments_with_info(
     """Same selection as select_segments_for_request, plus passage scores for factual reasons."""
     if not segments:
         return [], {"parts": [], "scores": {}}
+    # The cutter needs these numbers: a pause between lines that follow each other stays in.
+    segments = [{**line, "line": number} for number, line in enumerate(segments)]
 
     _reject_unsupported_edit(user_request)
     target_seconds = _parse_target_seconds(user_request)

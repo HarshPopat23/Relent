@@ -126,7 +126,7 @@ graph TB
 ### H. Vision Analysis & Smart Vertical Crop (`core/vision.py`)
 1. `POST /api/projects/{id}/look` runs shot detection and YuNet local face detection (always local). Optional shot descriptions require a vision-capable LLM and explicit user permission when `LLM_BASE_URL` is not local.
 2. Shot thumbnails live under `data/shots/<project_id>/`, are served only via `/api/projects/{id}/shots/{index}.jpg`, and are deleted with the project.
-3. Smart vertical/square rendering uses `vision.crop_for()` per piece unless the user sets an explicit `crop_x`.
+3. Smart vertical/square rendering uses `vision.follow_faces()`, one crop position for each camera shot, unless the user sets an explicit `crop_x`.
 4. Chat edits receive `seen` context, and transcript search also returns matching `"Picture: ..."` hits.
 
 ---

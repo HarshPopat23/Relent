@@ -222,13 +222,17 @@ SHAPES = {"vertical": (1080, 1920), "square": (1080, 1080)}
 CAPTION_CHARACTERS = {"source": 42, "square": 30, "vertical": 24}
 
 
-def _crop(shape: str, center: float) -> str:
+def _crop(shape: str, steps: list[tuple[int, float]]) -> str:
+    """steps: (first frame, crop center) for each camera shot of this piece, in order."""
     if shape not in SHAPES:
         return ""
     width, height = SHAPES[shape]
+    center = f"{steps[-1][1]:.4f}"
+    for (_, value), (until, _) in reversed(list(zip(steps, steps[1:], strict=False))):
+        center = f"if(lt(n,{until}),{value:.4f},{center})"
     return (
         f",crop=w='min(iw,ih*{width}/{height})':h='min(ih,iw*{height}/{width})'"
-        f":x='max(0,min(iw-ow,iw*{center:.4f}-ow/2))':y='(ih-oh)/2'"
+        f":x='max(0,min(iw-ow,iw*{center}-ow/2))':y='(ih-oh)/2'"
         f",scale={width}:{height},setsar=1"
     )
 
@@ -273,12 +277,12 @@ def render_timeline(
     video_path: str,
     timeline: dict,
     lines: list[dict] | None = None,
-    crops: list[float] | None = None,
+    crops: list[list[tuple[int, float]]] | None = None,
     output_name: str | None = None,
 ) -> str:
     """Render an edit exactly as it is: no padding, no merging, in the order it has.
 
-    lines: the transcript, needed for captions. crops: one crop center (0 to 1) per piece.
+    lines: the transcript, needed for captions. crops: for each piece, the result of vision.follow_faces.
     """
     if not video_path or not os.path.exists(video_path):
         raise FileNotFoundError("The source video of this project is missing.")
@@ -290,9 +294,11 @@ def render_timeline(
             start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
             ranges.append((start, start + float((clip["out"] - clip["in"]) / rate)))
             center = timeline.get("crop_x")
-            if center is None:
-                center = crops[number] if crops else 0.5
-            look = _crop(timeline["shape"], center)
+            if center is not None or not crops:
+                steps = [(0, 0.5 if center is None else center)]
+            else:
+                steps = crops[number]
+            look = _crop(timeline["shape"], steps)
             cues = (
                 output_captions({**timeline, "clips": [clip]}, lines or [])
                 if timeline["captions"]

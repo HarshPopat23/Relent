@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 from core.llm import chat
@@ -12,6 +13,8 @@ from utils.ffmpeg import MediaError, ffmpeg_path, run_ffmpeg
 FACE_MODEL = Path(__file__).with_name("face_detection_yunet_2023mar.onnx")
 MAX_FRAMES = 40
 SCENE_CHANGE = 0.3
+# The crop also has to notice soft changes. A wrong guess does no harm: the face stays the same.
+CROP_SCENE_CHANGE = 0.2
 MIN_FACE_HEIGHT = 0.06
 
 DESCRIPTION_SCHEMA = {
@@ -131,6 +134,62 @@ def look(video_path: str, length: float, report, describe: bool = True) -> list[
                     pass
             results.append(entry)
     return results
+
+
+def _face_in(video_path: str, times: list[float], folder: str) -> float | None:
+    """Middle face position in a few pictures of one shot."""
+    centers = []
+    for number, at in enumerate(times):
+        image = Path(folder) / f"face_{number}.jpg"
+        image.unlink(missing_ok=True)
+        try:
+            save_frame(video_path, at, image)
+        except MediaError:
+            continue
+        face = face_center(image) if image.exists() else None
+        if face:
+            centers.append(face[0])
+    return sorted(centers)[len(centers) // 2] if centers else None
+
+
+def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tuple[int, float]]]:
+    """For each piece: (first frame in the piece, crop center), one for each camera shot.
+
+    The crop moves only where the picture changes anyway, so it never slides during a shot.
+    """
+    rate = Fraction(timeline["rate"])
+    result = []
+    with tempfile.TemporaryDirectory() as folder:
+        for number, clip in enumerate(timeline["clips"]):
+            if report:
+                report("Finding the speaker", 0.05 + 0.35 * number / len(timeline["clips"]))
+            frames = clip["out"] - clip["in"]
+            # The same start and frame rate as the finished cut, so the frame numbers agree.
+            start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
+            command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-ss", f"{start:.6f}"]
+            command += ["-i", video_path, "-an", "-frames:v", "100000", "-vf"]
+            command += [
+                f"fps={rate}:start_time=0,trim=end_frame={frames},scale=160:-2,"
+                f"select='gt(scene,{CROP_SCENE_CHANGE})',showinfo"
+            ]
+            run = subprocess.run([*command, "-f", "null", "-"], capture_output=True)
+            text = run.stderr.decode("utf-8", "replace")
+            changes = [round(float(t) * rate) for t in re.findall(r"pts_time:([\d.]+)", text)]
+            edges = [0]
+            # Ignore flashes: a shot must be long enough to see something in it.
+            for change in changes:
+                if change - edges[-1] >= rate / 2 and frames - change >= rate / 2:
+                    edges.append(change)
+            steps = []
+            for first, last in zip(edges, [*edges[1:], frames], strict=True):
+                places = (0.2, 0.5, 0.8) if last - first >= 2 * rate else (0.5,)
+                times = [float((clip["in"] + first + (last - first) * p) / rate) for p in places]
+                center = _face_in(video_path, times, folder)
+                center = 0.5 if center is None else round(center, 4)
+                if not steps or abs(center - steps[-1][1]) >= 0.04:
+                    steps.append((first, center))
+            result.append(steps)
+    return result
 
 
 def crop_for(clip_start: float, clip_end: float, seen: list[dict]) -> float:

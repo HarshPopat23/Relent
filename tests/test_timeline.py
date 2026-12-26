@@ -373,3 +373,36 @@ def test_a_sentence_that_the_next_passage_keeps_gives_no_warning(timeline):
     parts = [(0.35, 3.1), (3.1, 6.1), (12.2, 15.1)]
     first, second, _ = make_clip_proposal(timeline, 0, LINES, parts, "Clip")["changes"]
     assert not first["warnings"] and not second["warnings"]
+
+
+def test_an_edit_that_leaves_no_speech_is_refused(timeline):
+    everything = line_range(timeline, LINES, 0, 4)
+    assert everything["out"] < timeline["length"]
+    edits = [{"op": {"type": "remove", **everything}, "label": "Cut lines 1 to 5"}]
+    proposal = make_proposal(timeline, 0, LINES, edits, "Delete everything")
+    assert not proposal["changes"] and "no speech" in proposal["problems"][0]
+
+
+def test_names_that_nobody_said_change_nothing(monkeypatch, timeline):
+    asked = fake_chat(monkeypatch, [edit("remove_lines", 1, 2)])
+    lines = [*LINES[:2], {**LINES[2], "text": "Jasmine and Michael Jordan sleep."}, *LINES[3:]]
+    plan = edit_chat.plan_edits
+    edits, reply, _ = plan("Cut the stories about Andoni and Shantell.", timeline, lines)
+    assert not edits and "Andoni or Shantell" in reply and not asked
+    assert plan("Cut the story about Jazmin.", timeline, lines)[0]
+    assert plan("Cut the part where Obama tells about home", timeline, lines, video="Obama talk")[0]
+    assert plan("Cut the greeting on Monday", timeline, lines)[0]
+
+
+def test_lines_the_model_asks_for_are_shown_once(monkeypatch):
+    lines = [
+        {"start": i, "end": i + 1, "text": f"Sentence {i} about nothing at all."}
+        for i in range(900)
+    ]
+    long = new_timeline(Fraction(30), 900)
+    monkeypatch.setattr(edit_chat, "_is_local", lambda: True)
+    asked = fake_chat(monkeypatch, [edit("keep_only_lines", 400, 410)])
+    edits, _, refused = edit_chat.plan_edits("keep only the middle", long, lines)
+    assert [item["label"] for item in edits] == ["Keep only 1 part"] and not refused
+    plans = [item for item in asked if "edits" in item["json_schema"]["properties"]]
+    assert len(plans) == 2 and "\n405 + " in plans[1]["user"] and "\n405 + " not in plans[0]["user"]

@@ -2,6 +2,7 @@
 
 import json
 import re
+from difflib import SequenceMatcher
 
 from core.llm import LLMError, _is_local, chat
 from core.review import heard, line_range
@@ -221,15 +222,46 @@ def _same_words(lines: list[dict], request: str) -> list[int]:
     return sorted((number for number in hits if hits[number]), key=lambda n: (-hits[n], n))
 
 
-def _shown(lines: list[dict], request: str) -> list[int]:
-    """Every line when they fit. Otherwise the opening, the ending and the lines that matter."""
+_NAME = re.compile(r"(?<![.!?\s])\s+([A-Z][a-z]{2,})(?:['\u2019]s)?\b")
+_NOT_A_NAME = set(
+    "monday tuesday wednesday thursday friday saturday sunday january february march april may june"
+    " july august september october november december instagram tiktok youtube facebook linkedin"
+    " english hindi gujarati captions subtitles vertical square original".split()
+)
+
+
+def _unknown_names(request: str, lines: list[dict], video: str) -> list[str]:
+    """Names in the request, when none of them was heard or is in the project's name and summary."""
+    names = [name for name in _NAME.findall(request) if name.lower() not in _NOT_A_NAME]
+    words = {word for line in lines for word in re.findall(r"[a-z]{3,}", line["text"].lower())}
+    words |= set(re.findall(r"[a-z]{3,}", video.lower()))
+
+    def known(name: str) -> bool:
+        # Speech recognition can write a name in another way, such as Jasmine for Jazmin.
+        return any(
+            word[0] == name[0] and SequenceMatcher(None, name, word).ratio() >= 0.75
+            for word in words
+        )
+
+    return [] if any(known(name.lower()) for name in names) else list(dict.fromkeys(names))
+
+
+def _shown(lines: list[dict], request: str, first: list[int]) -> list[int]:
+    """Every line when they fit. Otherwise the opening, the ending and the lines that matter.
+
+    first: lines that the model asked for in its first answer.
+    """
     budget = MAX_LINE_CHARACTERS if _is_local() else MAX_HOSTED_LINE_CHARACTERS
     if _size(lines, range(len(lines))) <= budget:
         return list(range(len(lines)))
     count = len(lines)
-    wanted = [*range(EDGE_LINES), *range(count - EDGE_LINES, count)]
+    if first:
+        near = [n for line in first for n in range(line - 3, line + 4)]
+        wanted = [*range(3), *range(count - 3, count), *first, *near]
+    else:
+        wanted = [*range(EDGE_LINES), *range(count - EDGE_LINES, count)]
     # First what the AI found and what surrounds it, then lines with the same words.
-    for center in (_search(lines, request, budget), _same_words(lines, request)):
+    for center in () if first else (_search(lines, request, budget), _same_words(lines, request)):
         wanted += center
         wanted += [near for n in center for near in (n - 1, n + 1, n - 2, n + 2, n - 3, n + 3)]
     shown, used = [], 0
@@ -289,8 +321,24 @@ def _pictures(seen: list[dict], lines: list[dict]) -> str:
     return "\n\nPICTURE\n" + "\n".join(notes) if notes else ""
 
 
+def _unseen(edits: list, count: int, shown: set[int]) -> list[int]:
+    """Lines that the answer uses although they were not shown, from 0. At most 60 for each edit."""
+    lines: list[int] = []
+    for edit in edits[:5]:
+        first, last = (edit.get("first"), edit.get("last")) if isinstance(edit, dict) else (0, 0)
+        if type(first) is int and type(last) is int and 1 <= first <= last <= count:
+            wanted = range(first - 1, last)
+            if not set(wanted) <= shown and len(wanted) <= 60:
+                lines += wanted
+    return lines
+
+
 def plan_edits(
-    request: str, timeline: dict, lines: list[dict], seen: list[dict] | None = None
+    request: str,
+    timeline: dict,
+    lines: list[dict],
+    seen: list[dict] | None = None,
+    video: str = "",
 ) -> tuple[list[dict], str, list[str]]:
     """Ask the model for edits. Returns edits for make_proposal, its reply, and what was refused."""
     settings, actions = _settings(request), _line_actions(request)
@@ -306,25 +354,41 @@ def plan_edits(
     if settings and not actions:
         return settings, "", refused
 
+    if names := _unknown_names(request, lines, video):
+        heard_not = " or ".join(names)
+        reply = (
+            f"I did not hear {heard_not} in this video, so I changed nothing there. "
+            "Check the spelling, or say what is told in that part."
+        )
+        return settings, reply, refused
+
     kept = set(heard(timeline, lines))
-    shown = _shown(lines, request)
     pieces = "\n".join(
         f"Piece {place}: source {seconds(timeline, clip['in']):.0f}s to {seconds(timeline, clip['out']):.0f}s"
         for place, clip in enumerate(timeline["clips"][:20], start=1)
     )
     allowed = actions or list(LINE_ACTIONS)
-    data = _ask(
-        SYSTEM.format(actions="\n".join(_ACTION_HELP[action] for action in allowed)),
-        f"LINES\n{_listing(lines, shown, kept)}\n\nPIECES\n{pieces}"
-        f"{_pictures(seen or [], lines)}\n\nREQUEST\n{request}",
-        _plan_schema(allowed),
-        900,
-    )
-    found, reply = data["edits"], str(data["reply"])
-    if not isinstance(found, list):
-        raise LLMError("The AI model returned an unreadable answer. Try again.")
+    system = SYSTEM.format(actions="\n".join(_ACTION_HELP[action] for action in allowed))
+    context = f"PIECES\n{pieces}{_pictures(seen or [], lines)}\n\nREQUEST\n{request}"
+    asked_for: list[int] = []
+    for _ in range(2):
+        shown = _shown(lines, request, asked_for)
+        data = _ask(
+            system,
+            f"LINES\n{_listing(lines, shown, kept)}\n\n{context}",
+            _plan_schema(allowed),
+            900,
+        )
+        found, reply = data["edits"], str(data["reply"])
+        if not isinstance(found, list):
+            raise LLMError("The AI model returned an unreadable answer. Try again.")
+        # It named real lines that it could not see. Show them once, then let it decide again.
+        unseen = _unseen(found, len(lines), set(shown))
+        if asked_for or not unseen:
+            break
+        asked_for = unseen
 
-    edits, keep, why = [], [], []
+    edits, keep, why, left_out = [], [], [], []
     for edit in found[:20]:
         try:
             if edit["action"] not in allowed:
@@ -337,7 +401,8 @@ def plan_edits(
             operation = _operation(edit, timeline, lines, set(shown))
             edits.append({"op": operation, "label": _label(edit), "reason": edit["reason"]})
         except (EditError, KeyError, TypeError) as exc:
-            refused.append(f"One suggestion was left out: {exc}")
+            left_out.append(f"One suggestion was left out: {exc}")
+    refused += left_out
     if keep:
         edits.insert(
             0,
