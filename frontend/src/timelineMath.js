@@ -1,0 +1,127 @@
+/** Pure timeline math helpers (no React) so they can be unit-tested with node --test. */
+
+export const MIN_CLIP_SECONDS = 0.4;
+export const MIN_ZOOM = 1;
+export const MAX_ZOOM = 16;
+
+export function parseRate(rate = '30/1') {
+  const [n, d] = String(rate).split('/').map(Number);
+  const num = Number.isFinite(n) && n > 0 ? n : 30;
+  const den = Number.isFinite(d) && d > 0 ? d : 1;
+  return { num, den, fps: num / den };
+}
+
+export function totalFrames(timeline) {
+  if (!timeline?.clips?.length) return 0;
+  return timeline.clips.reduce((sum, clip) => sum + (clip.out - clip.in), 0);
+}
+
+export function framesToSeconds(timeline, frames) {
+  const { fps } = parseRate(timeline?.rate);
+  return frames / fps;
+}
+
+export function secondsToFrames(timeline, seconds) {
+  const { fps } = parseRate(timeline?.rate);
+  const raw = Math.round(seconds * fps);
+  const max = timeline?.length ?? raw;
+  return Math.min(max, Math.max(0, raw));
+}
+
+export function clipLayouts(timeline) {
+  if (!timeline?.clips?.length) return [];
+  let cursor = 0;
+  return timeline.clips.map((clip, index) => {
+    const length = clip.out - clip.in;
+    const item = {
+      ...clip,
+      index,
+      length,
+      editStart: cursor,
+      editEnd: cursor + length,
+    };
+    cursor += length;
+    return item;
+  });
+}
+
+export function editFrameToSource(timeline, editFrame) {
+  const layouts = clipLayouts(timeline);
+  if (!layouts.length) return null;
+  const total = layouts[layouts.length - 1].editEnd;
+  const clamped = Math.min(total, Math.max(0, Math.round(editFrame)));
+  for (const item of layouts) {
+    if (clamped < item.editEnd || item.index === layouts.length - 1) {
+      const offset = Math.min(item.length, Math.max(0, clamped - item.editStart));
+      return {
+        clip: item,
+        clipIndex: item.index,
+        sourceFrame: item.in + offset,
+        editFrame: clamped,
+      };
+    }
+  }
+  return null;
+}
+
+export function sourceFrameToEdit(timeline, sourceFrame) {
+  const layouts = clipLayouts(timeline);
+  for (const item of layouts) {
+    if (sourceFrame >= item.in && sourceFrame <= item.out) {
+      return item.editStart + (sourceFrame - item.in);
+    }
+  }
+  return null;
+}
+
+/** Decide whether preview playback keeps going, jumps to the next piece, or stops. */
+export function nextPlaybackTarget(timeline, currentSourceFrame, activeClipIndex = 0) {
+  const clips = timeline?.clips ?? [];
+  if (!clips.length) return { done: true, clipIndex: 0, seekFrame: null };
+  const idx = Math.min(clips.length - 1, Math.max(0, activeClipIndex));
+  const current = clips[idx];
+  if (currentSourceFrame < current.out - 0.5) {
+    return { done: false, clipIndex: idx, seekFrame: null };
+  }
+  const next = idx + 1;
+  if (next < clips.length) {
+    return { done: false, clipIndex: next, seekFrame: clips[next].in };
+  }
+  return { done: true, clipIndex: idx, seekFrame: null };
+}
+
+export function clampZoom(zoom) {
+  if (!Number.isFinite(zoom)) return MIN_ZOOM;
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+}
+
+export function nextZoom(zoom, factor) {
+  return clampZoom(Number((zoom * factor).toFixed(2)));
+}
+
+export function clampTrim(timeline, clip, edge, targetFrame, minSeconds = MIN_CLIP_SECONDS) {
+  const { fps } = parseRate(timeline?.rate);
+  const minFrames = Math.max(1, Math.round(minSeconds * fps));
+  const maxLength = timeline?.length ?? clip.out;
+  if (edge === 'in') {
+    return Math.min(clip.out - minFrames, Math.max(0, Math.round(targetFrame)));
+  }
+  if (edge === 'out') {
+    return Math.max(clip.in + minFrames, Math.min(maxLength, Math.round(targetFrame)));
+  }
+  return Math.round(targetFrame);
+}
+
+export function clipPreviewText(clip, timeline, segments = []) {
+  const { fps } = parseRate(timeline?.rate);
+  for (const line of segments) {
+    const start = Math.round(line.start * fps);
+    const end = Math.round(line.end * fps);
+    const overlap = Math.min(end, clip.out) - Math.max(start, clip.in);
+    if (overlap > 0 && overlap >= (end - start) / 2) {
+      const words = String(line.text || '').trim().split(/\s+/).filter(Boolean);
+      return words.slice(0, 6).join(' ');
+    }
+  }
+  return '';
+}

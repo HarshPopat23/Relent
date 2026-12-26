@@ -6,6 +6,7 @@ import Transcript from './components/Transcript';
 import Viewer from './components/Viewer';
 import Working from './components/Working';
 import { deleteJson, getJson, patchJson, postJson } from './api';
+import { editFrameToSource, parseRate, totalFrames } from './timelineMath';
 import { uploadVideo } from './upload';
 
 const ACTIVE_STATUSES = new Set(['waiting', 'running', 'cancelling']);
@@ -22,6 +23,12 @@ function setProjectParam(projectId) {
   window.history.pushState({}, '', `${url.pathname}${url.search}`);
 }
 
+function isTypingTarget(target) {
+  if (!target) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
 export default function App() {
   const [online, setOnline] = useState(null);
   const [projects, setProjects] = useState([]);
@@ -31,13 +38,20 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(null);
   const [error, setError] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [selectedClipId, setSelectedClipId] = useState(null);
+  const [editFrame, setEditFrame] = useState(0);
   const [chat, setChat] = useState({ busy: false, error: '', history: [] });
   const [clip, setClip] = useState({ busy: false, error: '', data: null });
   const [view, setView] = useState('source');
   const [time, setTime] = useState(0);
   const video = useRef(null);
   const pollTimers = useRef({});
+  const editQueueRef = useRef(Promise.resolve());
+  const resultRef = useRef(null);
   const unmounted = useRef(false);
+
+  resultRef.current = result;
 
   const stopPolling = useCallback((jobId) => {
     const timer = pollTimers.current[jobId];
@@ -56,12 +70,37 @@ export default function App() {
     }
   }, []);
 
+  const applyTimelineState = useCallback((state) => {
+    setResult((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        timeline: state.timeline,
+        revision: state.revision,
+        can_undo: state.can_undo,
+        can_redo: state.can_redo,
+        undo_label: state.undo_label,
+        seconds: state.seconds,
+        heard: state.heard,
+      };
+    });
+    if (state.timeline?.clips?.length) {
+      setSelectedClipId((prev) =>
+        state.timeline.clips.some((c) => c.id === prev) ? prev : state.timeline.clips[0].id,
+      );
+      const maxFrame = totalFrames(state.timeline);
+      setEditFrame((prev) => Math.min(prev, maxFrame));
+    }
+  }, []);
+
   const openProject = useCallback(async (projectId, { pushUrl = true } = {}) => {
     setError('');
     try {
       const data = await getJson(`/api/projects/${encodeURIComponent(projectId)}`);
       if (unmounted.current) return;
       setResult(data);
+      setSelectedClipId(data.timeline?.clips?.[0]?.id ?? null);
+      setEditFrame(0);
       setChat({ busy: false, error: '', history: data.chat_history || [] });
       const latestClip = data.clips?.length ? data.clips[data.clips.length - 1] : null;
       setClip({ busy: false, error: '', data: latestClip });
@@ -70,6 +109,69 @@ export default function App() {
       if (pushUrl) setProjectParam(data.id);
     } catch (problem) {
       if (!unmounted.current) setError(problem.message);
+    }
+  }, []);
+
+  const enqueueEdit = useCallback((actionFn) => {
+    editQueueRef.current = editQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        const current = resultRef.current;
+        if (!current?.id) return;
+        setEditBusy(true);
+        setError('');
+        try {
+          const response = await actionFn(current);
+          if (response.status === 409) {
+            await openProject(current.id, { pushUrl: false });
+            setError('This project changed in another tab. It is up to date now.');
+            return;
+          }
+          const data = await response.json().catch(() => null);
+          if (!response.ok || !data || data.error) {
+            throw new Error(data?.error || 'Could not save this edit.');
+          }
+          applyTimelineState(data);
+        } catch (problem) {
+          if (!unmounted.current) setError(problem.message);
+        } finally {
+          if (!unmounted.current) setEditBusy(false);
+        }
+      });
+    return editQueueRef.current;
+  }, [applyTimelineState, openProject]);
+
+  const sendEdit = useCallback((op) => enqueueEdit((current) =>
+    fetch(`/api/projects/${encodeURIComponent(current.id)}/edits`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: current.revision, op }),
+    }),
+  ), [enqueueEdit]);
+
+  const sendLineEdit = useCallback((lines) => enqueueEdit((current) =>
+    fetch(`/api/projects/${encodeURIComponent(current.id)}/edits`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: current.revision, lines }),
+    }),
+  ), [enqueueEdit]);
+
+  const sendUndo = useCallback(() => enqueueEdit((current) =>
+    fetch(`/api/projects/${encodeURIComponent(current.id)}/undo`, { method: 'POST' }),
+  ), [enqueueEdit]);
+
+  const sendRedo = useCallback(() => enqueueEdit((current) =>
+    fetch(`/api/projects/${encodeURIComponent(current.id)}/redo`, { method: 'POST' }),
+  ), [enqueueEdit]);
+
+  const saveVersion = useCallback(async (name) => {
+    const current = resultRef.current;
+    if (!current?.id) return;
+    try {
+      await postJson(`/api/projects/${encodeURIComponent(current.id)}/versions`, { name });
+    } catch (problem) {
+      setError(problem.message);
     }
   }, []);
 
@@ -104,6 +206,9 @@ export default function App() {
             if (unmounted.current) return;
             const latestClip = data.clips?.length ? data.clips[data.clips.length - 1] : null;
             setResult(data);
+            if (data.timeline?.clips?.length) {
+              setSelectedClipId(data.timeline.clips[0].id);
+            }
             setClip({ busy: false, error: '', data: latestClip });
             video.current?.pause();
             if (latestClip) setView('clip');
@@ -130,6 +235,8 @@ export default function App() {
 
   const reset = useCallback(({ pushUrl = false } = {}) => {
     setResult(null);
+    setSelectedClipId(null);
+    setEditFrame(0);
     setError('');
     setChat({ busy: false, error: '', history: [] });
     setClip({ busy: false, error: '', data: null });
@@ -163,7 +270,7 @@ export default function App() {
             await openProject(initialProject, { pushUrl: false });
             const activeClip = (jobsData.jobs || []).find(
               (job) =>
-                job.kind === 'clip' &&
+                (job.kind === 'clip' || job.kind === 'render') &&
                 job.project_id === initialProject &&
                 ACTIVE_STATUSES.has(job.status),
             );
@@ -194,11 +301,52 @@ export default function App() {
     };
   }, [loadProjects, openProject, pollJob, reset]);
 
+  // Global keyboard shortcuts for timeline editing (ignored while typing in a field).
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      const current = resultRef.current;
+      if (!current?.timeline || isTypingTarget(event.target)) return;
+      const mod = event.ctrlKey || event.metaKey;
+
+      if (mod && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+        event.preventDefault();
+        if (current.can_undo) sendUndo();
+      } else if ((mod && event.key.toLowerCase() === 'z' && event.shiftKey) || (mod && event.key.toLowerCase() === 'y')) {
+        event.preventDefault();
+        if (current.can_redo) sendRedo();
+      } else if (event.key.toLowerCase() === 's' && !mod) {
+        const at = editFrameToSource(current.timeline, editFrame);
+        if (at) {
+          event.preventDefault();
+          sendEdit({ type: 'split', clip: at.clip.id, at: at.sourceFrame });
+        }
+      } else if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (selectedClipId && current.timeline.clips.length > 1) {
+          event.preventDefault();
+          sendEdit({ type: 'delete', clip: selectedClipId });
+        }
+      } else if (event.key === ' ' && video.current) {
+        event.preventDefault();
+        if (video.current.paused) video.current.play().catch(() => {});
+        else video.current.pause();
+      } else if (!event.altKey && !mod && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && video.current) {
+        event.preventDefault();
+        const { fps } = parseRate(current.timeline.rate);
+        const step = (event.key === 'ArrowRight' ? 1 : -1) / fps;
+        const nextTime = Math.max(0, video.current.currentTime + step);
+        video.current.currentTime = nextTime;
+        setTime(nextTime);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editFrame, selectedClipId, sendEdit, sendRedo, sendUndo]);
+
   const cancelJob = async (jobId) => {
     try {
       const data = await postJson(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {});
       if (data.job?.kind === 'process') setProcessJob(data.job);
-      else if (data.job?.kind === 'clip') setClipJob(data.job);
+      else if (data.job?.kind === 'clip' || data.job?.kind === 'render') setClipJob(data.job);
     } catch (problem) {
       setError(problem.message);
     }
@@ -252,6 +400,19 @@ export default function App() {
     }
   };
 
+  const renderVideo = async () => {
+    if (!result?.id) return;
+    setClip((old) => ({ ...old, busy: true, error: '' }));
+    try {
+      const data = await postJson(`/api/projects/${encodeURIComponent(result.id)}/render`, {});
+      if (!data.job_id) throw new Error('Could not start render job.');
+      setClipJob({ id: data.job_id, kind: 'render', status: 'waiting', stage: '', progress: 0 });
+      pollJob(data.job_id, 'clip');
+    } catch (problem) {
+      setClip((old) => ({ ...old, busy: false, error: problem.message }));
+    }
+  };
+
   const renameProject = async (projectId, name) => {
     await patchJson(`/api/projects/${encodeURIComponent(projectId)}`, { name });
     await loadProjects();
@@ -263,14 +424,13 @@ export default function App() {
   };
 
   const seek = (seconds) => {
-    setView('source');
+    if (view === 'clip') setView('source');
     setTime(seconds);
     if (video.current) video.current.currentTime = seconds;
   };
 
   const working = uploading || Boolean(processJob);
-  const kept = useMemo(() => clip.data?.selected_segments ?? [], [clip.data]);
-  const keptStarts = useMemo(() => new Set(kept.map((line) => line.start)), [kept]);
+  const heardSet = useMemo(() => new Set(result?.heard ?? []), [result?.heard]);
 
   return (
     <div className={`app${result && !working ? ' has-video' : ''}`}>
@@ -300,14 +460,50 @@ export default function App() {
         )}
         {!working && result && (
           <div className="desk">
-            <Transcript segments={result.segments ?? []} keptStarts={keptStarts} onSeek={seek} />
+            <Transcript
+              segments={result.segments ?? []}
+              heardSet={result.timeline ? heardSet : null}
+              onSeek={seek}
+              onEditLines={sendLineEdit}
+              canEdit={Boolean(result.timeline)}
+            />
             <Viewer
-              video={video} videoUrl={result.video_url} clipUrl={clip.data?.reel_url} view={view} onView={setView}
-              segments={result.segments ?? []} kept={kept} time={time} onTime={setTime} onSeek={seek}
+              video={video}
+              videoUrl={result.video_url}
+              clipUrl={clip.data?.reel_url}
+              view={view}
+              onView={setView}
+              segments={result.segments ?? []}
+              timeline={result.timeline}
+              time={time}
+              onTime={setTime}
+              onSeek={seek}
+              selectedClipId={selectedClipId}
+              onSelectClip={setSelectedClipId}
+              onEdit={sendEdit}
+              canUndo={Boolean(result.can_undo)}
+              canRedo={Boolean(result.can_redo)}
+              undoLabel={result.undo_label}
+              onUndo={sendUndo}
+              onRedo={sendRedo}
+              onSaveVersion={saveVersion}
+              editBusy={editBusy}
+              editFrame={editFrame}
+              onEditFrame={setEditFrame}
             />
             <SidePanel
               result={result}
-              clip={{ busy: clip.busy, error: clip.error, clip: clip.data, job: clipJob, onMake: makeClip, onCancel: cancelJob }}
+              clip={{
+                busy: clip.busy,
+                error: clip.error,
+                clip: clip.data,
+                job: clipJob,
+                revision: result.revision,
+                hasTimeline: Boolean(result.timeline),
+                onMake: makeClip,
+                onRender: renderVideo,
+                onCancel: cancelJob,
+              }}
               ask={{ busy: chat.busy, error: chat.error, history: chat.history, onAsk: ask }}
             />
           </div>

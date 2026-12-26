@@ -76,7 +76,19 @@ Streams the project's source video with HTTP Range support.
 Asks a question against the project's own vector index (`vector_db/<id>.sqlite3`), rebuilding the index from the saved transcript if the file is missing. Saves the Q&A turn in the project's `chat_history`.
 
 ### `POST /api/projects/{id}/reel`
-Queues a background `clip` job for the project. Returns `202 Accepted` with `{"job_id": "..."}`. On completion, the clip is saved on the project and available at `/api/media/reels/<filename>`.
+Queues a background `clip` job for the project. Selects lines, saves them to the project timeline as one undoable `keep_only` edit (`actor="ai"`, `label="AI clip: <request>"`), and renders the video. Returns `202 Accepted` with `{"job_id": "..."}`.
+
+### `POST /api/projects/{id}/edits`
+Applies one timeline edit (`{"revision", "op"}`) or line range edit (`{"revision", "lines": {"action": "remove" | "add", "first", "last"}}`). Returns `timeline`, `revision`, `can_undo`, `can_redo`, `undo_label`, `seconds`, and `heard`. Returns `422` for `EditError`, `409` for `StaleEdit` or projects without a picture.
+
+### `POST /api/projects/{id}/undo` & `POST /api/projects/{id}/redo`
+Steps backward or forward one edit in the project's undo history and returns the updated timeline state.
+
+### `GET /api/projects/{id}/versions`, `POST /api/projects/{id}/versions`, `POST /api/projects/{id}/versions/{version_id}/restore`
+Lists, saves, or restores named timeline versions. Restoring is a normal undoable edit.
+
+### `POST /api/projects/{id}/render`
+Queues a background `render` job that calls `render_timeline` with the saved timeline and appends the finished video (with its `revision`) to the project's `clips`.
 
 ### `GET /api/projects/{id}/download/{format}`
 Exports the project report as `pdf`, `markdown`, `summary`, or `transcript`.

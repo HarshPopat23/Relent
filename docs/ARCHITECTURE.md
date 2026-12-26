@@ -117,6 +117,12 @@ graph TB
    ```
 4. **Concatenation**: Merges individual subclips into a final polished reel in `reels/`.
 
+### G. Frame-Accurate Editable Timeline (`core/timeline.py`, `core/review.py`, `frontend/src/components/Timeline.jsx`)
+1. Every manual edit (trim, split, delete, reorder, cut/bring back lines) and every AI clip (`keep_only`) goes through `apply_op()` and is stored as an undoable revision in SQLite (`Store.commit`).
+2. `frontend/src/timelineMath.js` holds pure frame/time/zoom/trim/playback math tested with `node --test`.
+3. `Viewer.jsx` previews `"Your edit"` directly from the source video using `requestVideoFrameCallback` (falling back to `requestAnimationFrame`), jumping seamlessly across cuts including out-of-order pieces.
+4. `POST /api/projects/{id}/render` runs `render_timeline()` on the saved timeline and records the revision that produced each finished file.
+
 ---
 
 ## 3. Directory Layout & File Organization

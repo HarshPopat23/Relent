@@ -85,6 +85,11 @@ jobs:
           cd frontend
           npm ci
 
+      - name: Run Frontend Tests
+        run: |
+          cd frontend
+          npm test
+
       - name: Build Frontend Production Bundle
         run: |
           cd frontend

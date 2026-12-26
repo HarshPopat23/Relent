@@ -38,12 +38,21 @@ from starlette.staticfiles import StaticFiles
 
 from core import vector_store
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL
-from core.projects import JobRunner, Store, now
+from core.projects import JobRunner, StaleEdit, Store, now
 from core.rag_engine import TranscriptChat, ask_question
-from core.timeline import new_timeline
+from core.review import heard, line_range
+from core.script_generator import ReelSelectionError, build_script_text, select_segments_for_request
+from core.timeline import (
+    EditError,
+    apply_op,
+    frame,
+    new_timeline,
+    total_frames,
+)
+from core.timeline import seconds as timeline_seconds
 from core.transcriber import SPEECH_MODEL
-from core.video_clipper import REEL_DIR
-from main import run_pipeline, run_reel_pipeline
+from core.video_clipper import REEL_DIR, kept_ranges, render_timeline
+from main import run_pipeline
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
 from utils.ffmpeg import frame_rate, media_info
 from utils.youtube import youtube_url
@@ -198,7 +207,41 @@ def _serialize_job(job: dict) -> dict:
     }
 
 
-def _serialize_project(project: dict) -> dict:
+def _timeline_state(store: Store, project: dict) -> dict:
+    """Return the current timeline, undo/redo metadata, total length, and heard line numbers."""
+    timeline = project.get("timeline")
+    revision = project.get("revision", 0)
+    history = store.history(project["id"])
+    active = [row for row in history if not row["undone"]]
+    undone = [row for row in history if row["undone"]]
+    lines = (project.get("result") or {}).get("segments", [])
+    return {
+        "timeline": timeline,
+        "revision": revision,
+        "can_undo": bool(active),
+        "can_redo": bool(undone),
+        "undo_label": active[0]["label"] if active else None,
+        "seconds": timeline_seconds(timeline, total_frames(timeline)) if timeline else 0.0,
+        "heard": heard(timeline, lines) if timeline else [],
+    }
+
+
+def _op_label(op: dict) -> str:
+    kind = op.get("type") if isinstance(op, dict) else ""
+    labels = {
+        "trim": "Trim piece",
+        "split": "Split piece",
+        "delete": "Delete piece",
+        "move": "Reorder piece",
+        "remove": "Cut part",
+        "add": "Bring back part",
+        "keep_only": "Keep selection",
+        "set": "Change settings",
+    }
+    return labels.get(kind, "Edit timeline")
+
+
+def _serialize_project(project: dict, store: Store | None = None) -> dict:
     """Return everything the UI needs for a project without exposing disk paths."""
     result = project.get("result") or {}
     video_path = project.get("video_path")
@@ -212,11 +255,12 @@ def _serialize_project(project: dict) -> dict:
             "script": clip.get("script", ""),
             "reel_url": clip.get("reel_url"),
             "selected_segments": clip.get("selected_segments", []),
+            "revision": clip.get("revision"),
             "created_at": clip.get("created_at"),
         }
         for clip in result.get("clips", [])
     ]
-    return {
+    payload = {
         "id": project["id"],
         "name": project["name"],
         "created_at": project["created_at"],
@@ -235,6 +279,9 @@ def _serialize_project(project: dict) -> dict:
         "clips": clips,
         "media": result.get("media"),
     }
+    if store is not None:
+        payload.update(_timeline_state(store, project))
+    return payload
 
 
 def _is_inside(candidate: Path, folder: Path) -> bool:
@@ -404,7 +451,7 @@ async def api_get_project(request: Request):
     project = store.project(project_id)
     if not project:
         return JSONResponse({"error": "Project not found."}, status_code=404)
-    return JSONResponse(_serialize_project(project))
+    return JSONResponse(_serialize_project(project, store))
 
 
 async def api_rename_project(request: Request):
@@ -502,6 +549,171 @@ async def api_project_chat(request: Request):
     result["chat_history"] = history
     store.save_result(project_id, result)
     return JSONResponse({"question": question, "answer": answer, "history": history})
+
+
+def _load_editable_project(request: Request):
+    """Return (store, project, None) or (None, None, JSONResponse) for timeline routes."""
+    project_id = request.path_params.get("id", "")
+    if not _valid_id(project_id):
+        return None, None, JSONResponse({"error": "Project not found."}, status_code=404)
+    store: Store = request.app.state.store
+    project = store.project(project_id)
+    if not project:
+        return None, None, JSONResponse({"error": "Project not found."}, status_code=404)
+    if not project.get("timeline"):
+        return (
+            None,
+            None,
+            JSONResponse({"error": "This project has no picture to edit."}, status_code=409),
+        )
+    return store, project, None
+
+
+async def api_project_edit(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+
+    revision = body.get("revision")
+    if isinstance(revision, bool) or not isinstance(revision, int):
+        return JSONResponse({"error": "Revision must be a whole number."}, status_code=400)
+
+    timeline = project["timeline"]
+    lines = (project.get("result") or {}).get("segments", [])
+
+    try:
+        if "lines" in body and body["lines"] is not None:
+            spec = body["lines"]
+            action = spec.get("action")
+            first, last = spec.get("first"), spec.get("last")
+            if action not in {"remove", "add"}:
+                raise EditError("Line action must be remove or add.")
+            if (
+                isinstance(first, bool)
+                or isinstance(last, bool)
+                or not isinstance(first, int)
+                or not isinstance(last, int)
+            ):
+                raise EditError("Line numbers must be whole numbers.")
+            bounds = line_range(timeline, lines, first, last)
+            op = {"type": action, **bounds}
+            verb = "Cut" if action == "remove" else "Bring back"
+            label = (
+                f"{verb} line {first + 1}"
+                if first == last
+                else f"{verb} lines {first + 1} to {last + 1}"
+            )
+        elif "op" in body and body["op"] is not None:
+            op = body["op"]
+            label = _op_label(op)
+        else:
+            return JSONResponse({"error": "Provide an edit op or line range."}, status_code=400)
+
+        updated = apply_op(timeline, op)
+    except EditError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+
+    try:
+        store.commit(project["id"], revision, updated, label, "you")
+    except StaleEdit as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+    refreshed = store.project(project["id"])
+    return JSONResponse(_timeline_state(store, refreshed))
+
+
+async def api_project_undo(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    store.step(project["id"], undo=True)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+async def api_project_redo(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    store.step(project["id"], undo=False)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+async def api_project_versions(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    return JSONResponse(
+        {"versions": store.versions(project["id"]), **_timeline_state(store, project)}
+    )
+
+
+async def api_project_save_version(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        name = str(body.get("name", "")).strip()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not name or len(name) > MAX_PROJECT_NAME:
+        return JSONResponse(
+            {"error": f"Version name must be between 1 and {MAX_PROJECT_NAME} characters."},
+            status_code=400,
+        )
+    version_id = store.save_version(project["id"], name, project["timeline"])
+    return JSONResponse(
+        {
+            "id": version_id,
+            "name": name,
+            "versions": store.versions(project["id"]),
+            **_timeline_state(store, project),
+        },
+        status_code=201,
+    )
+
+
+async def api_project_restore_version(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    version_id = request.path_params.get("version_id", "")
+    if not _valid_id(version_id):
+        return JSONResponse({"error": "Version not found."}, status_code=404)
+    saved = store.version(project["id"], version_id)
+    if saved is None:
+        return JSONResponse({"error": "Version not found."}, status_code=404)
+    version_name = next(
+        (v["name"] for v in store.versions(project["id"]) if v["id"] == version_id),
+        "saved version",
+    )
+    revision = project["revision"]
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and "revision" in body:
+            if isinstance(body["revision"], bool) or not isinstance(body["revision"], int):
+                return JSONResponse({"error": "Revision must be a whole number."}, status_code=400)
+            revision = body["revision"]
+    except Exception:
+        pass
+    try:
+        store.commit(project["id"], revision, saved, f"Restore version: {version_name}", "you")
+    except StaleEdit as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+async def api_project_render(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    runner: JobRunner = request.app.state.runner
+    job_id = runner.start("render", {}, project_id=project["id"])
+    return JSONResponse({"job_id": job_id}, status_code=202)
 
 
 async def api_project_reel(request: Request):
@@ -727,6 +939,35 @@ def _make_handlers(store: Store) -> dict:
         store._write("UPDATE jobs SET project_id = ? WHERE id = ?", (project_id, job["id"]))
         return {"project_id": project_id}
 
+    def _save_rendered_clip(
+        project_id: str,
+        timeline: dict,
+        revision: int,
+        segments: list[dict],
+        reel_path: str,
+    ) -> str:
+        filename = os.path.basename(reel_path)
+        reel_url = f"/api/media/reels/{filename}"
+        heard_ids = heard(timeline, segments)
+        selected_segments = [segments[i] for i in heard_ids if 0 <= i < len(segments)]
+        script_text = build_script_text(selected_segments)
+        latest = store.project(project_id)
+        result = dict((latest or {}).get("result") or {})
+        clips = list(result.get("clips", []))
+        clips.append(
+            {
+                "script": script_text,
+                "reel_url": reel_url,
+                "selected_segments": selected_segments,
+                "revision": revision,
+                "path": reel_path,
+                "created_at": now(),
+            }
+        )
+        result["clips"] = clips
+        store.save_result(project_id, result)
+        return reel_url
+
     def handle_clip(job: dict, report) -> dict:
         project_id = job.get("project_id")
         if not project_id or not _valid_id(project_id):
@@ -734,36 +975,54 @@ def _make_handlers(store: Store) -> dict:
         project = store.project(project_id)
         if not project:
             raise ValueError("Project not found.")
+        if not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
         user_request = job["payload"]["request"]
+        result = project.get("result") or {}
+        segments = result.get("segments", [])
+        if not segments:
+            raise RuntimeError("No transcript segments available to build a reel.")
         report("Choosing moments", 0.2)
-        reel_result = run_reel_pipeline(
-            {**(project.get("result") or {}), "video_path": project.get("video_path")},
-            user_request,
+        try:
+            selected = select_segments_for_request(segments, user_request, result.get("title", ""))
+        except ReelSelectionError as exc:
+            raise RuntimeError(str(exc)) from exc
+        if not selected:
+            raise RuntimeError("No matching content was found in the transcript for that request.")
+        report("Saving edit", 0.55)
+        timeline = project["timeline"]
+        parts = [
+            {"in": frame(timeline, s), "out": frame(timeline, e)} for s, e in kept_ranges(selected)
+        ]
+        updated = apply_op(timeline, {"type": "keep_only", "parts": parts})
+        new_revision = store.commit(
+            project_id, project["revision"], updated, f"AI clip: {user_request}", "ai"
         )
-        if reel_result.get("error"):
-            raise RuntimeError(reel_result["error"])
-        reel_path = reel_result.get("reel_path")
-        reel_url = None
-        if reel_path and os.path.exists(reel_path):
-            filename = os.path.basename(reel_path)
-            reel_url = f"/api/media/reels/{filename}"
-        report("Saving clip", 0.9)
-        result = dict(project.get("result") or {})
-        clips = list(result.get("clips", []))
-        clips.append(
-            {
-                "script": reel_result.get("script", ""),
-                "reel_url": reel_url,
-                "selected_segments": reel_result.get("selected_segments", []),
-                "path": reel_path,
-                "created_at": now(),
-            }
-        )
-        result["clips"] = clips
-        store.save_result(project_id, result)
-        return {"project_id": project_id, "reel_url": reel_url}
+        report("Rendering video", 0.7)
+        reel_path = render_timeline(project.get("video_path"), updated, segments)
+        report("Saving clip", 0.95)
+        reel_url = _save_rendered_clip(project_id, updated, new_revision, segments, reel_path)
+        return {"project_id": project_id, "reel_url": reel_url, "revision": new_revision}
 
-    return {"process": handle_process, "clip": handle_clip}
+    def handle_render(job: dict, report) -> dict:
+        project_id = job.get("project_id")
+        if not project_id or not _valid_id(project_id):
+            raise ValueError("Project not found.")
+        project = store.project(project_id)
+        if not project:
+            raise ValueError("Project not found.")
+        if not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        timeline = project["timeline"]
+        revision = project["revision"]
+        segments = (project.get("result") or {}).get("segments", [])
+        report("Rendering video", 0.3)
+        reel_path = render_timeline(project.get("video_path"), timeline, segments)
+        report("Saving video", 0.9)
+        reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
+        return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
+
+    return {"process": handle_process, "clip": handle_clip, "render": handle_render}
 
 
 def create_app(
@@ -791,6 +1050,17 @@ def create_app(
         Route("/api/projects/{id}/video", api_project_video, methods=["GET"]),
         Route("/api/projects/{id}/chat", api_project_chat, methods=["POST"]),
         Route("/api/projects/{id}/reel", api_project_reel, methods=["POST"]),
+        Route("/api/projects/{id}/edits", api_project_edit, methods=["POST"]),
+        Route("/api/projects/{id}/undo", api_project_undo, methods=["POST"]),
+        Route("/api/projects/{id}/redo", api_project_redo, methods=["POST"]),
+        Route("/api/projects/{id}/versions", api_project_versions, methods=["GET"]),
+        Route("/api/projects/{id}/versions", api_project_save_version, methods=["POST"]),
+        Route(
+            "/api/projects/{id}/versions/{version_id}/restore",
+            api_project_restore_version,
+            methods=["POST"],
+        ),
+        Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
         Route("/api/projects/{id}/download/{format}", api_project_download, methods=["GET"]),
         Route("/api/media/{folder}/{filename}", api_serve_media, methods=["GET"]),
     ]

@@ -1,52 +1,184 @@
-import { useState } from 'react';
-import { clock } from '../time';
+import { useEffect, useRef, useState } from 'react';
+import Timeline from './Timeline';
+import {
+  framesToSeconds,
+  nextPlaybackTarget,
+  secondsToFrames,
+  sourceFrameToEdit,
+} from '../timelineMath';
 
-export default function Viewer({ video, videoUrl, clipUrl, view, onView, segments, kept, time, onTime, onSeek }) {
+export default function Viewer({
+  video,
+  videoUrl,
+  clipUrl,
+  view,
+  onView,
+  segments,
+  timeline,
+  time,
+  onTime,
+  onSeek,
+  selectedClipId,
+  onSelectClip,
+  onEdit,
+  canUndo,
+  canRedo,
+  undoLabel,
+  onUndo,
+  onRedo,
+  onSaveVersion,
+  editBusy,
+  editFrame,
+  onEditFrame,
+}) {
   const [duration, setDuration] = useState(0);
   const [failedUrl, setFailedUrl] = useState(null);
-  const total = duration || segments.at(-1)?.end || 1;
-  const showClip = view === 'clip' && clipUrl;
-  const jump = (event) => {
-    const box = event.currentTarget.getBoundingClientRect();
-    onSeek(((event.clientX - box.left) / box.width) * total);
+  const activePieceRef = useRef(0);
+  const showRendered = view === 'clip' && clipUrl;
+  const previewEdit = view === 'edit' && Boolean(timeline?.clips?.length);
+
+  // Seamless-ish preview of "Your edit" without rendering (works out of source order).
+  useEffect(() => {
+    const el = video.current;
+    if (!el || !previewEdit || !timeline?.clips?.length) return undefined;
+
+    let rafId = null;
+    let rvfcId = null;
+    let stopped = false;
+
+    const step = () => {
+      if (stopped) return;
+      const elNow = video.current;
+      if (elNow && !elNow.paused) {
+        const curFrame = secondsToFrames(timeline, elNow.currentTime);
+        const decision = nextPlaybackTarget(timeline, curFrame, activePieceRef.current);
+        if (decision.done) {
+          elNow.pause();
+        } else if (decision.seekFrame !== null) {
+          activePieceRef.current = decision.clipIndex;
+          elNow.currentTime = framesToSeconds(timeline, decision.seekFrame);
+        } else {
+          const clip = timeline.clips[activePieceRef.current];
+          if (clip) {
+            const ef = sourceFrameToEdit(timeline, curFrame);
+            if (ef !== null) onEditFrame(ef);
+          }
+        }
+      }
+      if (typeof el.requestVideoFrameCallback === 'function') {
+        rvfcId = el.requestVideoFrameCallback(step);
+      } else {
+        rafId = requestAnimationFrame(step);
+      }
+    };
+
+    const onPlay = () => {
+      const curFrame = secondsToFrames(timeline, el.currentTime);
+      const found = timeline.clips.findIndex((c) => curFrame >= c.in && curFrame < c.out);
+      if (found === -1) {
+        activePieceRef.current = 0;
+        el.currentTime = framesToSeconds(timeline, timeline.clips[0].in);
+      } else {
+        activePieceRef.current = found;
+      }
+    };
+
+    el.addEventListener('play', onPlay);
+    if (typeof el.requestVideoFrameCallback === 'function') {
+      rvfcId = el.requestVideoFrameCallback(step);
+    } else {
+      rafId = requestAnimationFrame(step);
+    }
+
+    return () => {
+      stopped = true;
+      el.removeEventListener('play', onPlay);
+      if (rvfcId !== null && typeof el.cancelVideoFrameCallback === 'function') {
+        el.cancelVideoFrameCallback(rvfcId);
+      }
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [video, previewEdit, timeline, onEditFrame]);
+
+  const seekEdit = (targetEditFrame) => {
+    if (!timeline?.clips?.length) return;
+    let cursor = 0;
+    for (let i = 0; i < timeline.clips.length; i++) {
+      const clip = timeline.clips[i];
+      const len = clip.out - clip.in;
+      if (targetEditFrame <= cursor + len || i === timeline.clips.length - 1) {
+        const offset = Math.min(len, Math.max(0, targetEditFrame - cursor));
+        activePieceRef.current = i;
+        onEditFrame(cursor + offset);
+        onSelectClip(clip.id);
+        onSeek(framesToSeconds(timeline, clip.in + offset));
+        break;
+      }
+      cursor += len;
+    }
   };
+
   return (
     <section className="viewer" aria-label="Video">
-      {clipUrl && (
-        <div className="switch" role="group" aria-label="Choose what to watch">
-          <button type="button" aria-pressed={!showClip} onClick={() => onView('source')}>Original</button>
-          <button type="button" aria-pressed={Boolean(showClip)} onClick={() => onView('clip')}>Your clip</button>
+      {(videoUrl || clipUrl) && (
+        <div className="switch-wrap">
+          <div className="switch" role="group" aria-label="Choose what to watch">
+            <button type="button" aria-pressed={view === 'source'} onClick={() => onView('source')}>Whole video</button>
+            {timeline && (
+              <button type="button" aria-pressed={view === 'edit'} onClick={() => onView('edit')}>Your edit</button>
+            )}
+            {clipUrl && (
+              <button type="button" aria-pressed={showRendered} onClick={() => onView('clip')}>Finished video</button>
+            )}
+          </div>
+          {view === 'edit' && (
+            <p className="hint switch-hint">The preview can pause for a moment at a cut. The finished video does not.</p>
+          )}
         </div>
       )}
       <div className="screen">
-        {showClip && <video key={clipUrl} src={clipUrl} controls />}
+        {showRendered && <video key={clipUrl} src={clipUrl} controls />}
         {videoUrl ? (
           <video
             ref={video}
             src={videoUrl}
             controls
-            hidden={Boolean(showClip)}
+            hidden={Boolean(showRendered)}
             onLoadedMetadata={(event) => Number.isFinite(event.target.duration) && setDuration(event.target.duration)}
-            onTimeUpdate={(event) => onTime(event.target.currentTime)}
+            onTimeUpdate={(event) => {
+              const t = event.target.currentTime;
+              onTime(t);
+              if (timeline && !previewEdit) {
+                const ef = sourceFrameToEdit(timeline, secondsToFrames(timeline, t));
+                if (ef !== null) onEditFrame(ef);
+              }
+            }}
             onError={() => setFailedUrl(videoUrl)}
           />
-        ) : !showClip && <p className="empty">There is no picture for this source. The transcript and notes still work.</p>}
+        ) : !showRendered && <p className="empty">There is no picture for this source. The transcript and notes still work.</p>}
       </div>
-      {failedUrl && failedUrl === videoUrl && !showClip && (
+      {failedUrl && failedUrl === videoUrl && !showRendered && (
         <p className="problem" role="alert">Your browser cannot play this video format. The transcript and clips still work.</p>
       )}
-      <div className="strip-wrap">
-        <div className="strip" onClick={jump} aria-hidden="true">
-          {segments.map((line) => (
-            <i key={line.start} style={{ left: `${(line.start / total) * 100}%`, width: `${((line.end - line.start) / total) * 100}%` }} />
-          ))}
-          {kept.map((line) => (
-            <i key={`kept-${line.start}`} className="kept" style={{ left: `${(line.start / total) * 100}%`, width: `max(3px, ${((line.end - line.start) / total) * 100}%)` }} />
-          ))}
-          <em style={{ left: `${Math.min(100, (time / total) * 100)}%` }} />
-        </div>
-        <p className="strip-times"><span>{clock(time)}</span><span>{kept.length ? `${kept.length} lines kept` : `${segments.length} lines`}</span><span>{clock(total)}</span></p>
-      </div>
+      <Timeline
+        timeline={timeline}
+        segments={segments}
+        sourceDuration={duration}
+        sourceTime={time}
+        editFrame={editFrame}
+        selectedClipId={selectedClipId}
+        onSelectClip={onSelectClip}
+        onSeekSource={onSeek}
+        onSeekEdit={seekEdit}
+        onEdit={onEdit}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        undoLabel={undoLabel}
+        onUndo={onUndo}
+        onRedo={onRedo}
+        onSaveVersion={onSaveVersion}
+        busy={editBusy}
+      />
     </section>
   );
 }

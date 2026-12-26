@@ -5,7 +5,7 @@ const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minu
 const NOTES = [['summary', 'Summary'], ['action_items', 'Action items'], ['key_decisions', 'Decisions'], ['open_questions', 'Open questions']];
 const FILES = [['pdf', 'PDF'], ['markdown', 'Markdown'], ['summary', 'Summary'], ['transcript', 'Transcript']];
 
-function ClipTab({ busy, error, clip, job, onMake, onCancel }) {
+function ClipTab({ busy, error, clip, job, revision, hasTimeline, onMake, onRender, onCancel }) {
   const [topic, setTopic] = useState('');
   const [length, setLength] = useState('1 minute');
   const submit = (event) => {
@@ -15,6 +15,9 @@ function ClipTab({ busy, error, clip, job, onMake, onCancel }) {
   const percent = Math.round((job?.progress ?? 0) * 100);
   const waiting = job?.status === 'waiting';
   const cancelling = job?.status === 'cancelling';
+  const staleRender = Boolean(
+    clip && typeof clip.revision === 'number' && typeof revision === 'number' && clip.revision !== revision,
+  );
 
   return (
     <>
@@ -27,13 +30,18 @@ function ClipTab({ busy, error, clip, job, onMake, onCancel }) {
             <label key={value}><input type="radio" name="length" checked={length === value} onChange={() => setLength(value)} /><span>{label}</span></label>
           ))}
         </fieldset>
-        <button className="button" disabled={!topic.trim() || busy}>{busy ? 'Cutting your clip' : 'Make the clip'}</button>
+        <button className="button" disabled={!topic.trim() || busy}>{busy ? 'Working' : 'Make the clip'}</button>
       </form>
+      {hasTimeline && (
+        <button type="button" className="button quiet" disabled={busy} onClick={onRender}>
+          Make video
+        </button>
+      )}
       <div aria-live="polite">
         {busy && (
           <div className="stack">
-            <progress aria-label="Making the clip" {...(waiting ? {} : { value: percent, max: 100 })} />
-            <p className="hint">{waiting ? 'Waiting for the current job.' : (job?.stage || 'Choosing sentences and cutting.')}</p>
+            <progress aria-label="Making the video" {...(waiting ? {} : { value: percent, max: 100 })} />
+            <p className="hint">{waiting ? 'Waiting for the current job.' : (job?.stage || 'Working on your video.')}</p>
             {job && (
               <button type="button" className="button quiet" disabled={cancelling} onClick={() => onCancel(job.id)}>
                 {cancelling ? 'Cancelling' : 'Cancel'}
@@ -43,6 +51,9 @@ function ClipTab({ busy, error, clip, job, onMake, onCancel }) {
         )}
       </div>
       {error && <p className="problem" role="alert">{error}</p>}
+      {staleRender && (
+        <p className="hint" role="status">Your edit changed since this video was made.</p>
+      )}
       {clip && (
         <div className="result">
           <a className="button" href={clip.reel_url} download="relent-clip.mp4"><Download size={18} aria-hidden="true" />Download clip</a>

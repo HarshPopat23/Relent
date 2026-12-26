@@ -62,13 +62,16 @@ def test_unreadable_model_output_is_an_error_but_empty_list_is_not():
 
 def test_reel_endpoint_fails_job_for_an_unsupported_request(tmp_path):
     import time
+    from fractions import Fraction
+
+    from core.timeline import new_timeline
 
     app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
     project_id = app.state.store.create_project(
         "Test",
         "x.mp4",
         {"segments": make_segments(3), "clips": []},
-        None,
+        new_timeline(Fraction(25, 1), 15.0),
     )
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         response = client.post(
