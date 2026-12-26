@@ -75,6 +75,9 @@ Streams the project's source video with HTTP Range support.
 ### `POST /api/projects/{id}/chat`
 Asks a question against the project's own vector index (`vector_db/<id>.sqlite3`), rebuilding the index from the saved transcript if the file is missing. Saves the Q&A turn in the project's `chat_history`.
 
+### `POST /api/projects/{id}/edit-request`
+Queues a background `edit` job (`{"request": "..."}`, `1`–`500` chars) that calls `core.edit_chat.plan_edits` and saves a waiting suggestion (`proposal`) without modifying the timeline. If there are no changes, no proposal is saved and the request is logged as `"nothing changed"`. Returns `409` if a suggestion is already waiting unless `{"replace": true}` is passed.
+
 ### `POST /api/projects/{id}/reel`
 Queues a background `clip` job that creates a **waiting suggestion (proposal)** without modifying the timeline or rendering. Each passage carries a factual reason from the selector (ranking or score). Pass `{"replace": true}` to overwrite an existing waiting suggestion. Returns `202 Accepted` with `{"job_id": "..."}`.
 

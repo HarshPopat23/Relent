@@ -153,9 +153,120 @@ function NotesTab({ result }) {
   );
 }
 
+const EXAMPLES = [
+  'Cut the part about ...',
+  'Keep only the opening and the ending',
+  'Add captions',
+  'Make it vertical',
+];
+
+function EditTab({
+  busy,
+  error,
+  job,
+  message,
+  proposal,
+  timeline,
+  segments,
+  revision,
+  proposalSeconds,
+  history,
+  hasTimeline,
+  onSuggest,
+  onCancel,
+  onToggleProposal,
+  onToggleAllProposal,
+  onListen,
+  onPreviewProposal,
+  onApplyProposal,
+  onDiscardProposal,
+  onAskAgain,
+}) {
+  const [request, setRequest] = useState('');
+  const submit = (event) => {
+    event.preventDefault();
+    if (request.trim() && !busy) onSuggest(request.trim());
+  };
+
+  if (proposal) {
+    return (
+      <ReviewPanel
+        proposal={proposal}
+        timeline={timeline}
+        segments={segments}
+        revision={revision}
+        seconds={proposalSeconds}
+        busy={busy}
+        error={error}
+        onToggle={onToggleProposal}
+        onToggleAll={onToggleAllProposal}
+        onListen={onListen}
+        onPreview={onPreviewProposal}
+        onApply={onApplyProposal}
+        onDiscard={onDiscardProposal}
+        onAskAgain={onAskAgain}
+      />
+    );
+  }
+
+  return (
+    <>
+      <form className="stack" onSubmit={submit}>
+        <label htmlFor="edit-chat-input">What should Relent change?</label>
+        <textarea
+          id="edit-chat-input"
+          rows="3"
+          maxLength={500}
+          value={request}
+          onChange={(event) => setRequest(event.target.value)}
+          placeholder="Describe an edit"
+        />
+        <p className="hint">Relent can cut, bring back, keep and reorder parts, add captions and change the shape.</p>
+        <button className="button" disabled={!request.trim() || busy || !hasTimeline}>
+          {busy ? 'Planning edits' : 'Suggest edits'}
+        </button>
+      </form>
+      <div className="edit-examples" role="group" aria-label="Examples">
+        {EXAMPLES.map((example) => (
+          <button
+            key={example}
+            type="button"
+            className="button quiet tl-btn"
+            onClick={() => setRequest(example)}
+          >
+            {example}
+          </button>
+        ))}
+      </div>
+      {busy && job && (
+        <div className="stack" aria-live="polite">
+          <progress aria-label="Planning edits" value={Math.round((job.progress ?? 0) * 100)} max={100} />
+          <p className="hint">{job.stage || 'Planning edits.'}</p>
+          <button type="button" className="button quiet tl-btn" onClick={() => onCancel(job.id)}>Cancel</button>
+        </div>
+      )}
+      {message && <p className="hint" role="status">{message}</p>}
+      {error && <p className="problem" role="alert">{error}</p>}
+      {history?.length > 0 && (
+        <div className="edit-history">
+          <h3>Past requests</h3>
+          <ul>
+            {[...history].reverse().map((item, idx) => (
+              <li key={idx}>
+                <span>{item.request}</span>
+                <span className="review-tag">{item.status}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function SidePanel(props) {
   const [tab, setTab] = useState('clip');
-  const tabs = { clip: 'Clip', ask: 'Ask', notes: 'Notes' };
+  const tabs = { clip: 'Clip', edit: 'Edit', ask: 'Ask', notes: 'Notes' };
   const move = (event) => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
     if (!step) return;
@@ -172,6 +283,7 @@ export default function SidePanel(props) {
         ))}
       </div>
       <div id="panel-clip" role="tabpanel" aria-labelledby="tab-clip" className="body" hidden={tab !== 'clip'}><ClipTab {...props.clip} /></div>
+      <div id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" className="body" hidden={tab !== 'edit'}><EditTab {...props.edit} /></div>
       <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" className="body" hidden={tab !== 'ask'}><AskTab {...props.ask} /></div>
       <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" className="body" hidden={tab !== 'notes'}><NotesTab result={props.result} /></div>
     </section>

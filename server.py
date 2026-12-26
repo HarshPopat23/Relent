@@ -37,10 +37,18 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from core import vector_store
+from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL
 from core.projects import JobRunner, StaleEdit, Store, now
 from core.rag_engine import TranscriptChat, ask_question
-from core.review import apply_accepted, heard, line_range, make_clip_proposal, warnings
+from core.review import (
+    apply_accepted,
+    heard,
+    line_range,
+    make_clip_proposal,
+    make_proposal,
+    warnings,
+)
 from core.script_generator import (
     ReelSelectionError,
     build_script_text,
@@ -280,6 +288,7 @@ def _serialize_project(project: dict, store: Store | None = None) -> dict:
         "segments_count": len(segments),
         "video_url": f"/api/projects/{project['id']}/video" if has_video else None,
         "chat_history": result.get("chat_history", []),
+        "edit_requests": result.get("edit_requests", []),
         "clips": clips,
         "media": result.get("media"),
         "proposal": project.get("proposal"),
@@ -830,6 +839,13 @@ async def api_project_apply_proposal(request: Request):
     except StaleEdit as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     store.set_proposal(project["id"], None)
+    latest_result = dict((store.project(project["id"]) or {}).get("result") or {})
+    history_list = list(latest_result.get("edit_requests", []))
+    history_list.append(
+        {"request": proposal.get("title", ""), "status": "applied", "created_at": now()}
+    )
+    latest_result["edit_requests"] = history_list
+    store.save_result(project["id"], latest_result)
     refreshed = store.project(project["id"])
     return JSONResponse(
         {**_timeline_state(store, refreshed), "problems": problems, "proposal": None}
@@ -840,8 +856,41 @@ async def api_project_delete_proposal(request: Request):
     store, project, err = _load_editable_project(request)
     if err:
         return err
+    proposal = project.get("proposal")
+    if proposal:
+        latest_result = dict(project.get("result") or {})
+        history_list = list(latest_result.get("edit_requests", []))
+        history_list.append(
+            {"request": proposal.get("title", ""), "status": "discarded", "created_at": now()}
+        )
+        latest_result["edit_requests"] = history_list
+        store.save_result(project["id"], latest_result)
     store.set_proposal(project["id"], None)
     return JSONResponse({"deleted": True, "proposal": None})
+
+
+async def api_project_edit_request(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        user_request = str(body.get("request", "")).strip()
+        replace = bool(body.get("replace", False))
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not user_request or len(user_request) > 500:
+        return JSONResponse(
+            {"error": "Edit request must be between 1 and 500 characters."}, status_code=400
+        )
+    if project.get("proposal") and not replace:
+        return JSONResponse(
+            {"error": "A suggestion is already waiting. Replace it?", "has_proposal": True},
+            status_code=409,
+        )
+    runner: JobRunner = request.app.state.runner
+    job_id = runner.start("edit", {"request": user_request}, project_id=project["id"])
+    return JSONResponse({"job_id": job_id}, status_code=202)
 
 
 async def api_project_reel(request: Request):
@@ -1160,7 +1209,60 @@ def _make_handlers(store: Store) -> dict:
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
         return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
 
-    return {"process": handle_process, "clip": handle_clip, "render": handle_render}
+    def handle_edit(job: dict, report) -> dict:
+        project_id = job.get("project_id")
+        if not project_id or not _valid_id(project_id):
+            raise ValueError("Project not found.")
+        project = store.project(project_id)
+        if not project:
+            raise ValueError("Project not found.")
+        if not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        user_request = job["payload"]["request"]
+        result = dict(project.get("result") or {})
+        segments = result.get("segments", [])
+        report("Planning edits", 0.3)
+        edits, reply, refused = plan_edits(user_request, project["timeline"], segments)
+        report("Checking cuts", 0.8)
+        proposal = make_proposal(
+            project["timeline"],
+            project["revision"],
+            segments,
+            edits,
+            user_request,
+            reply=reply,
+        )
+        if refused:
+            proposal["problems"] = list(proposal.get("problems", [])) + list(refused)
+        if not proposal["changes"]:
+            message = reply.strip() or "I found nothing to change for that request."
+            history_list = list(result.get("edit_requests", []))
+            history_list.append(
+                {
+                    "request": user_request,
+                    "status": "nothing changed",
+                    "reply": message,
+                    "problems": proposal["problems"],
+                    "created_at": now(),
+                }
+            )
+            result["edit_requests"] = history_list
+            store.save_result(project_id, result)
+            return {
+                "project_id": project_id,
+                "proposal_id": None,
+                "reply": message,
+                "problems": proposal["problems"],
+            }
+        store.set_proposal(project_id, proposal)
+        return {"project_id": project_id, "proposal_id": proposal["id"], "reply": reply}
+
+    return {
+        "process": handle_process,
+        "clip": handle_clip,
+        "render": handle_render,
+        "edit": handle_edit,
+    }
 
 
 def create_app(
@@ -1188,6 +1290,7 @@ def create_app(
         Route("/api/projects/{id}/video", api_project_video, methods=["GET"]),
         Route("/api/projects/{id}/chat", api_project_chat, methods=["POST"]),
         Route("/api/projects/{id}/reel", api_project_reel, methods=["POST"]),
+        Route("/api/projects/{id}/edit-request", api_project_edit_request, methods=["POST"]),
         Route("/api/projects/{id}/edits", api_project_edit, methods=["POST"]),
         Route("/api/projects/{id}/undo", api_project_undo, methods=["POST"]),
         Route("/api/projects/{id}/redo", api_project_redo, methods=["POST"]),

@@ -4,16 +4,18 @@ import { clock } from '../time';
 import { framesToSeconds } from '../timelineMath';
 
 function sentenceRange(change, segments) {
-  const added = change.added || [];
-  if (!added.length) return { before: null, first: null, last: null, after: null, all: [] };
-  const firstIdx = Math.min(...added);
-  const lastIdx = Math.max(...added);
+  const isRemoval = change.op?.type === 'remove' || ((change.removed?.length ?? 0) > 0 && !(change.added?.length ?? 0));
+  const ids = isRemoval ? (change.removed || []) : (change.added || []);
+  if (!ids.length) return { isRemoval, before: null, first: null, last: null, after: null, all: [] };
+  const firstIdx = Math.min(...ids);
+  const lastIdx = Math.max(...ids);
   return {
+    isRemoval,
     before: firstIdx > 0 ? segments[firstIdx - 1]?.text : null,
     first: segments[firstIdx]?.text ?? null,
     last: lastIdx !== firstIdx ? segments[lastIdx]?.text ?? null : null,
     after: lastIdx + 1 < segments.length ? segments[lastIdx + 1]?.text : null,
-    all: added.map((i) => segments[i]?.text).filter(Boolean),
+    all: ids.map((i) => segments[i]?.text).filter(Boolean),
   };
 }
 
@@ -81,7 +83,15 @@ export default function ReviewPanel({
         <p className="hint" aria-live="polite">
           {keptCount} of {changes.length} passages, {displaySeconds} seconds
         </p>
+        {proposal.reply && (
+          <p className="review-reply">
+            <span className="review-tag">Model reply</span> {proposal.reply}
+          </p>
+        )}
       </div>
+      {(proposal.problems || []).map((problem, idx) => (
+        <p key={idx} className="hint" role="status">{problem}</p>
+      ))}
 
       {stale && (
         <div className="problem review-stale" role="alert">
@@ -130,10 +140,12 @@ export default function ReviewPanel({
               <div className="review-words">
                 {lines.before && (
                   <p className="review-context">
-                    <span className="review-tag">Left out</span> {lines.before}
+                    <span className="review-tag">{lines.isRemoval ? 'Before' : 'Left out'}</span> {lines.before}
                   </p>
                 )}
-                {!isOpen ? (
+                {lines.isRemoval ? (
+                  lines.all.map((text, idx) => <p key={idx} className="review-removed">{text}</p>)
+                ) : !isOpen ? (
                   <>
                     {lines.first && <p>{lines.first}</p>}
                     {lines.last && <p>{lines.last}</p>}
@@ -143,10 +155,10 @@ export default function ReviewPanel({
                 )}
                 {lines.after && (
                   <p className="review-context">
-                    <span className="review-tag">Left out</span> {lines.after}
+                    <span className="review-tag">{lines.isRemoval ? 'After' : 'Left out'}</span> {lines.after}
                   </p>
                 )}
-                {lines.all.length > 2 && (
+                {!lines.isRemoval && lines.all.length > 2 && (
                   <button
                     type="button"
                     className="link-btn"

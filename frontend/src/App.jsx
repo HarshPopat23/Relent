@@ -45,6 +45,7 @@ export default function App() {
   const [clip, setClip] = useState({ busy: false, error: '', data: null });
   const [proposalSeconds, setProposalSeconds] = useState(null);
   const [previewTimeline, setPreviewTimeline] = useState(null);
+  const [editMessage, setEditMessage] = useState('');
   const [appliedBanner, setAppliedBanner] = useState(false);
   const [view, setView] = useState('source');
   const [time, setTime] = useState(0);
@@ -215,6 +216,9 @@ export default function App() {
               setSelectedClipId(data.timeline.clips[0].id);
             }
             setClip({ busy: false, error: '', data: latestClip });
+            if (job.kind === 'edit' && !job.result?.proposal_id && job.result?.reply) {
+              setEditMessage(job.result.reply);
+            }
             if (job.kind === 'render' && latestClip) {
               video.current?.pause();
               setView('clip');
@@ -520,6 +524,20 @@ export default function App() {
     }
   };
 
+  const suggestEdits = async (request) => {
+    if (!result?.id) return;
+    setClip((old) => ({ ...old, busy: true, error: '' }));
+    setEditMessage('');
+    try {
+      const data = await postJson(`/api/projects/${encodeURIComponent(result.id)}/edit-request`, { request });
+      if (!data.job_id) throw new Error('Could not start edit suggestion.');
+      setClipJob({ id: data.job_id, kind: 'edit', status: 'waiting', stage: '', progress: 0 });
+      pollJob(data.job_id, 'clip');
+    } catch (problem) {
+      setClip((old) => ({ ...old, busy: false, error: problem.message }));
+    }
+  };
+
   const renderVideo = async () => {
     if (!result?.id) return;
     setClip((old) => ({ ...old, busy: true, error: '' }));
@@ -630,6 +648,28 @@ export default function App() {
                 onUndo: () => { setAppliedBanner(false); sendUndo(); },
                 onMake: makeClip,
                 onRender: renderVideo,
+                onCancel: cancelJob,
+                onToggleProposal: toggleProposal,
+                onToggleAllProposal: toggleAllProposal,
+                onListen: listenRange,
+                onPreviewProposal: previewProposal,
+                onApplyProposal: applyProposal,
+                onDiscardProposal: discardProposal,
+                onAskAgain: askAgain,
+              }}
+              edit={{
+                busy: clip.busy,
+                error: clip.error,
+                job: clipJob,
+                message: editMessage,
+                proposal: result.proposal,
+                timeline: result.timeline,
+                segments: result.segments ?? [],
+                revision: result.revision,
+                proposalSeconds,
+                history: result.edit_requests ?? [],
+                hasTimeline: Boolean(result.timeline),
+                onSuggest: suggestEdits,
                 onCancel: cancelJob,
                 onToggleProposal: toggleProposal,
                 onToggleAllProposal: toggleAllProposal,

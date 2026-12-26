@@ -119,6 +119,13 @@ export default function Viewer({
     }
   };
 
+  const shape = timeline?.shape || 'source';
+  const showCaptions = Boolean(timeline?.captions && !showRendered);
+  const currentCaption = showCaptions
+    ? segments.find((line) => time >= line.start && time <= line.end)?.text || ''
+    : '';
+  const showOverlayHint = Boolean(!showRendered && (timeline?.captions || shape !== 'source'));
+
   return (
     <section className="viewer" aria-label="Video">
       {(videoUrl || clipUrl) && (
@@ -134,6 +141,9 @@ export default function Viewer({
           </div>
           {view === 'edit' && (
             <p className="hint switch-hint">The preview can pause for a moment at a cut. The finished video does not.</p>
+          )}
+          {showOverlayHint && (
+            <p className="hint switch-hint">Preview. The finished video can look slightly different.</p>
           )}
         </div>
       )}
@@ -157,6 +167,12 @@ export default function Viewer({
             onError={() => setFailedUrl(videoUrl)}
           />
         ) : !showRendered && <p className="empty">There is no picture for this source. The transcript and notes still work.</p>}
+        {!showRendered && shape !== 'source' && (
+          <div className={`crop-overlay crop-${shape}`} aria-hidden="true" />
+        )}
+        {showCaptions && currentCaption && (
+          <div className="caption-overlay" aria-hidden="true">{currentCaption}</div>
+        )}
       </div>
       {failedUrl && failedUrl === videoUrl && !showRendered && (
         <p className="problem" role="alert">Your browser cannot play this video format. The transcript and clips still work.</p>

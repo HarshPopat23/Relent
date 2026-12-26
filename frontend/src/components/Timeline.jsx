@@ -229,6 +229,27 @@ export default function Timeline({
           </button>
         </div>
         <div className="tl-zoom">
+          <button
+            type="button"
+            className="button quiet tl-btn"
+            aria-pressed={Boolean(timeline.captions)}
+            disabled={busy}
+            onClick={() => onEdit({ type: 'set', captions: !timeline.captions })}
+          >
+            Captions
+          </button>
+          <label className="hidden" htmlFor="tl-shape">Shape</label>
+          <select
+            id="tl-shape"
+            className="tl-select"
+            value={timeline.shape || 'source'}
+            disabled={busy}
+            onChange={(e) => onEdit({ type: 'set', shape: e.target.value })}
+          >
+            <option value="source">Original</option>
+            <option value="vertical">Vertical 9:16</option>
+            <option value="square">Square 1:1</option>
+          </select>
           <button type="button" className="button quiet tl-btn" aria-label="Zoom out" onClick={() => setZoom((z) => nextZoom(z, 0.7))}>-</button>
           <button type="button" className="button quiet tl-btn" onClick={() => setZoom(1)}>Fit</button>
           <button type="button" className="button quiet tl-btn" aria-label="Zoom in" onClick={() => setZoom((z) => nextZoom(z, 1.4))}>+</button>

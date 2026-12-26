@@ -17,6 +17,9 @@ Creators, podcasters, and marketing teams spend hours manually scrubbing through
 4. In the review panel, you decide which passages to **Keep** or **Leave out**, listen to 3 seconds before/after each cut, preview the result, and click **Apply** (which saves a `"Before: ..."` backup version and can be undone in one step).
 5. Click **Make video** to render the final MP4 with FFmpeg.
 
+### Edit by Chat
+Open the **Edit** tab to ask for cuts, bringing back lines, reordering pieces, adding **captions**, or changing the shape (**Original**, **Vertical 9:16**, **Square 1:1**). Relent always creates a reviewable suggestion first — it never edits your timeline directly. Past requests are listed with whether they were `applied`, `discarded`, or `nothing changed`.
+
 ---
 
 ## 2. Executive Meeting Summaries & Action Item Tracking
