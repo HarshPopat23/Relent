@@ -82,7 +82,7 @@ Queues a background `edit` job (`{"request": "..."}`, `1`–`500` chars) that ca
 Queues a background `clip` job that creates a **waiting suggestion (proposal)** without modifying the timeline or rendering. Each passage carries a factual reason from the selector (ranking or score). Pass `{"replace": true}` to overwrite an existing waiting suggestion. Returns `202 Accepted` with `{"job_id": "..."}`.
 
 ### `PATCH /api/projects/{id}/proposal`
-Updates which proposed changes are accepted (`{"id", "accepted": {"1": true, "2": false}}`). Returns updated `proposal`, `seconds`, `warnings`, and `stale`. Unknown change IDs return `422`.
+Updates which proposed changes are accepted (`{"id", "accepted": {"1": true, "2": false}}`). To move the first or last line of one change, send `{"id", "edges": {"change": 1, "start": -1, "end": 0}}`. Returns updated `proposal`, `seconds`, `warnings`, and `stale`. Unknown change IDs return `422`.
 
 ### `GET /api/projects/{id}/proposal/preview`
 Returns the preview timeline (`timeline`, `seconds`, `failed`) for the currently accepted choices without saving anything.

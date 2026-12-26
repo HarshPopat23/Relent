@@ -74,6 +74,8 @@ def test_download_returns_the_merged_mp4(downloader):
     path = audio_processor.download_youtube_video(VIDEO)
     assert os.path.basename(path) == "abcdefghijk.mp4"
     assert "node" in downloader["options"]["js_runtimes"]
+    first = downloader["options"]["format"].split("/")[0]
+    assert "height<=1080" in first and "avc1" in first
     assert "compat_opts" not in downloader["options"]
 
 

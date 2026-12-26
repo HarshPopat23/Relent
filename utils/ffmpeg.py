@@ -37,6 +37,89 @@ def run_ffmpeg(arguments: list[str], failure: str) -> None:
         raise MediaError(f"{failure} FFmpeg said: {lines[-1] if lines else 'no details'}") from exc
 
 
+# A big AV1 video needs a lot of memory to read. When it does not fit, FFmpeg does not say so. It
+# reports broken data. The NVIDIA GPU, or one thread instead of many, needs much less memory.
+READ_WAYS: list[list[str]] = [[], ["-c:v", "av1_cuvid"], ["-threads", "1"]]
+_CANNOT_READ = re.compile(
+    r"submitting packet to decoder|Decoding error|Memory allocation error|Cannot allocate memory|"
+    r"received no packets|Failed to decode frame|Decode error rate"
+)
+_way_that_works: dict[tuple[str, float], int] = {}
+
+
+def _ways(video_path: str) -> list[int]:
+    """Numbers of the ways to try, the one that worked for this file first."""
+    known = _way_that_works.get(_file_key(video_path), 0)
+    return [known, *(way for way in range(len(READ_WAYS)) if way != known)]
+
+
+def cannot_read(log: str) -> bool:
+    """True when FFmpeg could not read all pictures of a video."""
+    return bool(_CANNOT_READ.search(log))
+
+
+def _file_key(path: str) -> tuple[str, float]:
+    try:
+        return path, os.path.getmtime(path)
+    except OSError:
+        return path, 0.0
+
+
+def read_ways(video_path: str):
+    """Input options to try one after the other. Send True when a way read the video."""
+    for way in _ways(video_path):
+        worked = yield READ_WAYS[way]
+        if worked:
+            _way_that_works[_file_key(video_path)] = way
+            return
+
+
+def run_ffmpeg_on_video(arguments: list[str], video_path: str, failure: str) -> str:
+    """Run FFmpeg on the picture of a video. Tries other ways when the picture cannot be read.
+
+    arguments must have "-i", video_path in them. Returns what FFmpeg wrote to its log.
+    """
+    place = next(
+        i for i, word in enumerate(arguments) if word == "-i" and arguments[i + 1] == video_path
+    )
+    usable, last_error, unreadable = None, "", False
+    for way in _ways(video_path):
+        command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-nostats", "-y"]
+        command += [*arguments[:place], *READ_WAYS[way], *arguments[place:]]
+        try:
+            run = subprocess.run(command, capture_output=True)
+        except FileNotFoundError as exc:
+            raise MediaError(
+                "FFmpeg was not found. Install it or set FFMPEG_PATH in .env."
+            ) from exc
+        log = run.stderr.decode("utf-8", "replace")
+        broken = cannot_read(log)
+        if run.returncode == 0 and not broken:
+            _way_that_works[_file_key(video_path)] = way
+            return log
+        if run.returncode == 0 and usable is None:
+            # A few broken frames. Another way may read all of them.
+            usable = way
+        unreadable = unreadable or broken
+        if run.returncode and not last_error:
+            last_error = (log.strip().splitlines() or ["no details"])[-1]
+        if not unreadable:
+            # Another problem, such as a full disk. Reading in another way would not help.
+            break
+    if usable is not None:
+        command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-nostats", "-y"]
+        command += [*arguments[:place], *READ_WAYS[usable], *arguments[place:]]
+        run = subprocess.run(command, capture_output=True)
+        if run.returncode == 0:
+            return run.stderr.decode("utf-8", "replace")
+    if unreadable:
+        raise MediaError(
+            f"{failure} This computer could not read the picture of the video. Close other "
+            "programs and try again, or use a 1080p MP4 with H.264."
+        )
+    raise MediaError(f"{failure} FFmpeg said: {last_error}")
+
+
 # Usual frame rates. FFmpeg prints rounded values, such as 29.97 for 30000/1001.
 FRAME_RATES = [
     Fraction(24000, 1001),

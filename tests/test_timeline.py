@@ -17,6 +17,7 @@ from core.review import (
     line_range,
     make_clip_proposal,
     make_proposal,
+    move_edges,
 )
 from core.timeline import (
     EditError,
@@ -565,12 +566,11 @@ def test_other_places_are_offered_when_the_scores_are_not_clear(monkeypatch):
     long, lines = topic_model(monkeypatch, {"mother": 8, "country": 2})
     edits, reply, _ = edit_chat.plan_edits("Cut the part about his mother country", long, lines)
     assert [(item["label"], item["sure"]) for item in edits] == [
-        ("Cut line 6", True),
+        ("Maybe: cut line 6", False),
         ("Maybe: cut line 16", False),
     ]
     assert "Press Listen" in reply
-    result, _ = apply_accepted(long, make_proposal(long, 0, lines, edits, "x"))
-    assert heard(result, lines) == [*range(5), *range(6, 20)]
+    assert apply_accepted(long, make_proposal(long, 0, lines, edits, "x"))[0] == long
 
 
 def test_a_part_starts_where_it_makes_sense():
@@ -656,3 +656,40 @@ def test_no_caption_is_left_with_one_word(width, rows):
     assert all(len(part.split("\n")) <= rows for part in parts)
     assert min(map(len, parts)) > max(map(len, parts)) * 0.5
     assert split_caption("", width) == [""] and split_caption("Hello.", width) == ["Hello."]
+
+
+def test_the_edges_of_a_suggestion_can_be_moved(timeline):
+    edits = [
+        {"op": {"type": "remove", **line_range(timeline, LINES, 1, 2)}, "label": "Cut lines 2 to 3"}
+    ]
+    proposal = make_proposal(timeline, 0, LINES, edits, "x")
+    move_edges(timeline, LINES, proposal, 1, 1, 1)
+    change = proposal["changes"][0]
+    assert change["removed"] == [2, 3] and change["label"] == "Cut lines 3 to 4"
+    assert heard(apply_accepted(timeline, proposal)[0], LINES) == [0, 1, 4]
+    move_edges(timeline, LINES, proposal, 1, 0, -1)
+    assert change["removed"] == [2] and change["label"] == "Cut line 3"
+    for start, end in ((1, 0), (0, 5), (-9, 0), (-2, 2)):
+        with pytest.raises(EditError):
+            move_edges(timeline, LINES, proposal, 1, start, end)
+    assert change["removed"] == [2]
+
+    clip = make_clip_proposal(timeline, 0, LINES, [(3.1, 9.1)], "x")
+    move_edges(timeline, LINES, clip, 1, -1, 0)
+    assert clip["changes"][0]["added"] == [0, 1, 2]
+    assert heard(apply_accepted(timeline, clip)[0], LINES) == [0, 1, 2]
+
+    only = {"type": "keep_only", "parts": [line_range(timeline, LINES, 1, 1)]}
+    keep = make_proposal(
+        timeline, 0, LINES, [{"op": only, "label": "Keep only 1 part: line 2"}], "x"
+    )
+    move_edges(timeline, LINES, keep, 1, 0, 1)
+    assert keep["changes"][0]["label"] == "Keep only 1 part: lines 2 to 3"
+    assert heard(apply_accepted(timeline, keep)[0], LINES) == [1, 2]
+
+
+def test_normal_speech_does_not_pull_in_the_lines_before():
+    words = ["First point.", "It is like this.", "That is why.", "They like you less.", "She left."]
+    lines = [{"start": i, "end": i + 1, "text": text} for i, text in enumerate(words)]
+    assert edit_chat._whole_story(range(3, 4), lines, range(5)) == range(3, 4)
+    assert edit_chat._whole_story(range(4, 5), lines, range(5)) == range(3, 5)

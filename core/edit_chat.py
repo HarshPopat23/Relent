@@ -368,8 +368,8 @@ _ONE_PART = _words(r"\bthe\s+(?:part|section|bit|moment|scene|story|piece)\b(?!\
 MIN_PLACE_SECONDS = 12
 # "So she decided ..." does not say who she is, so the line before it belongs to the story.
 _POINTS_BACK = _words(
-    r"^(?:(?:so|but|and|then|because)\W+)?"
-    r"(?:she|he|they|it|this|that|these|those|her|his|their)(?:['\u2019]\w+)?\b"
+    # Only for a person. In normal speech nearly every line begins with "it", "this" or "they".
+    r"^(?:(?:so|but|and|then|because)\W+)?(?:she|he|her|his)(?:['\u2019]\w+)?\b"
 )
 # Times, line numbers, "what you cut" and "all except" need the whole plan, not a topic search.
 _NO_CLEAR_TOPIC = _words(
@@ -509,8 +509,10 @@ def _plan_topic(
             if found and part[0] <= found[-1][0][-1] < part[-1]:
                 part = range(found[-1][0][-1] + 1, part[-1] + 1)
             found.append((part, score, sure))
-        chosen = [part for part, _, sure in found if sure]
-        far_apart = any(b[0] - a[-1] > PLACE_GAP for a, b in zip(chosen, chosen[1:], strict=False))
+        top = max((score for _, score, _ in found), default=0)
+        # A clear score wins against a place that only shares some words.
+        rivals = sorted((p for p, _, sure in found if sure or top < 9), key=lambda part: part[0])
+        far_apart = any(b[0] - a[-1] > PLACE_GAP for a, b in zip(rivals, rivals[1:], strict=False))
         if action == "remove_lines" and far_apart and _ONE_PART.search(request):
             # "The part" is one part. When several places fit, only the user knows which one.
             found = [(part, score, False) for part, score, _ in found]

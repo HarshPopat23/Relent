@@ -56,7 +56,13 @@ def download_youtube_video(url: str, details: dict | None = None) -> str:
         return None
 
     ydl_opts = {
-        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        # Up to 1080p, and H.264 when there is one: every computer and every editor can read it.
+        # A 4K AV1 file is slow, needs a lot of memory, and the finished video is 1080p anyway.
+        "format": (
+            "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/"
+            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
+            "best[height<=1080][ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+        ),
         "outtmpl": os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s"),
         "merge_output_format": "mp4",
         "quiet": True,

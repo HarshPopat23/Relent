@@ -50,6 +50,7 @@ from core.review import (
     line_range,
     make_clip_proposal,
     make_proposal,
+    move_edges,
     warnings,
 )
 from core.script_generator import (
@@ -71,7 +72,7 @@ from core.transcriber import SPEECH_MODEL
 from core.video_clipper import REEL_DIR, kept_ranges, render_timeline
 from main import run_pipeline
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
-from utils.ffmpeg import ffmpeg_path, frame_rate, media_info, run_ffmpeg
+from utils.ffmpeg import ffmpeg_path, frame_rate, media_info, run_ffmpeg_on_video
 from utils.youtube import youtube_url
 
 PROJECT_ID_RE = re.compile(r"^[a-z0-9]{1,40}$")
@@ -759,7 +760,18 @@ async def api_project_patch_proposal(request: Request):
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
     if body.get("id") != proposal.get("id"):
         return JSONResponse({"error": "Suggestion not found."}, status_code=404)
-    accepted_map = body.get("accepted")
+    edges = body.get("edges")
+    if edges is not None:
+        # {"change": 1, "start": -1, "end": 0}: move the first or last line of one change.
+        steps = [edges.get(key, 0) for key in ("change", "start", "end")] if edges else []
+        if not steps or any(type(step) is not int or abs(step) > 1000 for step in steps):
+            return JSONResponse({"error": "Provide change, start and end."}, status_code=422)
+        try:
+            words = (project.get("result") or {}).get("segments", [])
+            move_edges(project["timeline"], words, proposal, *steps)
+        except EditError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+    accepted_map = body.get("accepted", {} if edges else None)
     if not isinstance(accepted_map, dict):
         return JSONResponse({"error": "Provide accepted change choices."}, status_code=422)
 
@@ -1480,7 +1492,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         Path(DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
         out_path = str(Path(DOWNLOAD_DIR) / f"editing_copy_{uuid4().hex}.mp4")
         report("Making editing copy", 0.3)
-        run_ffmpeg(
+        run_ffmpeg_on_video(
             [
                 "-i",
                 source,
@@ -1506,6 +1518,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
                 "+faststart",
                 out_path,
             ],
+            source,
             "Could not make an editing copy.",
         )
         store.change_result(

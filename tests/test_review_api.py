@@ -82,6 +82,18 @@ def test_suggestion_leaves_timeline_unchanged_and_apply_is_one_undo_step(tmp_pat
         assert any("But it will not make you lose weight." in w for w in data["warnings"])
 
         # Preview gives exactly passages 1 and 3 without saving
+        # Moving an edge and back changes nothing in the end. A wrong step is refused.
+        url = f"/api/projects/{pid}/proposal"
+        before = client.get(f"/api/projects/{pid}").json()["proposal"]["changes"][0]["added"]
+        for step in (-1, 1) if len(before) > 1 else ():
+            edges = {"change": 1, "start": 0, "end": step}
+            moved = client.patch(url, json={"id": prop["id"], "edges": edges})
+            assert moved.status_code == 200
+        after = client.get(f"/api/projects/{pid}").json()["proposal"]["changes"][0]["added"]
+        assert after == before
+        for edges in ({"change": 1, "start": -9999}, {"change": 77, "start": 1}, {"change": "1"}):
+            res = client.patch(url, json={"id": prop["id"], "edges": edges})
+            assert res.status_code == 422
         preview = client.get(f"/api/projects/{pid}/proposal/preview").json()
         assert len(preview["timeline"]["clips"]) == 2
         assert client.get(f"/api/projects/{pid}").json()["revision"] == 0

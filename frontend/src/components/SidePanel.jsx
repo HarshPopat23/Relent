@@ -25,6 +25,7 @@ function ClipTab({
   onRender,
   onCancel,
   onToggleProposal,
+  onMoveProposalEdge,
   onToggleAllProposal,
   onListen,
   onPreviewProposal,
@@ -59,6 +60,7 @@ function ClipTab({
         busy={busy}
         error={error}
         onToggle={onToggleProposal}
+        onMoveEdge={onMoveProposalEdge}
         onToggleAll={onToggleAllProposal}
         onListen={onListen}
         onPreview={onPreviewProposal}
@@ -254,6 +256,7 @@ function EditTab({
   onSuggest,
   onCancel,
   onToggleProposal,
+  onMoveProposalEdge,
   onToggleAllProposal,
   onListen,
   onPreviewProposal,
@@ -278,6 +281,7 @@ function EditTab({
         busy={busy}
         error={error}
         onToggle={onToggleProposal}
+        onMoveEdge={onMoveProposalEdge}
         onToggleAll={onToggleAllProposal}
         onListen={onListen}
         onPreview={onPreviewProposal}

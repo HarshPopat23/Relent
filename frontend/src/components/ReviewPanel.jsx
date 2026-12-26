@@ -39,6 +39,7 @@ export default function ReviewPanel({
   error,
   onToggle,
   onToggleAll,
+  onMoveEdge,
   onListen,
   onPreview,
   onApply,
@@ -189,6 +190,30 @@ export default function ReviewPanel({
                   <span><strong>Check this:</strong> {warning}</span>
                 </p>
               ))}
+
+              {(['remove', 'add', 'keep_part'].includes(change.op?.type) || change.op?.parts?.length === 1) && (
+                <div className="review-edges">
+                  {[
+                    ['Start', [['1 line earlier', -1, 0], ['1 line later', 1, 0]]],
+                    ['End', [['1 line earlier', 0, -1], ['1 line later', 0, 1]]],
+                  ].map(([edge, moves]) => (
+                    <div key={edge} className="review-edge" role="group" aria-label={`${edge} of ${change.label}`}>
+                      <span>{edge}</span>
+                      {moves.map(([words, start, end]) => (
+                        <button
+                          key={words}
+                          type="button"
+                          className="link-btn"
+                          disabled={busy}
+                          onClick={() => onMoveEdge(change.id, start, end)}
+                        >
+                          {words}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="review-card-actions">
                 <button

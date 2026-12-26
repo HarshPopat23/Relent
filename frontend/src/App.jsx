@@ -457,13 +457,18 @@ export default function App() {
     }
   };
 
-  const toggleProposal = async (changeId, accepted) => {
+  const toggleProposal = (changeId, accepted) =>
+    changeProposal({ accepted: { [String(changeId)]: accepted } });
+
+  const moveProposalEdge = (change, start, end) => changeProposal({ edges: { change, start, end } });
+
+  const changeProposal = async (body) => {
     if (!result?.id || !result?.proposal) return;
     setClip((old) => ({ ...old, error: '' }));
     try {
       const data = await patchJson(`/api/projects/${encodeURIComponent(result.id)}/proposal`, {
         id: result.proposal.id,
-        accepted: { [String(changeId)]: accepted },
+        ...body,
       });
       setResult((prev) => (prev ? { ...prev, proposal: data.proposal } : prev));
       setProposalSeconds(data.seconds);
@@ -713,6 +718,7 @@ export default function App() {
                 onRender: renderVideo,
                 onCancel: cancelJob,
                 onToggleProposal: toggleProposal,
+                onMoveProposalEdge: moveProposalEdge,
                 onToggleAllProposal: toggleAllProposal,
                 onListen: listenRange,
                 onPreviewProposal: previewProposal,
@@ -735,6 +741,7 @@ export default function App() {
                 onSuggest: suggestEdits,
                 onCancel: cancelJob,
                 onToggleProposal: toggleProposal,
+                onMoveProposalEdge: moveProposalEdge,
                 onToggleAllProposal: toggleAllProposal,
                 onListen: listenRange,
                 onPreviewProposal: previewProposal,

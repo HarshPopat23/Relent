@@ -129,6 +129,9 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 .review-panel { display: grid; gap: .85rem; }
 .review-head { display: grid; gap: .2rem; }
 .review-bulk, .review-card-actions, .review-footer, .applied-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.review-edges { display: grid; gap: .3rem; font-size: .85rem; color: var(--soft); }
+.review-edge { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; }
+.review-edge > span { min-width: 2.4rem; }
 .review-stale { display: grid; gap: .5rem; justify-items: start; }
 .review-cards { list-style: none; padding: 0; display: grid; gap: .65rem; }
 .review-card { display: grid; gap: .5rem; padding: .75rem; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); }

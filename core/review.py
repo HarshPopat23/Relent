@@ -167,6 +167,48 @@ def make_clip_proposal(
     return proposal
 
 
+def move_edges(
+    timeline: dict, lines: list[dict], proposal: dict, change_id: int, start: int, end: int
+) -> None:
+    """Move the first and last line of one suggestion. start and end: lines to add, or below zero.
+
+    Only the user knows exactly where a story begins and ends, so this must be easy to correct.
+    """
+    change = next((c for c in proposal["changes"] if c["id"] == change_id), None)
+    if change is None:
+        raise EditError("There is no such change.")
+    op = change["op"]
+    single = op["type"] == "keep_only" and len(op["parts"]) == 1
+    if not single and op["type"] not in ("remove", "add", "keep_part"):
+        raise EditError("This change has no start and end.")
+    part = op["parts"][0] if single else op
+    inside = heard({**timeline, "clips": [{"id": 0, "in": part["in"], "out": part["out"]}]}, lines)
+    if not inside:
+        raise EditError("There is no speech in this part.")
+    first, last = inside[0] + start, inside[-1] + end
+    if not 0 <= first <= last < len(lines):
+        raise EditError("This part cannot get longer or shorter there.")
+    bounds = line_range(timeline, lines, first, last)
+    new = {**op, "parts": [bounds]} if single else {**op, **bounds}
+    if op["type"] == "keep_part":
+        words = list(range(first, last + 1))
+        others = {n for c in proposal["changes"] if c is not change for n in c["added"]}
+        details = {"added": words, "warnings": warnings([], words, lines, others | set(words))}
+    else:
+        changed = apply_op(timeline, new)
+        old, now = heard(timeline, lines), heard(changed, lines)
+        if old and not now:
+            raise EditError("This would leave no speech in the edit.")
+        details = {
+            "removed": sorted(set(old) - set(now)),
+            "added": sorted(set(now) - set(old)),
+            "warnings": warnings(old, now, lines),
+        }
+    names = f"line {first + 1}" if first == last else f"lines {first + 1} to {last + 1}"
+    label = re.sub(r"\blines? \d+(?: to \d+)?", names, change["label"])
+    change.update(details, op=new, label=label)
+
+
 def apply_accepted(timeline: dict, proposal: dict) -> tuple[dict, list[str]]:
     """Apply the accepted changes to the timeline. Returns it with any change that no longer fits."""
     failed = []

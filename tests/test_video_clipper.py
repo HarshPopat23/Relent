@@ -49,7 +49,7 @@ def test_build_reel_empty_segments():
 @patch("subprocess.run")
 def test_cut_clip_mock(mock_subprocess):
     """Verify _cut_clip builds expected ffmpeg command."""
-    mock_subprocess.return_value = MagicMock(returncode=0)
+    mock_subprocess.return_value = MagicMock(returncode=0, stderr=b"")
 
     _cut_clip("input.mp4", 10.0, 25.0, "out.mp4", video_clipper.CPU_ENCODER, Fraction(25))
 
@@ -210,3 +210,32 @@ def reel_source_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("core.video_clipper.REEL_DIR", str(tmp_path))
     monkeypatch.setenv("VIDEO_ENCODER", "cpu")
     return tmp_path
+
+
+def test_a_video_that_cannot_be_read_is_read_another_way(tmp_path, monkeypatch):
+    """A 4K AV1 video on a computer with little free memory fails in the same way."""
+    from utils import ffmpeg
+
+    video = str(tmp_path / "v.mp4")
+    source = ["-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=2", "-pix_fmt", "yuv420p", video]
+    ffmpeg.run_ffmpeg(source, "x")
+    # The decoder for another format cannot read this H.264 video.
+    wrong = ["-c:v", "mpeg2video"]
+    monkeypatch.setattr(ffmpeg, "READ_WAYS", [wrong, ["-c:v", "not_there"], []])
+    monkeypatch.setattr(ffmpeg, "_way_that_works", {})
+    out = str(tmp_path / "clip.mov")
+    _cut_clip(video, 0.5, 1.5, out, video_clipper.CPU_ENCODER, Fraction(25))
+    assert abs(ffmpeg.media_info(out)["seconds"] - 1) < 0.05
+    # The next piece starts with the way that worked.
+    assert list(ffmpeg._way_that_works.values()) == [2] and ffmpeg._ways(video)[0] == 2
+
+    from core import vision
+
+    monkeypatch.setattr(ffmpeg, "_way_that_works", {})
+    pictures = list(vision._pictures(video, 0, Fraction(25), 50, "scale=32:18", (32, 18)))
+    assert len(pictures) == 50
+
+    monkeypatch.setattr(ffmpeg, "READ_WAYS", [wrong])
+    monkeypatch.setattr(ffmpeg, "_way_that_works", {})
+    with pytest.raises(ffmpeg.MediaError, match="1080p MP4 with H.264"):
+        _cut_clip(video, 0.5, 1.5, out, video_clipper.CPU_ENCODER, Fraction(25))

@@ -4,7 +4,7 @@ from fractions import Fraction
 from functools import lru_cache
 
 from core.timeline import output_captions, split_caption
-from utils.ffmpeg import MediaError, frame_rate, run_ffmpeg
+from utils.ffmpeg import MediaError, frame_rate, run_ffmpeg, run_ffmpeg_on_video
 
 CLIP_DIR = "clips"
 REEL_DIR = "reels"
@@ -106,7 +106,7 @@ def _cut_clip(
     fades = (
         f"afade=t=in:d={FADE_SECONDS},afade=t=out:st={seconds - FADE_SECONDS:.3f}:d={FADE_SECONDS}"
     )
-    run_ffmpeg(
+    run_ffmpeg_on_video(
         ["-ss", f"{start:.6f}", "-i", video_path, "-map", "0:v:0", "-map", "0:a:0?"]
         + [
             "-vf",
@@ -118,6 +118,7 @@ def _cut_clip(
         ]
         + [*encoder, "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-ac", "2"]
         + ["-avoid_negative_ts", "make_zero", out_path],
+        video_path,
         "Could not cut this clip.",
     )
 
