@@ -18,6 +18,7 @@ except ImportError:
 from core.edit_chat import plan_edits
 from core.projects import Store
 from core.review import line_range, make_proposal
+from core.summarizer import about
 from core.timeline import apply_op
 
 PROJECT_ID = os.getenv("RELENT_CHECK_PROJECT_ID", "9632c7f4a376464a9b4617d03493b655")
@@ -49,6 +50,11 @@ def main() -> None:
         raise SystemExit(f"Project {PROJECT_ID} not found in {data_dir / 'relent.db'}.")
 
     lines = (project.get("result") or {}).get("segments", [])
+    summary = (project.get("result") or {}).get("summary", "")
+    video = about(project["name"], summary)
+    print(f"PROJECT: {project['name']} ({PROJECT_ID})")
+    print(f"VIDEO ABOUT: {video}")
+    print(f"LINES: {len(lines)}")
     full_tl = project["timeline"]
     # Find lines mentioning "mother" or "4:30" for request #15's pre-cut timeline.
     mother_ids = [
@@ -65,7 +71,7 @@ def main() -> None:
         tl = deepcopy(cut_tl if start_cut else full_tl)
         started = time.monotonic()
         try:
-            edits, reply, refused = plan_edits(request, tl, lines)
+            edits, reply, refused = plan_edits(request, tl, lines, video=video)
             proposal = make_proposal(tl, 0, lines, edits, request, reply=reply)
             elapsed = time.monotonic() - started
         except Exception as exc:
@@ -81,11 +87,19 @@ def main() -> None:
         for c in proposal["changes"]:
             print(f"    - {c['label']} | reason={c['reason']} | op={c['op']}")
             if c["removed"]:
-                sample = [lines[i]["text"] for i in c["removed"][:3]]
-                print(f"      removed ({len(c['removed'])}): {sample}")
+                idxs = c["removed"]
+                print(
+                    f"      removed ({len(idxs)}): indices={idxs[0]}..{idxs[-1]} all={idxs}\n"
+                    f"        first [{idxs[0]}]: {lines[idxs[0]]['text']}\n"
+                    f"        last  [{idxs[-1]}]: {lines[idxs[-1]]['text']}"
+                )
             if c["added"]:
-                sample = [lines[i]["text"] for i in c["added"][:3]]
-                print(f"      added ({len(c['added'])}): {sample}")
+                idxs = c["added"]
+                print(
+                    f"      added ({len(idxs)}): indices={idxs[0]}..{idxs[-1]} all={idxs}\n"
+                    f"        first [{idxs[0]}]: {lines[idxs[0]]['text']}\n"
+                    f"        last  [{idxs[-1]}]: {lines[idxs[-1]]['text']}"
+                )
             if c["warnings"]:
                 print(f"      warnings: {c['warnings']}")
 
