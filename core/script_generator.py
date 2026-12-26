@@ -1,7 +1,10 @@
 import json
+import math
 import re
 import sys
+from collections import Counter
 
+from core.embeddings import EmbeddingError, embed_documents, embed_query
 from core.llm import chat
 from core.passages import (
     TOP_SCORE,
@@ -326,6 +329,66 @@ def _rank(texts: list[str], user_request: str, video_title: str = "") -> list[in
         return []
 
 
+_TERM = re.compile(r"[a-z]+(?:'[a-z]+)?")
+# Words of the request that say nothing about its topic.
+_NO_TOPIC = set(
+    "a an the and or of to in on at for with about from by as is are was were be been it its this"
+    " that these those i you he she we they me my your his her our their not no do does did why how"
+    " what when where who which should can could will would second seconds minute minutes min sec"
+    " clip reel video short part section story stories make create give show please want".split()
+)
+
+
+def _topic_words(text: str) -> list[str]:
+    """Words and pairs of words. A pair such as "give up" says more than its two words."""
+    words = [word[:7] for word in _TERM.findall(text.lower().replace("\u2019", "'"))]
+    pairs = [f"{a} {b}" for a, b in zip(words, words[1:], strict=False)]
+    return [word for word in words if word not in _NO_TOPIC] + [
+        pair for pair in pairs if not set(pair.split()) <= _NO_TOPIC
+    ]
+
+
+def _same_words_order(texts: list[str], request: str) -> list[int]:
+    """Passages that share rare words with the request, best first."""
+    said = [Counter(_topic_words(text)) for text in texts]
+    spread = Counter(word for words in said for word in words)
+    worth = {
+        word: math.log((len(texts) + 1) / spread[word])
+        for word in set(_topic_words(request))
+        if spread[word]
+    }
+    points = [
+        sum(worth[word] * min(2, words[word]) for word in worth)
+        / math.sqrt(20 + sum(words.values()))
+        for words in said
+    ]
+    return sorted((i for i, value in enumerate(points) if value > 0), key=lambda i: -points[i])
+
+
+def _same_meaning_order(texts: list[str], request: str) -> list[int]:
+    """Passages by meaning, with the small search model. Empty when it is not available."""
+    try:
+        wanted, found = embed_query(request), embed_documents(texts)
+    except EmbeddingError:
+        return []
+
+    def likeness(vector: list[float]) -> float:
+        size = math.sqrt(sum(x * x for x in vector)) or 1
+        return sum(a * b for a, b in zip(vector, wanted, strict=True)) / size
+
+    points = [likeness(vector) for vector in found]
+    return sorted(range(len(texts)), key=lambda i: -points[i])
+
+
+def _agreed_order(orders: list[list[int]], count: int) -> list[int]:
+    """One order from several. A place near the top of any list counts most (rank fusion)."""
+    points = [0.0] * count
+    for order in orders:
+        for place, number in enumerate(order):
+            points[number] += 1 / (place + 3)
+    return sorted((i for i in range(count) if points[i]), key=lambda i: -points[i])
+
+
 def _even_batches(texts: list[str]) -> list[list[int]]:
     """Split passages into batches of about equal size, so no batch has too few to compare."""
     count = -(-sum(map(len, texts)) // MAX_SCORING_CHARACTERS) or 1
@@ -371,6 +434,10 @@ def _score_passages(
     top = max(scores.values())
     order = sorted(scores, key=lambda number: (-scores[number], number))
     finalists = [number for number in order if scores[number] >= max(4, top - 3)]
+    if len(finalists) > MAX_FINALISTS:
+        # Of equal scores, the passages that share words with the request go first.
+        shared = {n: place for place, n in enumerate(_same_words_order(texts, user_request))}
+        finalists.sort(key=lambda n: (-scores[n], shared.get(n, len(texts)), n))
     crowded = sum(lengths[number] for number in finalists) > wanted * 1.5
     if len(finalists) < 2 or not (crowded or len(batches) > 1):
         return scores
@@ -382,7 +449,14 @@ def _score_passages(
             if sum(len(texts[n]) for n in [*fitting, number]) <= MAX_SCORING_CHARACTERS:
                 fitting.append(number)
         fitting.sort()
-        order = _rank([texts[number] for number in fitting], user_request, video_title)
+        chosen = [texts[number] for number in fitting]
+        order = _rank(chosen, user_request, video_title)
+        if order:
+            # Two simple searches help: the same words, and the same meaning. The model counts
+            # twice, except when its scores are low. Then it was not sure itself.
+            others = [_same_words_order(chosen, user_request)]
+            others += [_same_meaning_order(chosen, user_request)]
+            order = _agreed_order([*[order] * (2 if top >= 7 else 1), *others], len(chosen))
         return [fitting[position] for position in order]
 
     # A long video can have many equal favourites. Qualifying rounds give all of them a chance.
@@ -421,6 +495,73 @@ def _mark_lines(
         best.update(batch[i] for i in batch_best)
         good.update(batch[i] for i in batch_good)
     return best, good
+
+
+def find_topic(
+    segments: list[dict], topic: str, video_title: str = "", max_share: float = 0.5
+) -> list[tuple[range, int]]:
+    """Every part of the video about one topic: (line numbers, score). Used by chat edits.
+
+    It works like the choice of a clip, but it takes only what clearly fits, of any length.
+    """
+    parts = split_passages(segments)
+    texts = [" ".join(segments[i]["text"].strip() for i in part) for part in parts]
+    request = f"the part about {topic}"
+    scores: dict[int, int] = {}
+    for batch in _even_batches(texts):
+        answer = _score_batch([texts[number] for number in batch], request, video_title)
+        scores.update({batch[position]: score for position, score in answer.items()})
+    # Never say "it is not there" when the model did not read everything.
+    if len(scores) < len(parts) * 0.7:
+        raise ReelSelectionError("The AI model did not read the whole video. Try again.")
+    top = max(scores.values())
+    if top >= 7:
+        chosen = sorted(number for number, score in scores.items() if score >= max(7, top - 1))
+    elif top >= 4:
+        # A small model can be too careful. Then the words of the topic have to be there too.
+        same = [n for n in _same_words_order(texts, topic) if scores.get(n, 0) >= 4]
+        chosen = sorted(same[:3])
+    else:
+        chosen = []
+    if not chosen:
+        return []
+    if sum(len(texts[n]) for n in chosen) > max_share * sum(map(len, texts)):
+        raise ReelSelectionError(
+            f"Nearly the whole video could be about “{topic}”. Say more exactly which part you mean."
+        )
+    # A story can begin or end just outside the passage, so show the lines around it too.
+    near = sorted(
+        {
+            line
+            for number in chosen
+            for line in range(
+                max(0, parts[number][0] - 4), min(len(segments), parts[number][-1] + 5)
+            )
+        }
+    )
+    numbered = [{**line, "line": number} for number, line in enumerate(segments)]
+    best, good = _mark_lines(numbered, near, request, None)
+    marked = sorted(best | good)
+    if not best:
+        marked = best = [line for number in chosen for line in parts[number]]
+        best = set(best)
+    ranges: list[list[int]] = []
+    for line in marked:
+        # One or two lines between marked lines belong to the same story, and so does all that is
+        # between them in the same passage.
+        last = ranges[-1][1] if ranges else -9
+        if line - last <= 3 or any(last in parts[n] and line in parts[n] for n in chosen):
+            ranges[-1][1] = line
+        else:
+            ranges.append([line, line])
+    found = []
+    for first, last in ranges:
+        lines = range(first, last + 1)
+        if not best & set(lines):
+            continue
+        inside = [n for n in chosen if set(parts[n]) & set(lines)]
+        found.append((lines, max((scores[n] for n in inside), default=top)))
+    return found
 
 
 def describe_range(start: float, end: float, segments: list[dict], info: dict) -> str:

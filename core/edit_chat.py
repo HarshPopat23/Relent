@@ -5,7 +5,9 @@ import re
 from difflib import SequenceMatcher
 
 from core.llm import LLMError, _is_local, chat
+from core.passages import split_passages
 from core.review import heard, line_range
+from core.script_generator import ReelSelectionError, find_topic
 from core.timeline import EditError, seconds
 
 # How much transcript one request may hold. A small local model has room for 4,096 tokens in all.
@@ -333,6 +335,138 @@ def _unseen(edits: list, count: int, shown: set[int]) -> list[int]:
     return lines
 
 
+# "the part about X", "everything about X", "the stories of X" and so on: only X is the topic.
+_BEFORE_TOPIC = _words(
+    r"^.*?\b(?:about|regarding|concerning|where|when|in which|on the topic of)\b\s+(?=\S)"
+)
+_COMMAND = _words(
+    r"^\W*(?:(?:please|can you|could you|now|also|and|just|only|out|away|back|me|to|bring|put|add|get|"
+    r"restore|un-?cut|cut|remove|delete|drop|skip|exclude|erase|shorten|take|leave|trim|rid|of|keep|"
+    r"nothing but|the|all|every|everything|any|whole|entire|parts?|sections?|bits?|moments?|"
+    r"stor(?:y|ies)|scenes?|sentences?|lines?|his|her|their)\b\W*)+"
+)
+_AFTER_TOPIC = _words(
+    r"\W+(?:(?:please|again|too|as well|back|and|from (?:the|this) (?:video|clip|edit)|"
+    r"in (?:the|this) (?:video|clip|edit))\W*)*$"
+)
+_START = r"(?:very\s+)?(?:start|beginning|opening|intro(?:duction)?|first\s+(?:part|bit|section))"
+_END = r"(?:very\s+)?(?:end|ending|outro|conclusion|closing|last\s+(?:part|bit|section))"
+_ONLY_PLACES = _words(
+    rf"^(?:the\s+)?(?:{_START}|{_END})(?:\s*(?:and|,|&)\s*(?:the\s+)?(?:{_START}|{_END}))*$"
+)
+_AT_PLACE = _words(rf"\s*\b(?:(?:at|from|in|near)\s+)(?:the\s+)?(?:({_START})|({_END}))\b")
+_CHECK_SCHEMA = _object({"about_the_topic": {"type": "boolean"}})
+CHECK_SYSTEM = """You check one part of a video transcript. You get a topic and the words of that part.
+Answer true only when this part itself clearly talks about the topic.
+When the topic names several people or things, one of them is enough.
+Answer false when it only shares a word or the general mood with the topic."""
+PLACE_LINES = 20
+# Times, line numbers, "what you cut" and "all except" need the whole plan, not a topic search.
+_NO_CLEAR_TOPIC = _words(
+    r"^(?:it|this|that|these|those|them|rest|middle|half|the)$|^\d[\d\s,and to-]*$|"
+    r"\b(?:you|i|we)\s+(?:just\s+)?(?:cut|removed?|deleted?|took|dropped)\b|"
+    r"\b(?:seconds?|secs?|minutes?|mins?|half|lines?|pieces?|clips?|pauses?|silences?)\b|\d+:\d\d"
+)
+_EXCEPT = _words(
+    r"\b(?:except|besides|apart from|other than|but not|without|do not|don'?t|until|instead)\b"
+)
+
+
+def _topic(request: str) -> str:
+    """What the request is about, without the command: "his mother" for "cut the part about his mother"."""
+    text = _CAPTIONS_OFF.sub(" ", request.strip())
+    # Captions and shape are done without the AI, so they are not a part of the topic.
+    text = re.sub(
+        r"(?i)(?:,|\band\b)?\s*(?:then\s+)?(?:add|with|make it|turn on)\s+[^,.]*"
+        r"\b(?:captions?|subtitles?|vertical|portrait|square|horizontal|landscape)\b[^,.]*",
+        " ",
+        text,
+    ).strip()
+    about = _BEFORE_TOPIC.sub("", text)
+    if about == text:
+        about = _COMMAND.sub("", text)
+    return _AFTER_TOPIC.sub("", about).strip(" .,!?\"'") if about else ""
+
+
+def _place_ranges(topic_or_request: str, lines: list[dict]) -> list[range]:
+    """The first and last passage for "the opening" and "the ending"."""
+    parts = split_passages(lines)
+    ranges = []
+    if re.search(rf"(?i)\b{_START}\b", topic_or_request):
+        ranges.append(parts[0])
+    if re.search(rf"(?i)\b{_END}\b", topic_or_request) and len(parts) > 1:
+        ranges.append(parts[-1])
+    return ranges
+
+
+def _is_about(topic: str, text: str) -> bool:
+    data = _ask(CHECK_SYSTEM, f"TOPIC\n{topic}\n\nWORDS\n{text}", _CHECK_SCHEMA, 40)
+    return data["about_the_topic"] is True
+
+
+def _plan_topic(
+    request: str, action: str, timeline: dict, lines: list[dict], video: str
+) -> tuple[list[dict], str] | None:
+    """Edits for one clear command about one topic or place. None when the request is not like that."""
+    text = _topic(request)
+    bare = _COMMAND.sub(
+        "", re.sub(r"(?i)^.*?\b(?:only|keep|cut|remove|delete)\b", "", request)
+    ).strip(" .!")
+    if _ONLY_PLACES.search(bare):
+        found = [(part, None) for part in _place_ranges(bare, lines)]
+        text = bare
+    else:
+        place = _AT_PLACE.search(text)
+        if place:
+            text = (text[: place.start()] + text[place.end() :]).strip(" .,")
+        if not text or _NO_CLEAR_TOPIC.search(text) or _EXCEPT.search(request):
+            return None
+        offset, area = 0, lines
+        if place and place.group(1):
+            area = lines[:PLACE_LINES]
+        elif place:
+            offset = max(0, len(lines) - PLACE_LINES)
+            area = lines[offset:]
+        try:
+            # Only a cut can do harm when nearly everything fits the topic.
+            limit = 0.5 if action == "remove_lines" and not place else 1.0
+            hits = find_topic(area, text, video, limit)
+        except ReelSelectionError as exc:
+            return [], str(exc)
+        found = [
+            (range(part[0] + offset, part[-1] + offset + 1), score)
+            for part, score in hits
+            if _is_about(text, " ".join(area[i]["text"].strip() for i in part))
+        ]
+    if not found:
+        return [], f"I found no part about “{text}”, so I changed nothing there."
+
+    def names(part: range) -> str:
+        first, last = part[0] + 1, part[-1] + 1
+        return f"line {first}" if first == last else f"lines {first} to {last}"
+
+    def reason(score: int | None) -> str:
+        return "You asked for it." if score is None else f"Scored {score} out of 10 for “{text}”"
+
+    places = [line_range(timeline, lines, part[0], part[-1]) for part, _ in found]
+    if action == "keep_only_lines":
+        plural = "s" if len(found) > 1 else ""
+        label = (
+            f"Keep only {len(found)} part{plural}: {', '.join(names(part) for part, _ in found)}"
+        )
+        operation = {"type": "keep_only", "parts": places}
+        return [{"op": operation, "label": label, "reason": reason(found[0][1])}], ""
+    verb, kind = ("Cut", "remove") if action == "remove_lines" else ("Bring back", "add")
+    return [
+        {
+            "op": {"type": kind, **bounds},
+            "label": f"{verb} {names(part)}",
+            "reason": reason(score),
+        }
+        for (part, score), bounds in zip(found, places, strict=True)
+    ], ""
+
+
 def plan_edits(
     request: str,
     timeline: dict,
@@ -361,6 +495,14 @@ def plan_edits(
             "Check the spelling, or say what is told in that part."
         )
         return settings, reply, refused
+
+    # "Everything" has no topic. The slide and picture requests need the picture notes.
+    everything = re.search(r"(?i)\b(?:everything|all of it|the whole (?:video|thing))\W*$", request)
+    on_picture = re.search(r"(?i)\b(?:slides?|screen|picture|photo|shown|shot)\b", request)
+    if len(actions) == 1 and actions[0] != "move_piece" and not everything and not on_picture:
+        planned = _plan_topic(request, actions[0], timeline, lines, video)
+        if planned is not None:
+            return planned[0] + settings, planned[1], refused
 
     kept = set(heard(timeline, lines))
     pieces = "\n".join(

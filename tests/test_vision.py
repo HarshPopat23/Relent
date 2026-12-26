@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 import core.vision as vision
 
 
@@ -62,8 +64,12 @@ def test_the_crop_moves_exactly_when_the_shot_changes(monkeypatch, tmp_path):
     blue = "color=c=blue:s=640x360:r=25:d=4,drawbox=x=500:y=0:w=20:h=360:c=white:t=fill"
     inputs = ["-f", "lavfi", "-i", red, "-f", "lavfi", "-i", blue]
     run_ffmpeg([*inputs, "-filter_complex", "concat=n=2", "-pix_fmt", "yuv420p", str(video)], "x")
-    places = iter([110 / 640, 510 / 640])
-    monkeypatch.setattr(vision, "_face_in", lambda path, times, folder: next(places))
+
+    def people(picture):
+        center = 110 / 640 if picture[..., 2].mean() > picture[..., 0].mean() else 510 / 640
+        return [(center - 0.05, center + 0.05)]
+
+    monkeypatch.setattr(vision, "_people", people)
     monkeypatch.setenv("VIDEO_ENCODER", "cpu")
 
     timeline = apply_op(new_timeline(Fraction(25), 8), {"type": "trim", "clip": 1, "in": 50})
@@ -77,3 +83,27 @@ def test_the_crop_moves_exactly_when_the_shot_changes(monkeypatch, tmp_path):
         assert middle.min() > 200, f"frame {count} has the wrong crop"
         count += 1
     assert count == 150
+
+
+def test_slow_fades_and_the_right_person(monkeypatch):
+    """A photo that fades into another one is a new shot. A small moving thing is not."""
+    from fractions import Fraction
+
+    import numpy
+
+    random = numpy.random.default_rng(1)
+    first, second = random.integers(0, 255, (2, 18, 32, 3)).astype(float)
+    fade = [first + (second - first) * step / 25 for step in range(25)]
+    edges = vision._shot_edges([first] * 50 + fade + [second] * 50, Fraction(25))
+    assert len(edges) == 2 and 50 <= edges[1] <= 75
+    moving = [first.copy() for _ in range(100)]
+    for number, picture in enumerate(moving):
+        picture[5:9, number // 5 : number // 5 + 4] = 0
+    assert vision._shot_edges(moving, Fraction(25)) == [0]
+
+    # Two people who fit are shown together. Someone small in the background is ignored.
+    assert vision._center([(0.4, 0.5), (0.52, 0.6)], 0.32)[0] == pytest.approx(0.5)
+    assert vision._center([(0.4, 0.5), (0.55, 0.58)], 0.32)[0] == pytest.approx(0.45)
+    assert vision._center([], 0.32) is None
+    # A big face seen in a few pictures wins over a small one seen in all of them.
+    assert vision._best_place([(0.4, 0.16)] * 3 + [(0.85, 0.05)] * 10, 0.32) == 0.4

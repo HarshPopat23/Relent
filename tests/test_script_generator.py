@@ -1,5 +1,6 @@
 """Unit tests for core/script_generator.py."""
 
+from core import script_generator
 from core.script_generator import (
     _extract_id_list_ordered,
     _find_int_list_anywhere,
@@ -53,3 +54,26 @@ def test_format_segments_for_prompt(sample_segments):
     assert "[0]" in formatted
     assert "[1]" in formatted
     assert "(14.8s)" in formatted
+
+
+def test_searches_help_a_model_that_gives_equal_scores(monkeypatch):
+    texts = [
+        "Your education will decide the future of this country.",
+        "It is not always easy to do well in school, and life can be hard.",
+        "Students who sat here 250 years ago went on to start a revolution.",
+        "Do not ever give up on yourself. When you give up, you give up on your country.",
+        "My mother woke me up early in the morning.",
+    ]
+    request = "1 minute clip about why students should not give up"
+    words = script_generator._same_words_order(texts, request)
+    assert words[0] == 3 and 0 not in words
+
+    # The model puts the right one last. Words and meaning agree on it, so it wins.
+    assert script_generator._agreed_order([[2, 1, 0, 3], [3, 2], [3, 1, 2, 0]], 5)[0] == 3
+    assert script_generator._agreed_order([[2, 1]], 5) == [2, 1]
+
+    assert script_generator._same_meaning_order(texts, request) == []
+    monkeypatch.setattr(script_generator, "embed_query", lambda text: [1.0, 0.0])
+    vectors = [[0.0, 1.0], [1.0, 1.0], [0.0, 2.0], [9.0, 1.0], [0.0, 3.0]]
+    monkeypatch.setattr(script_generator, "embed_documents", lambda texts: vectors)
+    assert script_generator._same_meaning_order(texts, request)[:2] == [3, 1]

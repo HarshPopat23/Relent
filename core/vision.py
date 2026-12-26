@@ -8,13 +8,13 @@ from fractions import Fraction
 from pathlib import Path
 
 from core.llm import chat
-from utils.ffmpeg import MediaError, ffmpeg_path, run_ffmpeg
+from utils.ffmpeg import MediaError, ffmpeg_path, media_info, run_ffmpeg
 
 FACE_MODEL = Path(__file__).with_name("face_detection_yunet_2023mar.onnx")
 MAX_FRAMES = 40
 SCENE_CHANGE = 0.3
-# The crop also has to notice soft changes. A wrong guess does no harm: the face stays the same.
-CROP_SCENE_CHANGE = 0.2
+# How alike two pictures of the same shot are, from -1 to 1, 0.6 seconds apart.
+NEW_PICTURE_LIKENESS = 0.8
 MIN_FACE_HEIGHT = 0.06
 
 DESCRIPTION_SCHEMA = {
@@ -136,20 +136,88 @@ def look(video_path: str, length: float, report, describe: bool = True) -> list[
     return results
 
 
-def _face_in(video_path: str, times: list[float], folder: str) -> float | None:
-    """Middle face position in a few pictures of one shot."""
-    centers = []
-    for number, at in enumerate(times):
-        image = Path(folder) / f"face_{number}.jpg"
-        image.unlink(missing_ok=True)
-        try:
-            save_frame(video_path, at, image)
-        except MediaError:
+def _people(image) -> list[tuple[float, float]]:
+    """Left and right edge (0 to 1) of each clear face, biggest first."""
+    import cv2
+
+    height, width = image.shape[:2]
+    finder = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", (width, height), 0.7)
+    _, faces = finder.detect(image)
+    faces = [] if faces is None else sorted(faces, key=lambda face: -face[2] * face[3])
+    faces = [face for face in faces if face[3] / height >= MIN_FACE_HEIGHT]
+    return [(float(face[0] / width), float((face[0] + face[2]) / width)) for face in faces]
+
+
+def _center(faces: list[tuple[float, float]], width: float) -> tuple[float, float] | None:
+    """Center of the biggest face, or of the people next to it when all of them fit, and its size."""
+    if not faces:
+        return None
+    left, right = faces[0]
+    size = right - left
+    for low, high in faces[1:]:
+        # Someone much smaller stands in the background.
+        together = (min(left, low), max(right, high))
+        if high - low >= 0.6 * size and together[1] - together[0] <= width * 0.92:
+            left, right = together
+    return (left + right) / 2, size
+
+
+def _best_place(found: list[tuple[float, float]], width: float) -> float:
+    """The place where the biggest faces are for the longest time. Small faces hardly count."""
+
+    def weight(place: float) -> float:
+        return sum(size**2 for center, size in found if abs(center - place) <= width / 4)
+
+    best = max((center for center, _ in found), key=weight)
+    near = sorted(center for center, _ in found if abs(center - best) <= width / 4)
+    return near[len(near) // 2]
+
+
+def _pictures(video_path: str, start: float, rate: Fraction, frames: int, view: str, size):
+    """Yield small pictures of one piece, straight from FFmpeg."""
+    import numpy
+
+    width, height = size
+    command = [ffmpeg_path(), "-v", "error", "-nostdin", "-ss", f"{start:.6f}", "-i", video_path]
+    command += ["-an", "-vf", f"fps={rate}:start_time=0,trim=end_frame={frames},{view}"]
+    command += ["-fps_mode", "passthrough", "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        while len(data := process.stdout.read(width * height * 3)) == width * height * 3:
+            yield numpy.frombuffer(data, numpy.uint8).reshape(height, width, 3)
+
+
+def _shot_edges(small: list, rate: Fraction) -> list[int]:
+    """First frame of each shot. Finds hard cuts and slow fades: the picture is another one after
+    one second. A person who moves, or a slow zoom, changes it much less."""
+    import numpy
+
+    if len(small) < 2:
+        return [0]
+    gap = max(2, round(rate * 0.6))
+    values = numpy.stack(small).astype(numpy.float32).mean(axis=3).reshape(len(small), -1)
+    # Compare the pattern, not the brightness, so that a fade to a dark picture counts too.
+    values -= values.mean(axis=1, keepdims=True)
+    values /= numpy.maximum(values.std(axis=1, keepdims=True), 4)
+    steps = numpy.abs(values[1:] - values[:-1]).mean(axis=1)
+    alike = (values[gap:] * values[:-gap]).mean(axis=1) if len(values) > gap else numpy.ones(0)
+    edges, frame = [0], 0
+    while frame < len(alike):
+        if alike[frame] >= NEW_PICTURE_LIKENESS:
+            frame += 1
             continue
-        face = face_center(image) if image.exists() else None
-        if face:
-            centers.append(face[0])
-    return sorted(centers)[len(centers) // 2] if centers else None
+        last = frame
+        while last + 1 < len(alike) and alike[last + 1] < NEW_PICTURE_LIKENESS:
+            last += 1
+        # The change is between these frames. Many changes in a row are one shot each.
+        low = frame
+        while low <= last:
+            high = min(last, low + gap - 1) + gap
+            change = low + 1 + int(steps[low:high].argmax())
+            if change - edges[-1] >= rate / 2:
+                edges.append(change)
+            low += 2 * gap
+        frame = last + 1
+    return edges
 
 
 def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tuple[int, float]]]:
@@ -158,37 +226,40 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
     The crop moves only where the picture changes anyway, so it never slides during a shot.
     """
     rate = Fraction(timeline["rate"])
+    info = media_info(video_path)
+    if not info["width"]:
+        return [[(0, 0.5)] for _ in timeline["clips"]]
+    wide = {"vertical": 9 / 16, "square": 1.0}.get(timeline["shape"], 1.0)
+    crop_width = min(1.0, wide * info["height"] / info["width"])
+    size = (800, max(2, round(800 * info["height"] / info["width"] / 2) * 2))
+    every = max(1, round(rate / 4))
     result = []
-    with tempfile.TemporaryDirectory() as folder:
-        for number, clip in enumerate(timeline["clips"]):
-            if report:
-                report("Finding the speaker", 0.05 + 0.35 * number / len(timeline["clips"]))
-            frames = clip["out"] - clip["in"]
-            # The same start and frame rate as the finished cut, so the frame numbers agree.
-            start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
-            command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-ss", f"{start:.6f}"]
-            command += ["-i", video_path, "-an", "-frames:v", "100000", "-vf"]
-            command += [
-                f"fps={rate}:start_time=0,trim=end_frame={frames},scale=160:-2,"
-                f"select='gt(scene,{CROP_SCENE_CHANGE})',showinfo"
-            ]
-            run = subprocess.run([*command, "-f", "null", "-"], capture_output=True)
-            text = run.stderr.decode("utf-8", "replace")
-            changes = [round(float(t) * rate) for t in re.findall(r"pts_time:([\d.]+)", text)]
-            edges = [0]
-            # Ignore flashes: a shot must be long enough to see something in it.
-            for change in changes:
-                if change - edges[-1] >= rate / 2 and frames - change >= rate / 2:
-                    edges.append(change)
-            steps = []
-            for first, last in zip(edges, [*edges[1:], frames], strict=True):
-                places = (0.2, 0.5, 0.8) if last - first >= 2 * rate else (0.5,)
-                times = [float((clip["in"] + first + (last - first) * p) / rate) for p in places]
-                center = _face_in(video_path, times, folder)
-                center = 0.5 if center is None else round(center, 4)
-                if not steps or abs(center - steps[-1][1]) >= 0.04:
-                    steps.append((first, center))
-            result.append(steps)
+    for number, clip in enumerate(timeline["clips"]):
+        if report:
+            report("Finding the speaker", 0.05 + 0.35 * number / len(timeline["clips"]))
+        frames = clip["out"] - clip["in"]
+        # The same start and frame rate as the finished cut, so the frame numbers agree.
+        start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
+        small = [
+            picture.copy()
+            for picture in _pictures(video_path, start, rate, frames, "scale=32:18", (32, 18))
+        ]
+        view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
+        places = [
+            _center(_people(picture), crop_width)
+            for picture in _pictures(video_path, start, rate, frames, view, size)
+        ]
+        steps = []
+        edges = _shot_edges(small, rate)
+        for first, last in zip(edges, [*edges[1:], frames], strict=True):
+            # Leave out the edges of a shot, where a fade can still show the other picture.
+            inside = [p for i, p in enumerate(places) if first + every <= i * every < last - every]
+            found = [place for place in inside if place is not None]
+            enough = found and len(found) * 5 >= len(inside)
+            center = _best_place(found, crop_width) if enough else 0.5
+            if not steps or abs(center - steps[-1][1]) >= 0.02:
+                steps.append((first, round(center, 4)))
+        result.append(steps)
     return result
 
 

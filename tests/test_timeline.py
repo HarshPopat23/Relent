@@ -218,7 +218,13 @@ def fake_chat(monkeypatch, plan, find=None):
     return asked
 
 
+def without_topic_search(monkeypatch):
+    """Test the general plan, which also handles requests that are not about one topic."""
+    monkeypatch.setattr(edit_chat, "_plan_topic", lambda *args: None)
+
+
 def test_chat_edits_use_only_real_lines(monkeypatch, timeline):
+    without_topic_search(monkeypatch)
     fake_chat(monkeypatch, [edit("remove_lines", 3, 4), edit("remove_lines", 4, 90)])
     request = "cut the part about sleep and add captions"
     edits, reply, refused = edit_chat.plan_edits(request, timeline, LINES)
@@ -234,6 +240,7 @@ def test_chat_edits_use_only_real_lines(monkeypatch, timeline):
 
 
 def test_the_model_can_only_do_what_the_words_ask_for(monkeypatch, timeline):
+    without_topic_search(monkeypatch)
     asked = fake_chat(
         monkeypatch,
         [edit("add_lines", 1, 2), edit("remove_lines", 1, 2), edit("keep_only_lines", 3, 4)],
@@ -282,6 +289,7 @@ def test_impossible_requests_say_so(monkeypatch, timeline):
 
 
 def test_an_unreadable_answer_is_asked_once_more(monkeypatch, timeline):
+    without_topic_search(monkeypatch)
     asked = fake_chat(monkeypatch, '{"edits": [{"action": "remo')
     with pytest.raises(edit_chat.LLMError, match="unreadable"):
         edit_chat.plan_edits("cut the part about sleep", timeline, LINES)
@@ -290,6 +298,7 @@ def test_an_unreadable_answer_is_asked_once_more(monkeypatch, timeline):
 
 
 def test_long_transcripts_are_read_completely(monkeypatch):
+    without_topic_search(monkeypatch)
     lines = [
         {"start": i, "end": i + 1, "text": f"Sentence {i} about nothing at all."}
         for i in range(900)
@@ -384,6 +393,7 @@ def test_an_edit_that_leaves_no_speech_is_refused(timeline):
 
 
 def test_names_that_nobody_said_change_nothing(monkeypatch, timeline):
+    without_topic_search(monkeypatch)
     asked = fake_chat(monkeypatch, [edit("remove_lines", 1, 2)])
     lines = [*LINES[:2], {**LINES[2], "text": "Jasmine and Michael Jordan sleep."}, *LINES[3:]]
     plan = edit_chat.plan_edits
@@ -395,6 +405,7 @@ def test_names_that_nobody_said_change_nothing(monkeypatch, timeline):
 
 
 def test_lines_the_model_asks_for_are_shown_once(monkeypatch):
+    without_topic_search(monkeypatch)
     lines = [
         {"start": i, "end": i + 1, "text": f"Sentence {i} about nothing at all."}
         for i in range(900)
@@ -406,3 +417,132 @@ def test_lines_the_model_asks_for_are_shown_once(monkeypatch):
     assert [item["label"] for item in edits] == ["Keep only 1 part"] and not refused
     plans = [item for item in asked if "edits" in item["json_schema"]["properties"]]
     assert len(plans) == 2 and "\n405 + " in plans[1]["user"] and "\n405 + " not in plans[0]["user"]
+
+
+STORY = [
+    "Hello everyone, how is everybody doing today?",
+    "I am here with students from Virginia.",
+    "I know that for many of you, today is the first day of school.",
+    "Some of you are still wishing it were summer.",
+    "I know that feeling well.",
+    "My mother taught me extra lessons herself.",
+    "She woke me up at 4:30 in the morning.",
+    "I was not happy about getting up that early.",
+    "She said this is no picnic for me either.",
+    "So now let me talk about school.",
+    "Every one of you is good at something.",
+    "You need education to find out what it is.",
+    "You could write a great paper one day.",
+    "You could invent the next medicine.",
+    "Do not give up on yourself, whatever happens.",
+    "When you give up on yourself, you give up on your country.",
+    "I want you to wash your hands a lot.",
+    "Stay home when you do not feel well.",
+    "Work hard and make us all proud.",
+    "Thank you and God bless America.",
+]
+
+
+def topic_model(monkeypatch, word_scores, about=True):
+    """A model that scores a passage by the words in it, and marks the lines with those words."""
+    from core import script_generator
+
+    lines = [
+        {"start": i * 6.0, "end": i * 6 + 5.5, "text": text, "line": i}
+        for i, text in enumerate(STORY)
+    ]
+    parts = [range(i, min(i + 4, 20)) for i in range(0, 20, 4)]
+    monkeypatch.setattr(script_generator, "split_passages", lambda area: parts[: len(area) // 4])
+    monkeypatch.setattr(edit_chat, "split_passages", lambda area: parts)
+
+    def score(texts, request, title):
+        return {
+            i: max((s for word, s in word_scores.items() if word in text), default=1)
+            for i, text in enumerate(texts)
+        }
+
+    def mark(segments, near, request, target):
+        wanted = [i for i in near if any(word in segments[i]["text"] for word in word_scores)]
+        return set(wanted), set()
+
+    monkeypatch.setattr(script_generator, "_score_batch", score)
+    monkeypatch.setattr(script_generator, "_mark_lines", mark)
+    fake = {"about_the_topic": about}
+    monkeypatch.setattr(edit_chat, "chat", lambda *args, **kwargs: json.dumps(fake))
+    return new_timeline(Fraction(30), 120), lines
+
+
+def test_a_topic_is_found_like_a_clip(monkeypatch):
+    long, lines = topic_model(monkeypatch, {"mother": 9, "4:30": 9, "picnic": 9})
+    edits, reply, refused = edit_chat.plan_edits("Cut the part about his mother.", long, lines)
+    # One line between marked lines belongs to the story, although nobody marked it.
+    assert [item["label"] for item in edits] == ["Cut lines 6 to 9"] and not reply and not refused
+    result, _ = apply_accepted(long, make_proposal(long, 0, lines, edits, "x"))
+    assert heard(result, lines) == [0, 1, 2, 3, 4, *range(9, 20)]
+    back, _, _ = edit_chat.plan_edits("Bring back the part about his mother", result, lines)
+    result, _ = apply_accepted(result, make_proposal(result, 0, lines, back, "x"))
+    assert heard(result, lines) == list(range(20))
+    only, _, _ = edit_chat.plan_edits(
+        "Keep only the part about his mother and add captions", long, lines
+    )
+    result, _ = apply_accepted(long, make_proposal(long, 0, lines, only, "x"))
+    assert heard(result, lines) == [5, 6, 7, 8] and result["captions"]
+
+
+def test_a_topic_that_is_not_there_changes_nothing(monkeypatch):
+    long, lines = topic_model(monkeypatch, {"mother": 5})
+    edits, reply, _ = edit_chat.plan_edits("Cut the part about the weather", long, lines)
+    assert not edits and "found no part about \u201cthe weather\u201d" in reply
+    # High scores are checked once more against the words themselves.
+    long, lines = topic_model(monkeypatch, {"mother": 9}, about=False)
+    edits, reply, _ = edit_chat.plan_edits("Cut the part about the weather", long, lines)
+    assert not edits and "found no part" in reply
+
+
+def test_a_topic_that_is_everywhere_is_not_cut(monkeypatch):
+    long, lines = topic_model(monkeypatch, {"o": 9})
+    edits, reply, _ = edit_chat.plan_edits("Cut the part about school life", long, lines)
+    assert not edits and "more exactly" in reply
+
+
+def test_low_scores_need_the_same_words(monkeypatch):
+    long, lines = topic_model(monkeypatch, {"mother": 5, "4:30": 5, "country": 5})
+    edits, _, _ = edit_chat.plan_edits("Cut the part about his mother", long, lines)
+    # Lines 5 to 8 are the passage. The passage about the country has the same score.
+    assert [item["label"] for item in edits] == ["Cut lines 6 to 7"]
+
+    from core import script_generator
+
+    monkeypatch.setattr(script_generator, "_score_batch", lambda *args: {})
+    edits, reply, _ = edit_chat.plan_edits("Cut the part about his mother", long, lines)
+    assert not edits and "did not read the whole video" in reply
+
+
+def test_places_need_no_model(monkeypatch):
+    long, lines = topic_model(monkeypatch, {})
+    monkeypatch.setattr(edit_chat, "chat", lambda *args, **kwargs: pytest.fail("asked the model"))
+    edits, _, _ = edit_chat.plan_edits("Keep only the opening and the ending.", long, lines)
+    result, _ = apply_accepted(long, make_proposal(long, 0, lines, edits, "x"))
+    assert heard(result, lines) == [0, 1, 2, 3, 16, 17, 18, 19]
+    edits, _, _ = edit_chat.plan_edits("Cut the intro", long, lines)
+    assert [item["label"] for item in edits] == ["Cut lines 1 to 4"]
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Keep everything except the part about his mother",
+        "Cut the first 10 seconds",
+        "Bring back what you cut",
+        "Cut line 4",
+        "Keep only the middle",
+        "Don't cut the part about his mother",
+        "Remove everything",
+        "Cut the slide about money",
+        "Cut the long pauses",
+    ],
+)
+def test_other_requests_are_not_read_as_a_topic(monkeypatch, timeline, request_text):
+    monkeypatch.setattr(edit_chat, "find_topic", lambda *args: pytest.fail("searched a topic"))
+    fake_chat(monkeypatch, [])
+    edit_chat.plan_edits(request_text, timeline, LINES)

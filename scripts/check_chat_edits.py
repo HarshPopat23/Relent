@@ -17,7 +17,7 @@ except ImportError:
 
 from core.edit_chat import plan_edits
 from core.projects import Store
-from core.review import line_range, make_proposal
+from core.review import apply_accepted, heard, line_range, make_proposal
 from core.summarizer import about
 from core.timeline import apply_op
 
@@ -40,6 +40,35 @@ REQUESTS = [
     (14, "Delete everything.", False),
     (15, "Bring back the part about his mother.", True),
 ]
+
+
+# The lines (from 0) that may be cut, kept or brought back. "at least" must all be there and
+# "at most" is the limit, because the border of a story is a matter of taste.
+EXPECTED = {
+    1: ("removed", range(2, 7), range(0, 8)),
+    3: ("kept", range(104, 108), range(98, 113)),
+    4: ("kept", [0, 1, 2, 126, 127], [*range(0, 12), *range(114, 128)]),
+    7: ("removed", range(118, 120), range(114, 124)),
+    8: ("kept", range(76, 83), range(74, 88)),
+    15: ("added", range(2, 7), range(0, 8)),
+}
+SETTINGS = {9: {"captions": True}, 10: {"captions": True, "shape": "vertical"}}
+
+
+def mark(number: int, before: dict, proposal: dict, lines: list) -> str:
+    """RIGHT, PARTLY or WRONG for one request. The accepted result is checked, not the reply."""
+    after, _ = apply_accepted(before, proposal)
+    old, new = set(heard(before, lines)), set(heard(after, lines))
+    if number in SETTINGS:
+        same = all(after[key] == value for key, value in SETTINGS[number].items())
+        return "RIGHT" if same and old == new else "WRONG"
+    if number not in EXPECTED:
+        return "RIGHT" if old == new else "WRONG"
+    kind, at_least, at_most = EXPECTED[number]
+    got = {"removed": old - new, "added": new - old, "kept": new if old != new else set()}[kind]
+    if set(at_least) <= got <= set(at_most):
+        return "RIGHT"
+    return "PARTLY" if got & set(at_least) and len(got - set(at_most)) <= 5 else "WRONG"
 
 
 def main() -> None:
@@ -67,6 +96,7 @@ def main() -> None:
         bounds = line_range(cut_tl, lines, min(mother_ids), max(mother_ids))
         cut_tl = apply_op(cut_tl, {"type": "remove", **bounds})
 
+    marks = {}
     for number, request, start_cut in REQUESTS:
         tl = deepcopy(cut_tl if start_cut else full_tl)
         started = time.monotonic()
@@ -76,10 +106,13 @@ def main() -> None:
             elapsed = time.monotonic() - started
         except Exception as exc:
             elapsed = time.monotonic() - started
+            marks[number] = "WRONG"
             print(f"\n[{number}] {request}\n  ERROR ({elapsed:.1f}s): {exc}")
             continue
 
         print(f"\n[{number}] {request} ({elapsed:.1f}s)")
+        marks[number] = mark(number, tl, proposal, lines)
+        print(f"  mark: {marks[number]}")
         print(f"  reply: {reply}")
         print(f"  refused: {refused}")
         print(f"  problems: {proposal['problems']}")
@@ -102,6 +135,11 @@ def main() -> None:
                 )
             if c["warnings"]:
                 print(f"      warnings: {c['warnings']}")
+
+    print("\nMARKS")
+    for number, request, _ in REQUESTS:
+        print(f"  {number:2}. {marks[number]:6} {request}")
+    print(f"RIGHT: {sum(value == 'RIGHT' for value in marks.values())} of {len(REQUESTS)}")
 
 
 if __name__ == "__main__":

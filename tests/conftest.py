@@ -185,3 +185,16 @@ def fake_openai(monkeypatch):
     monkeypatch.setattr("core.llm.LLM_FALLBACK_MODEL", "backup")
     yield server
     server.close()
+
+
+@pytest.fixture(autouse=True)
+def no_search_model_for_ranking(monkeypatch):
+    """Ranking works without the search model. Tests that need it put their own in place."""
+    from core import script_generator
+    from core.embeddings import EmbeddingError
+
+    def missing(*args):
+        raise EmbeddingError("not in tests")
+
+    monkeypatch.setattr(script_generator, "embed_query", missing)
+    monkeypatch.setattr(script_generator, "embed_documents", missing)
