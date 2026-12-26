@@ -79,9 +79,10 @@ def run_pipeline(source: str, report=None, project_id: str = "cli") -> dict:
     safe_print(f"Transcript generated ({len(transcript)} chars, {len(segments)} segments).")
 
     emit("Writing notes", 0.65)
-    title = generate_title(transcript)
-    subtitle = generate_subtitle(transcript)
     summary = summarize(transcript)
+    # The summary covers the whole video. The first lines of a video are often only a teaser.
+    title = inputs.get("title") or generate_title(summary)
+    subtitle = generate_subtitle(summary)
     action_items = extract_action_items(transcript)
     decisions = extract_key_decisions(transcript)
     questions = extract_questions(transcript)

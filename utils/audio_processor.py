@@ -40,8 +40,11 @@ def _is_html_response(path: str) -> bool:
     return header.startswith((b"<!doctype html", b"<html"))
 
 
-def download_youtube_video(url: str) -> str:
-    """Download one finished YouTube video as MP4 and return its path."""
+def download_youtube_video(url: str, details: dict | None = None) -> str:
+    """Download one finished YouTube video as MP4 and return its path.
+
+    details, when given, receives the title that the video has on YouTube.
+    """
     import yt_dlp
 
     rejected = []
@@ -75,6 +78,8 @@ def download_youtube_video(url: str) -> str:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
             video_path = ydl.prepare_filename(info) if info else ""
+            if info and details is not None:
+                details["title"] = str(info.get("title") or "").strip()
     except yt_dlp.utils.DownloadError as exc:
         raise VideoDownloadError(
             "YouTube download failed. Check that the video is public, then update yt-dlp."
@@ -163,10 +168,11 @@ def process_input(source: str) -> dict:
     """
     source = source.strip()
     video_path = None
+    details: dict = {}
 
     if source.startswith("http://") or source.startswith("https://"):
         safe_print("Detected YouTube URL. Downloading video...")
-        video_path = download_youtube_video(source)
+        video_path = download_youtube_video(source, details)
         wav_path = convert_to_wav(video_path)
     else:
         ext = os.path.splitext(source)[1].lower()
@@ -182,4 +188,4 @@ def process_input(source: str) -> dict:
     wav_chunks = chunk_audio_with_offsets(wav_path)
     safe_print(f"Audio ready - {len(wav_chunks)} chunk(s) created.")
 
-    return {"video_path": video_path, "wav_chunks": wav_chunks}
+    return {"video_path": video_path, "wav_chunks": wav_chunks, "title": details.get("title", "")}

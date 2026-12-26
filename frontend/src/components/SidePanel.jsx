@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Download, Send } from 'lucide-react';
 import ExportDialog from './ExportDialog';
+import Markdown from './Markdown';
 import ReviewPanel from './ReviewPanel';
 
 const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minutes', '3 minute']];
@@ -152,7 +153,7 @@ function AskTab({ busy, error, history, onAsk }) {
       <div className="answers" aria-live="polite">
         {!history.length && !busy && <p className="hint">Ask about anything said in the video. Answers come from the transcript.</p>}
         {history.map((item, index) => (
-          <article key={index}><h3>{item.question}</h3><p>{item.answer}</p></article>
+          <article key={index}><h3>{item.question}</h3><Markdown text={item.answer} /></article>
         ))}
         {busy && <p className="hint">Looking through the transcript.</p>}
       </div>
@@ -183,7 +184,7 @@ function NotesTab({ result, onLook, lookBusy, lookJob, onSeek }) {
 
   return (
     <>
-      {NOTES.map(([key, label]) => result[key] && <article key={key} className="note"><h3>{label}</h3><p>{result[key]}</p></article>)}
+      {NOTES.map(([key, label]) => result[key] && <article key={key} className="note"><h3>{label}</h3><Markdown text={result[key]} /></article>)}
       <h3>Download</h3>
       <div className="files">{FILES.map(([format, label]) => <a key={format} href={`/api/projects/${result.id}/download/${format}`} download>{label}</a>)}</div>
 

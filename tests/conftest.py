@@ -21,6 +21,26 @@ except ImportError:
         return func
 
 
+if sys.platform == "win32":
+    # Windows sometimes refuses a free local port with error 10013, because another program
+    # (Hyper-V, WSL or Docker) has reserved it. A new port then works. This only helps the tests'
+    # own sockets: every other error is still raised.
+    import socket
+
+    _bind = socket.socket.bind
+
+    def _bind_again(self, address):
+        for attempt in range(20):
+            try:
+                return _bind(self, address)
+            except PermissionError as exc:
+                free_port = isinstance(address, tuple) and address[1] == 0
+                if getattr(exc, "winerror", None) != 10013 or not free_port or attempt == 19:
+                    raise
+
+    socket.socket.bind = _bind_again
+
+
 def get_sample_segments():
     """Return a mock list of timestamped video segments."""
     return [

@@ -40,18 +40,23 @@ def heard(timeline: dict, lines: list[dict]) -> list[int]:
     return found
 
 
-def warnings(before: list[int], after: list[int], lines: list[dict]) -> list[str]:
-    """Places to listen to. These are simple word checks. They cannot prove a cut is safe."""
+def warnings(
+    before: list[int], after: list[int], lines: list[dict], also_kept: set[int] | None = None
+) -> list[str]:
+    """Places to listen to. These are simple word checks. They cannot prove a cut is safe.
+
+    also_kept: lines that other parts of the same clip keep.
+    """
     found = []
     joins = [(None, after[0])] if after else []
     joins += [(a, b) for a, b in zip(after, after[1:], strict=False) if b != a + 1]
     old = {(None, before[0])} if before else set()
     old |= set(zip(before, before[1:], strict=False))
-    kept = set(after)
+    kept = set(after) | (also_kept or set())
     for left, right in joins:
         if (left, right) in old:
             continue
-        if right and _LOST_START.search(lines[right]["text"].strip()):
+        if right and right - 1 not in kept and _LOST_START.search(lines[right]["text"].strip()):
             found.append(f"Starts in the middle of a thought: “{lines[right]['text'].strip()}”")
         if left is None:
             continue
@@ -62,7 +67,12 @@ def warnings(before: list[int], after: list[int], lines: list[dict]) -> list[str
             text = lines[dropped]["text"].strip()
             if _TURNS_MEANING.search(text):
                 found.append(f"The next sentence may change the meaning: “{text}”")
-    if after and after[-1] + 1 < len(lines) and after[-1] != (before[-1] if before else None):
+    if (
+        after
+        and after[-1] + 1 < len(lines)
+        and after[-1] + 1 not in kept
+        and after[-1] != (before[-1] if before else None)
+    ):
         text = lines[after[-1] + 1]["text"].strip()
         if _TURNS_MEANING.search(text):
             found.append(f"The next sentence may change the meaning: “{text}”")
@@ -120,9 +130,10 @@ def make_clip_proposal(
 ) -> dict:
     """Review a clip that the AI chose, one passage at a time. parts: seconds in the source."""
     changes = []
-    for number, (start, end) in enumerate(parts):
-        part = {"in": frame(timeline, start), "out": frame(timeline, end)}
-        words = heard({**timeline, "clips": [{"id": 0, **part}]}, lines)
+    ranges = [{"in": frame(timeline, start), "out": frame(timeline, end)} for start, end in parts]
+    spoken = [heard({**timeline, "clips": [{"id": 0, **part}]}, lines) for part in ranges]
+    all_kept = {line for words in spoken for line in words}
+    for number, (part, words) in enumerate(zip(ranges, spoken, strict=True)):
         changes.append(
             {
                 "id": number + 1,
@@ -131,7 +142,7 @@ def make_clip_proposal(
                 "reason": reasons[number] if reasons else "",
                 "removed": [],
                 "added": words,
-                "warnings": warnings([], words, lines),
+                "warnings": warnings([], words, lines, all_kept),
                 "accepted": True,
             }
         )

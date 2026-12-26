@@ -2,6 +2,7 @@
 
 from core import summarizer
 from core.summarizer import (
+    about,
     generate_subtitle,
     generate_title,
     split_transcript,
@@ -40,3 +41,10 @@ def test_a_long_transcript_is_summarized_in_parts(monkeypatch):
     summarize("One more sentence here. " * 400)
     assert len(calls) > 2
     assert "at most 500 words" in calls[-1][0]
+
+
+def test_the_ai_gets_the_name_and_the_start_of_the_summary():
+    text = about("Back to school", "# Overview\nThe **president** speaks to students.\n* One point")
+    assert text == "Back to school. The president speaks to students. One point"
+    assert about("Talk", "") == "Talk"
+    assert len(about("Talk", "word " * 500)) < 420

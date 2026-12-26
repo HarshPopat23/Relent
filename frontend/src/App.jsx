@@ -44,6 +44,8 @@ export default function App() {
   const [editFrame, setEditFrame] = useState(0);
   const [chat, setChat] = useState({ busy: false, error: '', history: [] });
   const [clip, setClip] = useState({ busy: false, error: '', data: null });
+  // The Clip and Edit tabs share one job at a time, but each shows only its own problem.
+  const [errorTab, setErrorTab] = useState('clip');
   const [proposalSeconds, setProposalSeconds] = useState(null);
   const [previewTimeline, setPreviewTimeline] = useState(null);
   const [editMessage, setEditMessage] = useState('');
@@ -443,6 +445,7 @@ export default function App() {
 
   const makeClip = async (request) => {
     if (!result?.id) return;
+    setErrorTab('clip');
     setClip((old) => ({ ...old, busy: true, error: '' }));
     try {
       const data = await postJson(`/api/projects/${encodeURIComponent(result.id)}/reel`, { request });
@@ -571,6 +574,7 @@ export default function App() {
 
   const suggestEdits = async (request) => {
     if (!result?.id) return;
+    setErrorTab('edit');
     setClip((old) => ({ ...old, busy: true, error: '' }));
     setEditMessage('');
     try {
@@ -585,6 +589,7 @@ export default function App() {
 
   const renderVideo = async () => {
     if (!result?.id) return;
+    setErrorTab('clip');
     setClip((old) => ({ ...old, busy: true, error: '' }));
     setAppliedBanner(false);
     try {
@@ -693,7 +698,7 @@ export default function App() {
               result={result}
               clip={{
                 busy: clip.busy,
-                error: clip.error,
+                error: result.proposal || errorTab === 'clip' ? clip.error : '',
                 clip: clip.data,
                 job: clipJob,
                 revision: result.revision,
@@ -717,7 +722,7 @@ export default function App() {
               }}
               edit={{
                 busy: clip.busy,
-                error: clip.error,
+                error: result.proposal || errorTab === 'edit' ? clip.error : '',
                 job: clipJob,
                 message: editMessage,
                 proposal: result.proposal,

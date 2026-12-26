@@ -3,7 +3,7 @@ import { AlertTriangle, Play } from 'lucide-react';
 import { clock } from '../time';
 import { framesToSeconds } from '../timelineMath';
 
-function sentenceRange(change, segments) {
+function sentenceRange(change, segments, kept) {
   const isRemoval = change.op?.type === 'remove' || ((change.removed?.length ?? 0) > 0 && !(change.added?.length ?? 0));
   const ids = isRemoval ? (change.removed || []) : (change.added || []);
   if (!ids.length) return { isRemoval, before: null, first: null, last: null, after: null, all: [] };
@@ -12,6 +12,8 @@ function sentenceRange(change, segments) {
   return {
     isRemoval,
     before: firstIdx > 0 ? segments[firstIdx - 1]?.text : null,
+    beforeKept: kept.has(firstIdx - 1),
+    afterKept: kept.has(lastIdx + 1),
     first: segments[firstIdx]?.text ?? null,
     last: lastIdx !== firstIdx ? segments[lastIdx]?.text ?? null : null,
     after: lastIdx + 1 < segments.length ? segments[lastIdx + 1]?.text : null,
@@ -44,6 +46,7 @@ export default function ReviewPanel({
   }, [proposal?.id]);
 
   const changes = proposal.changes || [];
+  const keptLines = new Set(changes.filter((c) => c.accepted).flatMap((c) => c.added || []));
   const keptCount = changes.filter((c) => c.accepted).length;
   const stale = proposal.revision !== revision;
   const anyWarning = changes.some((c) => (c.warnings || []).length > 0);
@@ -119,7 +122,7 @@ export default function ReviewPanel({
 
       <ol className="review-cards">
         {changes.map((change, index) => {
-          const lines = sentenceRange(change, segments);
+          const lines = sentenceRange(change, segments, keptLines);
           const isOpen = Boolean(expanded[change.id]);
           const startSec = timeline && typeof change.op?.in === 'number' ? framesToSeconds(timeline, change.op.in) : 0;
           const endSec = timeline && typeof change.op?.out === 'number' ? framesToSeconds(timeline, change.op.out) : startSec;
@@ -140,7 +143,7 @@ export default function ReviewPanel({
               <div className="review-words">
                 {lines.before && (
                   <p className="review-context">
-                    <span className="review-tag">{lines.isRemoval ? 'Before' : 'Left out'}</span> {lines.before}
+                    <span className="review-tag">{lines.isRemoval ? 'Before' : lines.beforeKept ? 'Also kept' : 'Left out'}</span> {lines.before}
                   </p>
                 )}
                 {lines.isRemoval ? (
@@ -155,7 +158,7 @@ export default function ReviewPanel({
                 )}
                 {lines.after && (
                   <p className="review-context">
-                    <span className="review-tag">{lines.isRemoval ? 'After' : 'Left out'}</span> {lines.after}
+                    <span className="review-tag">{lines.isRemoval ? 'After' : lines.afterKept ? 'Also kept' : 'Left out'}</span> {lines.after}
                   </p>
                 )}
                 {!lines.isRemoval && lines.all.length > 2 && (

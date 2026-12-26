@@ -115,4 +115,4 @@ def test_process_input_youtube_url(mock_chunk, mock_convert, mock_download):
 
     assert res["video_path"] == "downloads/sample.mp4"
     assert len(res["wav_chunks"]) == 1
-    mock_download.assert_called_once_with("https://youtu.be/sample123")
+    mock_download.assert_called_once_with("https://youtu.be/sample123", {})

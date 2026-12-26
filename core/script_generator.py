@@ -104,7 +104,7 @@ SCORE_SYSTEM_PROMPT = """You help choose the parts of a long video for a short o
 
 First write "subject": what exactly the user wants to see, in a few words. If the request is about a person, the subject is that person's own life and actions.
 
-Use the title to work out who is speaking. The speaker says "I" and "my". When the user asks about the speaker, stories told with "I", "my mother" or "my family" are directly about the subject, even when the name is never said. Advice to "you" is not.
+Use the title and description of the video to work out who is speaking. The speaker says "I" and "my". When the user asks about the speaker, stories told with "I", "my mother" or "my family" are directly about the subject, even when the name is never said. Advice to "you" is not.
 
 Then give every passage a score from 0 to 10:
 - 9 or 10: it is directly about the subject and must be in the short video.
@@ -129,7 +129,7 @@ RANK_SYSTEM_PROMPT = """These passages of one video are the finalists for a shor
 
 The best passage is the one that viewer must hear if the short video could have only one passage: it says the exact thing the user asked for, most directly. A passage that only prepares for it or shares its general topic comes later.
 
-Use the title to work out who is speaking. The speaker says "I" and "my".
+Use the title and description of the video to work out who is speaking. The speaker says "I" and "my".
 
 Respond with ONLY a JSON object with the passage IDs, best first, nothing else:
 {"ranking": [3, 0, 2, 1]}
@@ -287,7 +287,7 @@ def _mark_batch(
 
 
 def _question(user_request: str, video_title: str, texts: list[str]) -> str:
-    title = f"Video title: {video_title}\n" if video_title else ""
+    title = f"The video: {video_title}\n" if video_title else ""
     passages = "\n\n".join(f"[{number}] {text}" for number, text in enumerate(texts))
     return f"{title}User request: {user_request}\n\nPassages:\n{passages}"
 

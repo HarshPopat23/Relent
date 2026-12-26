@@ -59,10 +59,19 @@ def summarize(transcript: str) -> str:
 
 
 def generate_title(transcript: str) -> str:
-    """Generate a concise title from the transcript."""
+    """Generate a concise title from the transcript or a summary of it."""
     if not transcript or not transcript.strip():
         return "Untitled Video"
     return chat(TITLE_PROMPT, transcript[:2000]).strip('"').strip("'")
+
+
+def about(name: str, summary: str) -> str:
+    """The name and the start of the summary in one line, so the AI knows who is speaking."""
+    lines = [line.strip(" #*-") for line in (summary or "").splitlines()]
+    text = " ".join(line.replace("**", "") for line in lines if line and line != "Overview")
+    if len(text) > 400:
+        text = text[:400].rsplit(" ", 1)[0] + "..."
+    return f"{name}. {text}".strip() if text else name
 
 
 def generate_subtitle(transcript: str) -> str:

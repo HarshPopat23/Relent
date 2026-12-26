@@ -58,6 +58,7 @@ from core.script_generator import (
     describe_range,
     select_segments_with_info,
 )
+from core.summarizer import about
 from core.timeline import (
     EditError,
     apply_op,
@@ -1366,8 +1367,11 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             raise RuntimeError("No transcript segments available to build a suggestion.")
         report("Choosing moments", 0.25)
         try:
+            # Line numbers tell the cutter which lines follow each other, so that a natural pause
+            # between two kept sentences stays in the clip.
+            numbered = [{**line, "line": number} for number, line in enumerate(segments)]
             selected, info = select_segments_with_info(
-                segments, user_request, result.get("title", "")
+                numbered, user_request, about(project["name"], result.get("summary", ""))
             )
         except ReelSelectionError as exc:
             raise RuntimeError(str(exc)) from exc

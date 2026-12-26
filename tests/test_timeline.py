@@ -199,48 +199,119 @@ def test_review_accepts_single_changes_and_warns(timeline):
     assert heard(result, LINES) == [0, 1, 2, 3] and not failed
 
 
-def test_chat_edits_use_only_real_lines(monkeypatch, timeline):
-    def edit(action, first=0, last=0, value=""):
-        return {
-            "action": action,
-            "first": first,
-            "last": last,
-            "piece": 0,
-            "position": 0,
-            "value": value,
-            "reason": "because",
-        }
+def edit(action, first=0, last=0):
+    numbers = {"first": first, "last": last, "piece": 0, "position": 0}
+    return {"action": action, **numbers, "reason": "because"}
 
-    answer = {
-        "reply": "Done",
-        "edits": [
-            edit("remove_lines", 3, 4),
-            edit("remove_lines", 4, 90),
-            edit("captions", value="on"),
-        ],
-    }
-    monkeypatch.setattr(edit_chat, "chat", lambda *a, **k: json.dumps(answer))
-    edits, reply, refused = edit_chat.plan_edits("cut the part about sleep", timeline, LINES)
+
+def fake_chat(monkeypatch, plan, find=None):
+    """Answer each request with the edits or ranges for it. Returns the list of what was asked."""
+    asked = []
+
+    def chat(system, user, **options):
+        asked.append({"system": system, "user": user, **options})
+        if "ranges" in options["json_schema"]["properties"]:
+            return json.dumps({"ranges": find(user) if find else []})
+        return plan if isinstance(plan, str) else json.dumps({"edits": plan, "reply": "Done"})
+
+    monkeypatch.setattr(edit_chat, "chat", chat)
+    return asked
+
+
+def test_chat_edits_use_only_real_lines(monkeypatch, timeline):
+    fake_chat(monkeypatch, [edit("remove_lines", 3, 4), edit("remove_lines", 4, 90)])
+    request = "cut the part about sleep and add captions"
+    edits, reply, refused = edit_chat.plan_edits(request, timeline, LINES)
     assert [item["label"] for item in edits] == ["Cut lines 3 to 4", "Turn captions on"]
     assert reply == "Done" and len(refused) == 1
     result, _ = apply_accepted(timeline, make_proposal(timeline, 0, LINES, edits, "x"))
     assert heard(result, LINES) == [0, 1, 4] and result["captions"]
 
-    answer["edits"] = [edit("keep_only_lines", 5, 5), edit("keep_only_lines", 1, 2)]
+    fake_chat(monkeypatch, [edit("keep_only_lines", 5, 5), edit("keep_only_lines", 1, 2)])
     edits, _, _ = edit_chat.plan_edits("keep the start and the end", timeline, LINES)
     result, _ = apply_accepted(timeline, make_proposal(timeline, 0, LINES, edits, "x"))
     assert heard(result, LINES) == [0, 1, 4]
 
 
-def test_long_transcripts_show_the_lines_that_fit_the_request():
+def test_the_model_can_only_do_what_the_words_ask_for(monkeypatch, timeline):
+    asked = fake_chat(
+        monkeypatch,
+        [edit("add_lines", 1, 2), edit("remove_lines", 1, 2), edit("keep_only_lines", 3, 4)],
+    )
+    cases = {
+        "Bring back the part about his mother": ["Bring back lines 1 to 2"],
+        "Bring back the part that you cut": ["Bring back lines 1 to 2"],
+        "Cut the greeting at the start": ["Cut lines 1 to 2"],
+        "Cut the part where they get back to school": ["Cut lines 1 to 2"],
+        "Keep only the opening": ["Keep only 1 part"],
+    }
+    for request, labels in cases.items():
+        edits, _, refused = edit_chat.plan_edits(request, timeline, LINES)
+        assert [item["label"] for item in edits] == labels and len(refused) == 2
+    assert "remove_lines" not in asked[0]["system"]
+
+
+@pytest.mark.parametrize(
+    ("request_text", "settings"),
+    [
+        ("Add captions", {"captions": True}),
+        ("Turn off the subtitles", None),
+        ("Remove the captions", {"captions": False}),
+        (
+            "Make it vertical for Instagram and add captions",
+            {"captions": True, "shape": "vertical"},
+        ),
+        ("Make a square video for Instagram", {"shape": "square"}),
+        ("Back to 16:9", {"shape": "source"}),
+    ],
+)
+def test_captions_and_shape_need_no_model(monkeypatch, timeline, request_text, settings):
+    monkeypatch.setattr(edit_chat, "chat", lambda *a, **k: pytest.fail("the model was asked"))
+    settings = settings or {"captions": False}
+    edits, _, refused = edit_chat.plan_edits(request_text, timeline, LINES)
+    done = {key: value for item in edits for key, value in item["op"].items() if key != "type"}
+    assert done == settings and not refused
+
+
+def test_impossible_requests_say_so(monkeypatch, timeline):
+    monkeypatch.setattr(edit_chat, "chat", lambda *a, **k: pytest.fail("the model was asked"))
+    edits, reply, _ = edit_chat.plan_edits("Add happy music", timeline, LINES)
+    assert not edits and "cannot add music" in reply
+    edits, _, refused = edit_chat.plan_edits("Make it vertical and add music", timeline, LINES)
+    assert len(edits) == 1 and "cannot add music" in refused[0]
+
+
+def test_an_unreadable_answer_is_asked_once_more(monkeypatch, timeline):
+    asked = fake_chat(monkeypatch, '{"edits": [{"action": "remo')
+    with pytest.raises(edit_chat.LLMError, match="unreadable"):
+        edit_chat.plan_edits("cut the part about sleep", timeline, LINES)
+    assert [item["temperature"] for item in asked] == [0, 0.4]
+    assert all(item["local_limit"] for item in asked)
+
+
+def test_long_transcripts_are_read_completely(monkeypatch):
     lines = [
         {"start": i, "end": i + 1, "text": f"Sentence {i} about nothing at all."}
         for i in range(900)
     ]
-    lines[700]["text"] = "My mother woke me up early."
-    shown = edit_chat._shown(lines, set(), "cut the story about his mother")
-    assert {698, 700, 702} <= set(shown)
-    assert sum(len(lines[i]["text"]) + 9 for i in shown) <= edit_chat.MAX_LINE_CHARACTERS
+    lines[700]["text"] = "She woke me up early."
+    seen = set()
+
+    def find(user):
+        numbers = {int(row.split()[0]) for row in user.split("\n") if row[:1].isdigit()}
+        seen.update(numbers)
+        return [{"first": 700, "last": 702}] if {700, 702} <= numbers else []
+
+    monkeypatch.setattr(edit_chat, "_is_local", lambda: True)
+    long = new_timeline(Fraction(30), 900)
+    asked = fake_chat(monkeypatch, [edit("remove_lines", 700, 702)], find)
+    edits, _, refused = edit_chat.plan_edits("cut the story about his mother", long, lines)
+    assert [item["label"] for item in edits] == ["Cut lines 700 to 702"] and not refused
+    assert seen == set(range(1, 901))
+    final = asked[-1]["user"]
+    # The opening and the ending are always there, and gaps are named.
+    assert "\n1 + " in final and "\n900 + " in final and "are not shown)" in final
+    assert max(len(item["user"]) for item in asked) < 9500
 
 
 def test_xml_describes_the_edit(timeline):
@@ -296,3 +367,9 @@ def test_media_info_reads_size_length_and_sound(tmp_path):
     assert info["seconds"] == pytest.approx(2, abs=0.1)
     assert (info["width"], info["height"], info["channels"]) == (320, 180, 1)
     assert media_info(str(silent))["channels"] == 0
+
+
+def test_a_sentence_that_the_next_passage_keeps_gives_no_warning(timeline):
+    parts = [(0.35, 3.1), (3.1, 6.1), (12.2, 15.1)]
+    first, second, _ = make_clip_proposal(timeline, 0, LINES, parts, "Clip")["changes"]
+    assert not first["warnings"] and not second["warnings"]

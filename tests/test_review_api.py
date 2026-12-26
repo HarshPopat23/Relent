@@ -148,3 +148,29 @@ def test_script_tag_in_transcript_is_returned_and_rendered_as_plain_text(tmp_pat
 
     for path in Path("frontend/src").rglob("*.jsx"):
         assert "dangerouslySetInnerHTML" not in path.read_text(encoding="utf-8")
+
+
+def test_a_natural_pause_does_not_split_a_clip(tmp_path, monkeypatch):
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    segments = [
+        {"start": 1.0 + 4 * i, "end": 4.0 + 4 * i, "text": f"Sentence number {i}."}
+        for i in range(6)
+    ]
+    result = {"title": "x", "summary": "# Overview\nA coach talks.", "segments": segments}
+    pid = app.state.store.create_project("My talk", "v.mp4", result, new_timeline(Fraction(25), 30))
+    asked = []
+
+    def select(lines, request, video):
+        asked.append(video)
+        return [lines[1], lines[2], lines[3], lines[5]], {"parts": [], "scores": {}}
+
+    monkeypatch.setattr(server, "select_segments_with_info", select)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        job = client.post(f"/api/projects/{pid}/reel", json={"request": "a clip"}).json()["job_id"]
+        for _ in range(200):
+            if client.get(f"/api/jobs/{job}").json()["status"] == "done":
+                break
+            time.sleep(0.02)
+        changes = client.get(f"/api/projects/{pid}").json()["proposal"]["changes"]
+    assert [change["added"] for change in changes] == [[1, 2, 3], [5]]
+    assert asked == ["My talk. A coach talks."]

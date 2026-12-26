@@ -4,11 +4,18 @@ import { clock } from '../time';
 /** Honest progress: real upload percentage, then real background job stage and progress. */
 export default function Working({ uploadPercent, job, onCancel }) {
   const [seconds, setSeconds] = useState(0);
+  const created = job?.created_at;
   useEffect(() => {
-    const started = Date.now();
-    const timer = setInterval(() => setSeconds((Date.now() - started) / 1000), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    // Count from the start of the job, so a reload does not begin again at zero.
+    const started = Date.parse(created ?? '') || Date.now();
+    const count = () => setSeconds(Math.max(0, (Date.now() - started) / 1000));
+    const first = setTimeout(count, 0);
+    const timer = setInterval(count, 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [created]);
 
   const uploading = uploadPercent !== null && uploadPercent < 100;
   const waiting = !uploading && job?.status === 'waiting';

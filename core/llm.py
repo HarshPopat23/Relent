@@ -73,6 +73,13 @@ def _explain(exc: Exception, model: str) -> str:
             429: "The AI service rate limit was reached. Wait a minute and try again.",
         }
         fallback = f"The AI service returned an error (HTTP {exc.status_code})."
+        if exc.status_code >= 500 and _is_local():
+            # Only for the log on this computer: Ollama says what went wrong here.
+            safe_print(f"⚠️ Ollama: {str(exc)[:500]}")
+            return (
+                "The local AI model stopped while it was working. Usually there is too little "
+                "free memory. Close other programs, wait a minute and try again."
+            )
         return reasons.get(exc.status_code, fallback)
     return "The AI service returned an unreadable answer."
 
@@ -113,10 +120,12 @@ def chat(
     temperature: float = 0.3,
     json_schema: dict | None = None,
     image: bytes | None = None,
+    local_limit: int | None = None,
 ) -> str:
     """Send one system and one user message, and return the model's text.
 
     Pass json_schema to require JSON of that shape, and a JPEG as image to show it to the model.
+    local_limit stops a small local model that repeats itself, after that many tokens.
     """
     import openai
 
@@ -127,6 +136,9 @@ def chat(
             "type": "json_schema",
             "json_schema": {"name": "answer", "strict": True, "schema": json_schema},
         }
+
+    if local_limit and _is_local():
+        options["max_tokens"] = local_limit
 
     content = user
     if image is not None:
