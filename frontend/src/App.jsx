@@ -26,6 +26,7 @@ function setProjectParam(projectId) {
 function isTypingTarget(target) {
   if (!target) return false;
   const tag = target.tagName;
+  // Space must press a focused button, not play the video.
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
@@ -55,6 +56,8 @@ export default function App() {
   const pollJobRef = useRef(null);
   const resultRef = useRef(null);
   const unmounted = useRef(false);
+  const listenEnd = useRef(null);
+  const [versions, setVersions] = useState([]);
 
   resultRef.current = result;
 
@@ -104,6 +107,8 @@ export default function App() {
       const data = await getJson(`/api/projects/${encodeURIComponent(projectId)}`);
       if (unmounted.current) return;
       setResult(data);
+      setVersions([]);
+      listenEnd.current = null;
       setSelectedClipId(data.timeline?.clips?.[0]?.id ?? null);
       setEditFrame(0);
       setChat({ busy: false, error: '', history: data.chat_history || [] });
@@ -189,11 +194,31 @@ export default function App() {
     const current = resultRef.current;
     if (!current?.id) return;
     try {
-      await postJson(`/api/projects/${encodeURIComponent(current.id)}/versions`, { name });
+      const data = await postJson(`/api/projects/${encodeURIComponent(current.id)}/versions`, { name });
+      setVersions(data.versions || []);
     } catch (problem) {
       setError(problem.message);
     }
   }, []);
+
+  const listVersions = useCallback(async () => {
+    const current = resultRef.current;
+    if (!current?.id) return;
+    try {
+      const data = await getJson(`/api/projects/${encodeURIComponent(current.id)}/versions`);
+      setVersions(data.versions || []);
+    } catch (problem) {
+      setError(problem.message);
+    }
+  }, []);
+
+  const restoreVersion = useCallback((versionId) => enqueueEdit((current) =>
+    fetch(`/api/projects/${encodeURIComponent(current.id)}/versions/${encodeURIComponent(versionId)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: current.revision }),
+    }),
+  ), [enqueueEdit]);
 
   const pollJob = useCallback((jobId, kind) => {
     stopPolling(jobId);
@@ -299,12 +324,12 @@ export default function App() {
             await openProject(initialProject, { pushUrl: false });
             const activeClip = (jobsData.jobs || []).find(
               (job) =>
-                (job.kind === 'clip' || job.kind === 'render') &&
+                ['clip', 'render', 'edit', 'look'].includes(job.kind) &&
                 job.project_id === initialProject &&
                 ACTIVE_STATUSES.has(job.status),
             );
             if (activeClip && !unmounted.current) {
-              setClip((old) => ({ ...old, busy: true, error: '' }));
+              setClip((old) => ({ ...old, busy: activeClip.kind !== 'look', error: '' }));
               setClipJob(activeClip);
               pollJob(activeClip.id, 'clip');
             }
@@ -354,7 +379,7 @@ export default function App() {
           event.preventDefault();
           sendEdit({ type: 'delete', clip: selectedClipId });
         }
-      } else if (event.key === ' ' && video.current) {
+      } else if (event.key === ' ' && video.current && !event.target.closest?.('button, a, summary, video, [role="button"]')) {
         event.preventDefault();
         if (video.current.paused) video.current.play().catch(() => {});
         else video.current.pause();
@@ -375,7 +400,7 @@ export default function App() {
     try {
       const data = await postJson(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {});
       if (data.job?.kind === 'process') setProcessJob(data.job);
-      else if (data.job?.kind === 'clip' || data.job?.kind === 'render') setClipJob(data.job);
+      else if (data.job) setClipJob(data.job);
     } catch (problem) {
       setError(problem.message);
     }
@@ -463,7 +488,8 @@ export default function App() {
     }
   };
 
-  const listenRange = (startSec) => {
+  const listenRange = (startSec, endSec) => {
+    listenEnd.current = endSec;
     setView('source');
     setTime(startSec);
     if (video.current) {
@@ -474,6 +500,7 @@ export default function App() {
 
   const previewProposal = async () => {
     if (!result?.id) return;
+    listenEnd.current = null;
     setClip((old) => ({ ...old, error: '' }));
     try {
       const data = await getJson(`/api/projects/${encodeURIComponent(result.id)}/proposal/preview`);
@@ -581,6 +608,7 @@ export default function App() {
   };
 
   const seek = (seconds) => {
+    listenEnd.current = null;
     if (view === 'clip') setView('source');
     setTime(seconds);
     if (video.current) video.current.currentTime = seconds;
@@ -635,7 +663,18 @@ export default function App() {
               timeline={previewTimeline || result.timeline}
               proposal={result.proposal}
               time={time}
-              onTime={setTime}
+              onTime={(seconds) => {
+                setTime(seconds);
+                const end = listenEnd.current;
+                if (end === null || seconds < end) return;
+                listenEnd.current = null;
+                // Stop only when "Listen" reached its end, not when the user jumped further.
+                if (seconds < end + 1) video.current?.pause();
+              }}
+              seen={result.seen ?? []}
+              versions={versions}
+              onListVersions={listVersions}
+              onRestoreVersion={restoreVersion}
               onSeek={seek}
               selectedClipId={selectedClipId}
               onSelectClip={setSelectedClipId}

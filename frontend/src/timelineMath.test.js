@@ -8,6 +8,8 @@ import {
   nextZoom,
   sourceFrameToEdit,
   totalFrames,
+  automaticCrop,
+  cropBox,
 } from './timelineMath.js';
 
 const TIMELINE = {
@@ -55,4 +57,21 @@ test('clampTrim enforces 0.4s minimum and video bounds', () => {
   assert.equal(clampTrim(TIMELINE, clip, 'in', -20), 0);
   assert.equal(clampTrim(TIMELINE, clip, 'out', 105), 110);
   assert.equal(clampTrim(TIMELINE, clip, 'out', 5000), 1000);
+});
+
+test('crop preview matches the finished vertical and square video', () => {
+  const near = (value, wanted) => assert.ok(Math.abs(value - wanted) < 0.01, `${value} is not ${wanted}`);
+  near(cropBox('vertical', 0.5, 1920, 1080).width, 31.64);
+  near(cropBox('vertical', 0, 1920, 1080).left, 0);
+  near(cropBox('vertical', 1, 1920, 1080).left, 68.36);
+  near(cropBox('square', 0.5, 1080, 1920).height, 56.25);
+  assert.equal(cropBox('source', 0.5, 1920, 1080), null);
+  const timeline = { rate: '10/1', length: 200, clips: [] };
+  const seen = [
+    { start: 0, end: 5, face_x: 0.2 },
+    { start: 5, end: 9, face_x: 0.3 },
+    { start: 9, end: 20, face_x: null },
+  ];
+  assert.equal(automaticCrop(timeline, { in: 0, out: 90 }, seen), 0.3);
+  assert.equal(automaticCrop(timeline, { in: 90, out: 200 }, seen), 0.5);
 });

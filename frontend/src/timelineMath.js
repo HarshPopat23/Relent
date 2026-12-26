@@ -90,6 +90,28 @@ export function nextPlaybackTarget(timeline, currentSourceFrame, activeClipIndex
   return { done: true, clipIndex: idx, seekFrame: null };
 }
 
+/** The part of the source picture that stays in a vertical or square video, in percent. */
+export function cropBox(shape, center, width, height) {
+  const ratio = { vertical: 9 / 16, square: 1 }[shape];
+  if (!ratio || !width || !height) return null;
+  const w = Math.min(1, (height * ratio) / width);
+  const h = Math.min(1, width / ratio / height);
+  const left = Math.min(1 - w, Math.max(0, center - w / 2));
+  return { left: left * 100, top: ((1 - h) / 2) * 100, width: w * 100, height: h * 100 };
+}
+
+/** Same rule as crop_for in core/vision.py: the middle face position in one piece. */
+export function automaticCrop(timeline, clip, seen = []) {
+  if (!clip) return 0.5;
+  const start = framesToSeconds(timeline, clip.in);
+  const end = framesToSeconds(timeline, clip.out);
+  const faces = seen
+    .filter((shot) => shot.face_x !== null && shot.face_x !== undefined && shot.start < end && shot.end > start)
+    .map((shot) => shot.face_x)
+    .sort((a, b) => a - b);
+  return faces.length ? faces[Math.floor(faces.length / 2)] : 0.5;
+}
+
 export function clampZoom(zoom) {
   if (!Number.isFinite(zoom)) return MIN_ZOOM;
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));

@@ -104,6 +104,27 @@ class Store:
             (json.dumps(result), now(), project_id),
         )
 
+    def change_result(self, project_id: str, change) -> dict | None:
+        """Let change(result) edit the newest saved result. Nothing can be saved in between."""
+        with closing(self._open()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT result FROM projects WHERE id = ?", (project_id,)
+                ).fetchone()
+                result = json.loads(row["result"]) if row else None
+                if row:
+                    change(result)
+                    db.execute(
+                        "UPDATE projects SET result = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(result), now(), project_id),
+                    )
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        return result
+
     def delete_project(self, project_id: str) -> bool:
         return bool(self._write("DELETE FROM projects WHERE id = ?", (project_id,)))
 

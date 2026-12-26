@@ -87,7 +87,7 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 .switch { display: flex; gap: .25rem; align-self: center; padding: .25rem; border-radius: 8px; background: var(--panel); }
 .switch button { min-height: 2.5rem; padding: 0 1.1rem; border: 0; border-radius: 6px; background: none; }
 .switch [aria-pressed='true'] { background: var(--table); color: var(--room); font-weight: 650; }
-.screen { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; background: #0a0c0d; border-radius: 8px; overflow: hidden; }
+.screen { position: relative; flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; background: #0a0c0d; border-radius: 8px; overflow: hidden; }
 .screen video { width: 100%; height: 100%; max-height: 100%; object-fit: contain; }
 .strip { position: relative; height: 3.5rem; border-radius: 6px; background: var(--panel); cursor: pointer; overflow: hidden; }
 .strip i { position: absolute; top: 1.2rem; bottom: 1.2rem; background: #59656c; }
@@ -151,8 +151,10 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 .edit-history li { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; padding: .45rem .6rem; border-radius: 6px; background: var(--raised); font-size: .9rem; }
 .caption-overlay { position: absolute; left: 8%; right: 8%; bottom: 14%; text-align: center; font-weight: 700; font-size: clamp(.9rem, 2vw, 1.35rem); color: #fff; text-shadow: 0 2px 4px #000, 0 0 8px #000; pointer-events: none; }
 .crop-overlay { position: absolute; inset: 0; pointer-events: none; }
-.crop-vertical { box-shadow: inset 34% 0 0 rgba(0, 0, 0, .62), inset -34% 0 0 rgba(0, 0, 0, .62); }
-.crop-square { box-shadow: inset 22% 0 0 rgba(0, 0, 0, .62), inset -22% 0 0 rgba(0, 0, 0, .62); }
+.crop-shade { fill: rgba(0, 0, 0, .68); }
+.versions { display: grid; gap: .35rem; margin: .25rem 0 0; padding: 0; list-style: none; max-height: 9rem; overflow: auto; }
+.versions li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.versions span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .clip-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .export-dialog { width: min(100% - 2rem, 32rem); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }

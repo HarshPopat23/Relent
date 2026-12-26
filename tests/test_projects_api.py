@@ -189,3 +189,22 @@ def test_bad_project_id_returns_404_and_creates_no_file(tmp_path, bad_id):
         assert client.get(f"/api/projects/{bad_id}/video").status_code == 404
         assert client.get(f"/api/projects/{bad_id}/download/summary").status_code == 404
     assert list(vec_dir.iterdir()) == []
+
+
+def test_a_slow_answer_keeps_work_saved_meanwhile(tmp_path, monkeypatch):
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    store = app.state.store
+    project_id = store.create_project("Talk", None, {"transcript": "Hello."}, None)
+
+    def slow_answer(engine, question):
+        store.change_result(project_id, lambda result: result.update({"clips": [{"script": "a"}]}))
+        return "An answer"
+
+    monkeypatch.setattr(server, "ask_question", slow_answer)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        for number in (1, 2):
+            sent = client.post(f"/api/projects/{project_id}/chat", json={"question": "Who?"})
+            assert len(sent.json()["history"]) == number
+    result = store.project(project_id)["result"]
+    assert result["clips"] == [{"script": "a"}] and len(result["chat_history"]) == 2
+    assert store.change_result("missing", lambda result: None) is None

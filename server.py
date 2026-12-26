@@ -568,11 +568,16 @@ async def api_project_chat(request: Request):
     except Exception as exc:
         return JSONResponse({"error": str(exc) or "Could not answer question."}, status_code=500)
 
-    history = list(result.get("chat_history", []))
-    history.append({"question": question, "answer": answer})
-    result["chat_history"] = history
-    store.save_result(project_id, result)
-    return JSONResponse({"question": question, "answer": answer, "history": history})
+    # An answer can take a minute. Add it to the newest result, not to the one read before.
+    saved = store.change_result(
+        project_id,
+        lambda latest: latest.setdefault("chat_history", []).append(
+            {"question": question, "answer": answer}
+        ),
+    )
+    if saved is None:
+        return JSONResponse({"error": "Project not found."}, status_code=404)
+    return JSONResponse({"question": question, "answer": answer, "history": saved["chat_history"]})
 
 
 def _load_editable_project(request: Request):
@@ -809,6 +814,13 @@ async def api_project_preview_proposal(request: Request):
     )
 
 
+def _remember_request(store: Store, project_id: str, request: str, status: str, **details) -> None:
+    entry = {"request": request, "status": status, **details, "created_at": now()}
+    store.change_result(
+        project_id, lambda latest: latest.setdefault("edit_requests", []).append(entry)
+    )
+
+
 async def api_project_apply_proposal(request: Request):
     store, project, err = _load_editable_project(request)
     if err:
@@ -849,13 +861,7 @@ async def api_project_apply_proposal(request: Request):
     except StaleEdit as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     store.set_proposal(project["id"], None)
-    latest_result = dict((store.project(project["id"]) or {}).get("result") or {})
-    history_list = list(latest_result.get("edit_requests", []))
-    history_list.append(
-        {"request": proposal.get("title", ""), "status": "applied", "created_at": now()}
-    )
-    latest_result["edit_requests"] = history_list
-    store.save_result(project["id"], latest_result)
+    _remember_request(store, project["id"], proposal.get("title", ""), "applied")
     refreshed = store.project(project["id"])
     return JSONResponse(
         {**_timeline_state(store, refreshed), "problems": problems, "proposal": None}
@@ -868,13 +874,7 @@ async def api_project_delete_proposal(request: Request):
         return err
     proposal = project.get("proposal")
     if proposal:
-        latest_result = dict(project.get("result") or {})
-        history_list = list(latest_result.get("edit_requests", []))
-        history_list.append(
-            {"request": proposal.get("title", ""), "status": "discarded", "created_at": now()}
-        )
-        latest_result["edit_requests"] = history_list
-        store.save_result(project["id"], latest_result)
+        _remember_request(store, project["id"], proposal.get("title", ""), "discarded")
     store.set_proposal(project["id"], None)
     return JSONResponse({"deleted": True, "proposal": None})
 
@@ -1339,21 +1339,15 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         heard_ids = heard(timeline, segments)
         selected_segments = [segments[i] for i in heard_ids if 0 <= i < len(segments)]
         script_text = build_script_text(selected_segments)
-        latest = store.project(project_id)
-        result = dict((latest or {}).get("result") or {})
-        clips = list(result.get("clips", []))
-        clips.append(
-            {
-                "script": script_text,
-                "reel_url": reel_url,
-                "selected_segments": selected_segments,
-                "revision": revision,
-                "path": reel_path,
-                "created_at": now(),
-            }
-        )
-        result["clips"] = clips
-        store.save_result(project_id, result)
+        clip = {
+            "script": script_text,
+            "reel_url": reel_url,
+            "selected_segments": selected_segments,
+            "revision": revision,
+            "path": reel_path,
+            "created_at": now(),
+        }
+        store.change_result(project_id, lambda latest: latest.setdefault("clips", []).append(clip))
         return reel_url
 
     def handle_clip(job: dict, report) -> dict:
@@ -1452,18 +1446,14 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             proposal["problems"] = list(proposal.get("problems", [])) + list(refused)
         if not proposal["changes"]:
             message = reply.strip() or "I found nothing to change for that request."
-            history_list = list(result.get("edit_requests", []))
-            history_list.append(
-                {
-                    "request": user_request,
-                    "status": "nothing changed",
-                    "reply": message,
-                    "problems": proposal["problems"],
-                    "created_at": now(),
-                }
+            _remember_request(
+                store,
+                project_id,
+                user_request,
+                "nothing changed",
+                reply=message,
+                problems=proposal["problems"],
             )
-            result["edit_requests"] = history_list
-            store.save_result(project_id, result)
             return {
                 "project_id": project_id,
                 "proposal_id": None,
@@ -1517,9 +1507,9 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             ],
             "Could not make an editing copy.",
         )
-        latest = dict((store.project(project_id) or {}).get("result") or {})
-        latest["editing_copy_path"] = out_path
-        store.save_result(project_id, latest)
+        store.change_result(
+            project_id, lambda latest: latest.update({"editing_copy_path": out_path})
+        )
         return {"project_id": project_id, "has_editing_copy": True}
 
     def handle_look(job: dict, report) -> dict:
@@ -1545,10 +1535,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
                 entry["thumb"] = f"/api/projects/{project_id}/shots/{index}.jpg"
             except Exception:
                 entry["thumb"] = None
-        # Re-read the project result just before saving so a chat question asked meanwhile stays.
-        latest = dict((store.project(project_id) or {}).get("result") or {})
-        latest["seen"] = seen
-        store.save_result(project_id, latest)
+        store.change_result(project_id, lambda latest: latest.update({"seen": seen}))
         return {"project_id": project_id, "shots": len(seen)}
 
     return {

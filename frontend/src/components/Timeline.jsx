@@ -28,6 +28,12 @@ export default function Timeline({
   onUndo,
   onRedo,
   onSaveVersion,
+  versions = [],
+  onListVersions,
+  onRestoreVersion,
+  cropCenter = 0.5,
+  cropDrag,
+  onCropDrag,
   busy,
 }) {
   const [zoom, setZoom] = useState(1);
@@ -111,6 +117,13 @@ export default function Timeline({
     }
   };
 
+  // One finished movement of the slider is one edit, so one Undo takes it back.
+  const saveCrop = () => {
+    if (cropDrag === null || cropDrag === undefined) return;
+    const value = cropDrag;
+    Promise.resolve(value === timeline.crop_x ? null : onEdit({ type: 'set', crop_x: value })).finally(() => onCropDrag(null));
+  };
+
   const activeClip = layouts.find((c) => c.id === selectedClipId) || layouts[0] || null;
   const playheadAt = editFrameToSource(timeline, editFrame);
   const canSplit = Boolean(
@@ -127,7 +140,6 @@ export default function Timeline({
     if (!clean) return;
     await onSaveVersion(clean);
     setVersionName('');
-    setVersionOpen(false);
   };
 
   return (
@@ -223,9 +235,13 @@ export default function Timeline({
             type="button"
             className="button quiet tl-btn"
             disabled={busy}
-            onClick={() => setVersionOpen((v) => !v)}
+            aria-expanded={versionOpen}
+            onClick={() => {
+              if (!versionOpen) onListVersions?.();
+              setVersionOpen((v) => !v);
+            }}
           >
-            Save version
+            Versions
           </button>
         </div>
         <div className="tl-zoom">
@@ -260,13 +276,16 @@ export default function Timeline({
                 max="1"
                 step="0.01"
                 aria-label="Crop position"
-                value={timeline.crop_x ?? 0.5}
-                onChange={(e) => onEdit({ type: 'set', crop_x: Number(e.target.value) })}
+                value={cropCenter}
+                onChange={(e) => onCropDrag(Number(e.target.value))}
+                onPointerUp={saveCrop}
+                onKeyUp={saveCrop}
+                onBlur={saveCrop}
               />
               <button
                 type="button"
                 className="button quiet tl-btn"
-                disabled={busy || timeline.crop_x === null}
+                disabled={busy || timeline.crop_x === null || timeline.crop_x === undefined}
                 onClick={() => onEdit({ type: 'set', crop_x: null })}
               >
                 Automatic
@@ -291,8 +310,18 @@ export default function Timeline({
             onChange={(e) => setVersionName(e.target.value)}
           />
           <button type="submit" className="button tl-btn" disabled={!versionName.trim()}>Save</button>
-          <button type="button" className="button quiet tl-btn" onClick={() => setVersionOpen(false)}>Cancel</button>
+          <button type="button" className="button quiet tl-btn" onClick={() => setVersionOpen(false)}>Close</button>
         </form>
+      )}
+      {versionOpen && versions.length > 0 && (
+        <ul className="versions" aria-label="Saved versions">
+          {versions.map((version) => (
+            <li key={version.id}>
+              <span title={version.name}>{version.name}</span>
+              <button type="button" className="button quiet tl-btn" disabled={busy} aria-label={`Restore ${version.name}`} onClick={() => onRestoreVersion(version.id)}>Restore</button>
+            </li>
+          ))}
+        </ul>
       )}
 
       {drag && (

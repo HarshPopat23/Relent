@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import Timeline from './Timeline';
 import {
+  automaticCrop,
+  cropBox,
   framesToSeconds,
   nextPlaybackTarget,
   secondsToFrames,
@@ -14,6 +16,10 @@ export default function Viewer({
   view,
   onView,
   segments,
+  seen = [],
+  versions,
+  onListVersions,
+  onRestoreVersion,
   timeline,
   proposal,
   time,
@@ -33,9 +39,11 @@ export default function Viewer({
   onEditFrame,
 }) {
   const [duration, setDuration] = useState(0);
+  const [picture, setPicture] = useState({ width: 0, height: 0 });
+  const [cropDrag, setCropDrag] = useState(null);
   const [failedUrl, setFailedUrl] = useState(null);
   const activePieceRef = useRef(0);
-  const showRendered = view === 'clip' && clipUrl;
+  const showRendered = Boolean(view === 'clip' && clipUrl);
   const previewEdit = view === 'edit' && Boolean(timeline?.clips?.length);
 
   // Seamless-ish preview of "Your edit" without rendering (works out of source order).
@@ -84,7 +92,17 @@ export default function Viewer({
       }
     };
 
+    // A piece can end where the video ends. The browser then stops, so go on to the next piece.
+    const onEnded = () => {
+      const next = activePieceRef.current + 1;
+      if (next >= timeline.clips.length) return;
+      activePieceRef.current = next;
+      el.currentTime = framesToSeconds(timeline, timeline.clips[next].in);
+      el.play().catch(() => {});
+    };
+
     el.addEventListener('play', onPlay);
+    el.addEventListener('ended', onEnded);
     if (typeof el.requestVideoFrameCallback === 'function') {
       rvfcId = el.requestVideoFrameCallback(step);
     } else {
@@ -94,6 +112,7 @@ export default function Viewer({
     return () => {
       stopped = true;
       el.removeEventListener('play', onPlay);
+      el.removeEventListener('ended', onEnded);
       if (rvfcId !== null && typeof el.cancelVideoFrameCallback === 'function') {
         el.cancelVideoFrameCallback(rvfcId);
       }
@@ -120,6 +139,10 @@ export default function Viewer({
   };
 
   const shape = timeline?.shape || 'source';
+  const frameNow = timeline ? secondsToFrames(timeline, time) : 0;
+  const pieceNow = timeline?.clips?.find((clip) => frameNow >= clip.in && frameNow < clip.out) || timeline?.clips?.[0];
+  const cropCenter = cropDrag ?? timeline?.crop_x ?? automaticCrop(timeline, pieceNow, seen);
+  const crop = cropBox(shape, cropCenter, picture.width, picture.height);
   const showCaptions = Boolean(timeline?.captions && !showRendered);
   const currentCaption = showCaptions
     ? segments.find((line) => time >= line.start && time <= line.end)?.text || ''
@@ -155,7 +178,10 @@ export default function Viewer({
             src={videoUrl}
             controls
             hidden={Boolean(showRendered)}
-            onLoadedMetadata={(event) => Number.isFinite(event.target.duration) && setDuration(event.target.duration)}
+            onLoadedMetadata={(event) => {
+              if (Number.isFinite(event.target.duration)) setDuration(event.target.duration);
+              setPicture({ width: event.target.videoWidth, height: event.target.videoHeight });
+            }}
             onTimeUpdate={(event) => {
               const t = event.target.currentTime;
               onTime(t);
@@ -167,8 +193,14 @@ export default function Viewer({
             onError={() => setFailedUrl(videoUrl)}
           />
         ) : !showRendered && <p className="empty">There is no picture for this source. The transcript and notes still work.</p>}
-        {!showRendered && shape !== 'source' && (
-          <div className={`crop-overlay crop-${shape}`} aria-hidden="true" />
+        {!showRendered && crop && (
+          <svg className="crop-overlay" viewBox={`0 0 ${picture.width} ${picture.height}`} preserveAspectRatio="xMidYMid meet" width="100%" height="100%" aria-hidden="true">
+            <path
+              className="crop-shade"
+              fillRule="evenodd"
+              d={`M0 0H${picture.width}V${picture.height}H0Z M${(crop.left * picture.width) / 100} ${(crop.top * picture.height) / 100}h${(crop.width * picture.width) / 100}v${(crop.height * picture.height) / 100}h${(-crop.width * picture.width) / 100}Z`}
+            />
+          </svg>
         )}
         {showCaptions && currentCaption && (
           <div className="caption-overlay" aria-hidden="true">{currentCaption}</div>
@@ -195,6 +227,12 @@ export default function Viewer({
         onUndo={onUndo}
         onRedo={onRedo}
         onSaveVersion={onSaveVersion}
+        versions={versions}
+        onListVersions={onListVersions}
+        onRestoreVersion={onRestoreVersion}
+        cropCenter={cropCenter}
+        cropDrag={cropDrag}
+        onCropDrag={setCropDrag}
         busy={editBusy}
       />
     </section>
