@@ -6,7 +6,7 @@ This document details hardware acceleration, model selection, and performance op
 
 ## 1. AI Service & Model Configuration
 
-Relent AI works with any OpenAI-compatible chat completions API. **Video and audio always stay on this computer.** Only transcript text is sent to the configured AI service; using local Ollama keeps transcript text on this computer too.
+Relent AI works with any OpenAI-compatible chat completions API. **Video and audio always stay on this computer.** Only transcript text is sent to the configured AI service; using local Ollama keeps transcript text on this computer too. Shot descriptions (`Look at the picture` with `describe=true`) require explicit permission before sending any frame to a non-local `LLM_BASE_URL`. Local face detection (YuNet) always stays on this computer.
 
 | Setup | LLM_BASE_URL | LLM_MODEL | Key |
 |---|---|---|---|

@@ -116,17 +116,18 @@ def look(video_path: str, length: float, report, describe: bool = True) -> list[
             face = face_center(image)
             entry["face_x"] = round(face[0], 3) if face else None
             if describe:
-                answer = chat(
-                    DESCRIPTION_PROMPT,
-                    "Describe this frame.",
-                    temperature=0,
-                    json_schema=DESCRIPTION_SCHEMA,
-                    image=image.read_bytes(),
-                )
                 try:
+                    answer = chat(
+                        DESCRIPTION_PROMPT,
+                        "Describe this frame.",
+                        temperature=0,
+                        json_schema=DESCRIPTION_SCHEMA,
+                        image=image.read_bytes(),
+                    )
                     data = json.loads(answer)
                     entry |= {key: data[key] for key in ("description", "screen_text", "shot")}
-                except (ValueError, KeyError, TypeError):
+                except Exception:
+                    # A single failed picture should not abort the rest of the job.
                     pass
             results.append(entry)
     return results

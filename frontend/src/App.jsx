@@ -52,6 +52,7 @@ export default function App() {
   const video = useRef(null);
   const pollTimers = useRef({});
   const editQueueRef = useRef(Promise.resolve());
+  const pollJobRef = useRef(null);
   const resultRef = useRef(null);
   const unmounted = useRef(false);
 
@@ -145,13 +146,28 @@ export default function App() {
     return editQueueRef.current;
   }, [applyTimelineState, openProject]);
 
-  const sendEdit = useCallback((op) => enqueueEdit((current) =>
-    fetch(`/api/projects/${encodeURIComponent(current.id)}/edits`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ revision: current.revision, op }),
-    }),
-  ), [enqueueEdit]);
+  const sendEdit = useCallback((op) => {
+    const current = resultRef.current;
+    if (
+      op?.type === 'set' &&
+      (op.shape === 'vertical' || op.shape === 'square') &&
+      current?.id &&
+      !(current.seen?.length)
+    ) {
+      postJson(`/api/projects/${encodeURIComponent(current.id)}/look`, { describe: false })
+        .then((res) => {
+          if (res.job_id) pollJobRef.current?.(res.job_id, 'look');
+        })
+        .catch(() => {});
+    }
+    return enqueueEdit((curr) =>
+      fetch(`/api/projects/${encodeURIComponent(curr.id)}/edits`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: curr.revision, op }),
+      }),
+    );
+  }, [enqueueEdit]);
 
   const sendLineEdit = useCallback((lines) => enqueueEdit((current) =>
     fetch(`/api/projects/${encodeURIComponent(current.id)}/edits`, {
@@ -243,6 +259,8 @@ export default function App() {
     };
     pollTimers.current[jobId] = setTimeout(tick, 0);
   }, [loadProjects, openProject, stopPolling]);
+
+  pollJobRef.current = pollJob;
 
   const reset = useCallback(({ pushUrl = false } = {}) => {
     setResult(null);
@@ -601,6 +619,7 @@ export default function App() {
           <div className="desk">
             <Transcript
               segments={result.segments ?? []}
+              seen={result.seen ?? []}
               heardSet={result.timeline ? heardSet : null}
               onSeek={seek}
               onEditLines={sendLineEdit}
@@ -680,6 +699,22 @@ export default function App() {
                 onAskAgain: askAgain,
               }}
               ask={{ busy: chat.busy, error: chat.error, history: chat.history, onAsk: ask }}
+              notes={{
+                lookBusy: clipJob?.kind === 'look',
+                lookJob: clipJob?.kind === 'look' ? clipJob : null,
+                onSeek: seek,
+                onLook: ({ describe, allow_online }) => {
+                  if (!result?.id) return;
+                  postJson(`/api/projects/${encodeURIComponent(result.id)}/look`, { describe, allow_online })
+                    .then((res) => {
+                      if (res.job_id) {
+                        setClipJob({ id: res.job_id, kind: 'look', status: 'waiting', stage: '', progress: 0 });
+                        pollJob(res.job_id, 'clip');
+                      }
+                    })
+                    .catch((err) => setError(err.message));
+                },
+              }}
             />
           </div>
         )}

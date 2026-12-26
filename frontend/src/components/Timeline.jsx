@@ -250,6 +250,29 @@ export default function Timeline({
             <option value="vertical">Vertical 9:16</option>
             <option value="square">Square 1:1</option>
           </select>
+          {(timeline.shape === 'vertical' || timeline.shape === 'square') && (
+            <div className="crop-controls">
+              <label className="hidden" htmlFor="crop-slider">Crop position</label>
+              <input
+                id="crop-slider"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                aria-label="Crop position"
+                value={timeline.crop_x ?? 0.5}
+                onChange={(e) => onEdit({ type: 'set', crop_x: Number(e.target.value) })}
+              />
+              <button
+                type="button"
+                className="button quiet tl-btn"
+                disabled={busy || timeline.crop_x === null}
+                onClick={() => onEdit({ type: 'set', crop_x: null })}
+              >
+                Automatic
+              </button>
+            </div>
+          )}
           <button type="button" className="button quiet tl-btn" aria-label="Zoom out" onClick={() => setZoom((z) => nextZoom(z, 0.7))}>-</button>
           <button type="button" className="button quiet tl-btn" onClick={() => setZoom(1)}>Fit</button>
           <button type="button" className="button quiet tl-btn" aria-label="Zoom in" onClick={() => setZoom((z) => nextZoom(z, 1.4))}>+</button>

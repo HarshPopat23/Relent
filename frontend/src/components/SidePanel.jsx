@@ -166,12 +166,67 @@ function AskTab({ busy, error, history, onAsk }) {
   );
 }
 
-function NotesTab({ result }) {
+function NotesTab({ result, onLook, lookBusy, lookJob, onSeek }) {
+  const [describe, setDescribe] = useState(false);
+  const [askPermission, setAskPermission] = useState(false);
+  const seen = result.seen || [];
+  const estShots = Math.max(1, Math.round((result.seconds || 60) / 20));
+
+  const triggerLook = (allowOnline = false) => {
+    if (describe && result.llm_is_local === false && !allowOnline) {
+      setAskPermission(true);
+      return;
+    }
+    setAskPermission(false);
+    onLook?.({ describe, allow_online: allowOnline });
+  };
+
   return (
     <>
       {NOTES.map(([key, label]) => result[key] && <article key={key} className="note"><h3>{label}</h3><p>{result[key]}</p></article>)}
       <h3>Download</h3>
       <div className="files">{FILES.map(([format, label]) => <a key={format} href={`/api/projects/${result.id}/download/${format}`} download>{label}</a>)}</div>
+
+      {result.timeline && (
+        <div className="shots-section">
+          <h3>Shots</h3>
+          <label className="shots-opt">
+            <input type="checkbox" checked={describe} onChange={(e) => setDescribe(e.target.checked)} />
+            <span>Also describe each shot (~{estShots * 7}s for ~{estShots} shots)</span>
+          </label>
+          <button type="button" className="button quiet" disabled={lookBusy} onClick={() => triggerLook(false)}>
+            {lookBusy ? (lookJob?.stage || 'Looking at shots') : 'Look at the picture'}
+          </button>
+          {askPermission && (
+            <div className="problem review-stale" role="alert">
+              <p>Pictures would leave this computer and be sent to {result.llm_host || 'the configured AI service'}.</p>
+              <div className="review-bulk">
+                <button type="button" className="button tl-btn" onClick={() => triggerLook(true)}>Allow for this run</button>
+                <button type="button" className="button quiet tl-btn" onClick={() => setAskPermission(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+          {seen.length > 0 && (
+            <>
+              <ul className="shots-list">
+                {seen.map((shot, idx) => (
+                  <li key={idx} className="shot-card">
+                    <button type="button" className="shot-thumb-btn" onClick={() => onSeek?.(shot.start)}>
+                      {shot.thumb && <img src={shot.thumb} alt={`Shot at ${Math.round(shot.start)} seconds`} />}
+                    </button>
+                    <div className="shot-meta">
+                      <time>{Math.floor(shot.start / 60)}:{String(Math.floor(shot.start % 60)).padStart(2, '0')}</time>
+                      {shot.description && <p>{shot.description}</p>}
+                      {shot.screen_text && <p className="hint">{shot.screen_text}</p>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <p className="hint">Written by AI from one picture of each shot. It can be wrong.</p>
+            </>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -308,7 +363,7 @@ export default function SidePanel(props) {
       <div id="panel-clip" role="tabpanel" aria-labelledby="tab-clip" className="body" hidden={tab !== 'clip'}><ClipTab {...props.clip} projectId={props.result?.id} /></div>
       <div id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" className="body" hidden={tab !== 'edit'}><EditTab {...props.edit} /></div>
       <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" className="body" hidden={tab !== 'ask'}><AskTab {...props.ask} /></div>
-      <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" className="body" hidden={tab !== 'notes'}><NotesTab result={props.result} /></div>
+      <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" className="body" hidden={tab !== 'notes'}><NotesTab result={props.result} {...props.notes} /></div>
     </section>
   );
 }

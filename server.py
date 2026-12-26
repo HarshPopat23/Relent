@@ -39,9 +39,9 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import vector_store
+from core import vector_store, vision
 from core.edit_chat import plan_edits
-from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL
+from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
 from core.projects import JobRunner, StaleEdit, Store, now
 from core.rag_engine import TranscriptChat, ask_question
 from core.review import (
@@ -293,6 +293,9 @@ def _serialize_project(project: dict, store: Store | None = None) -> dict:
         "video_url": f"/api/projects/{project['id']}/video" if has_video else None,
         "chat_history": result.get("chat_history", []),
         "edit_requests": result.get("edit_requests", []),
+        "seen": result.get("seen", []),
+        "llm_is_local": _is_local(),
+        "llm_host": urlsplit(LLM_BASE_URL).hostname or "",
         "clips": clips,
         "media": result.get("media"),
         "proposal": project.get("proposal"),
@@ -518,6 +521,9 @@ async def api_delete_project(request: Request):
 
     _delete_unreferenced_media(store, project)
     vector_store.delete_vector_store(project_id)
+    shots_dir = request.app.state.data_dir / "shots" / project_id
+    if shots_dir.is_dir():
+        shutil.rmtree(shots_dir, ignore_errors=True)
     store.delete_project(project_id)
     return JSONResponse({"deleted": True, "id": project_id})
 
@@ -1051,6 +1057,44 @@ async def api_export_editing_copy(request: Request):
     return JSONResponse({"job_id": job_id}, status_code=202)
 
 
+async def api_project_look(request: Request):
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    video_path = _export_video_path(project)
+    if not video_path:
+        return JSONResponse({"error": "The original video was moved or deleted."}, status_code=409)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    describe = bool(body.get("describe", False))
+    allow_online = bool(body.get("allow_online", False))
+    if describe and not _is_local() and not allow_online:
+        return JSONResponse(
+            {
+                "error": "Pictures would leave this computer.",
+                "needs_permission": True,
+                "service": urlsplit(LLM_BASE_URL).hostname or LLM_BASE_URL,
+            },
+            status_code=409,
+        )
+    runner: JobRunner = request.app.state.runner
+    job_id = runner.start("look", {"describe": describe}, project_id=project["id"])
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_project_shot_image(request: Request):
+    project_id = request.path_params.get("id", "")
+    index_str = request.path_params.get("index", "")
+    if not _valid_id(project_id) or not index_str.isdigit():
+        return JSONResponse({"error": "Not found."}, status_code=404)
+    path = request.app.state.data_dir / "shots" / project_id / f"{int(index_str)}.jpg"
+    if not path.is_file():
+        return JSONResponse({"error": "Not found."}, status_code=404)
+    return FileResponse(path, media_type="image/jpeg")
+
+
 async def api_project_reel(request: Request):
     project_id = request.path_params.get("id", "")
     if not _valid_id(project_id):
@@ -1222,7 +1266,7 @@ async def frontend_file(request: Request):
     return FileResponse(file)
 
 
-def _make_handlers(store: Store) -> dict:
+def _make_handlers(store: Store, data_dir: Path) -> dict:
     def handle_process(job: dict, report) -> dict:
         payload = job["payload"]
         source = payload["source"]
@@ -1360,9 +1404,21 @@ def _make_handlers(store: Store) -> dict:
             raise ValueError("This project has no picture to edit.")
         timeline = project["timeline"]
         revision = project["revision"]
-        segments = (project.get("result") or {}).get("segments", [])
+        result = project.get("result") or {}
+        segments = result.get("segments", [])
+        seen = result.get("seen", [])
+        crops = None
+        if timeline.get("shape") != "source" and timeline.get("crop_x") is None and seen:
+            crops = [
+                vision.crop_for(
+                    timeline_seconds(timeline, clip["in"]),
+                    timeline_seconds(timeline, clip["out"]),
+                    seen,
+                )
+                for clip in timeline["clips"]
+            ]
         report("Rendering video", 0.3)
-        reel_path = render_timeline(project.get("video_path"), timeline, segments)
+        reel_path = render_timeline(project.get("video_path"), timeline, segments, crops=crops)
         report("Saving video", 0.9)
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
         return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
@@ -1380,7 +1436,9 @@ def _make_handlers(store: Store) -> dict:
         result = dict(project.get("result") or {})
         segments = result.get("segments", [])
         report("Planning edits", 0.3)
-        edits, reply, refused = plan_edits(user_request, project["timeline"], segments)
+        edits, reply, refused = plan_edits(
+            user_request, project["timeline"], segments, seen=result.get("seen", [])
+        )
         report("Checking cuts", 0.8)
         proposal = make_proposal(
             project["timeline"],
@@ -1464,12 +1522,42 @@ def _make_handlers(store: Store) -> dict:
         store.save_result(project_id, latest)
         return {"project_id": project_id, "has_editing_copy": True}
 
+    def handle_look(job: dict, report) -> dict:
+        project_id = job.get("project_id")
+        if not project_id or not _valid_id(project_id):
+            raise ValueError("Project not found.")
+        project = store.project(project_id)
+        if not project or not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        video_path = project.get("video_path")
+        if not video_path or not os.path.isfile(video_path):
+            raise ValueError("The original video was moved or deleted.")
+        describe = bool(job["payload"].get("describe", False))
+        length = timeline_seconds(project["timeline"], project["timeline"]["length"])
+        seen = vision.look(video_path, length, report, describe=describe)
+        shots_dir = data_dir / "shots" / project_id
+        shots_dir.mkdir(parents=True, exist_ok=True)
+        for index, entry in enumerate(seen):
+            mid = (entry["start"] + entry["end"]) / 2
+            thumb = shots_dir / f"{index}.jpg"
+            try:
+                vision.save_frame(video_path, mid, thumb)
+                entry["thumb"] = f"/api/projects/{project_id}/shots/{index}.jpg"
+            except Exception:
+                entry["thumb"] = None
+        # Re-read the project result just before saving so a chat question asked meanwhile stays.
+        latest = dict((store.project(project_id) or {}).get("result") or {})
+        latest["seen"] = seen
+        store.save_result(project_id, latest)
+        return {"project_id": project_id, "shots": len(seen)}
+
     return {
         "process": handle_process,
         "clip": handle_clip,
         "render": handle_render,
         "edit": handle_edit,
         "editing_copy": handle_editing_copy,
+        "look": handle_look,
     }
 
 
@@ -1483,7 +1571,7 @@ def create_app(
         Path(data_dir) if data_dir is not None else Path(os.getenv("RELENT_DATA_DIR") or "data")
     )
     store = Store(base_dir / "relent.db")
-    runner = JobRunner(store, _make_handlers(store))
+    runner = JobRunner(store, _make_handlers(store, base_dir))
 
     routes = [
         Route("/api/health", api_health, methods=["GET"]),
@@ -1518,6 +1606,8 @@ def create_app(
         Route("/api/projects/{id}/export/captions.srt", api_export_srt, methods=["GET"]),
         Route("/api/projects/{id}/export/check", api_export_check, methods=["GET"]),
         Route("/api/projects/{id}/export/editing-copy", api_export_editing_copy, methods=["POST"]),
+        Route("/api/projects/{id}/look", api_project_look, methods=["POST"]),
+        Route("/api/projects/{id}/shots/{index}.jpg", api_project_shot_image, methods=["GET"]),
         Route("/api/projects/{id}/download/{format}", api_project_download, methods=["GET"]),
         Route("/api/media/{folder}/{filename}", api_serve_media, methods=["GET"]),
     ]
@@ -1538,6 +1628,7 @@ def create_app(
     )
     application.state.store = store
     application.state.runner = runner
+    application.state.data_dir = base_dir
     return application
 
 

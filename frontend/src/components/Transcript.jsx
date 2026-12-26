@@ -1,7 +1,7 @@
 import { useDeferredValue, useState } from 'react';
 import { clock } from '../time';
 
-export default function Transcript({ segments, heardSet, onSeek, onEditLines, canEdit }) {
+export default function Transcript({ segments, seen = [], heardSet, onSeek, onEditLines, canEdit }) {
   const [search, setSearch] = useState('');
   const [anchor, setAnchor] = useState(null);
   const [selected, setSelected] = useState([]);
@@ -10,6 +10,13 @@ export default function Transcript({ segments, heardSet, onSeek, onEditLines, ca
   const shown = term
     ? indexed.filter((line) => line.text.toLowerCase().includes(term))
     : indexed;
+  const pictureHits = term
+    ? seen.filter(
+        (shot) =>
+          (shot.description || '').toLowerCase().includes(term) ||
+          (shot.screen_text || '').toLowerCase().includes(term),
+      )
+    : [];
 
   const selectRange = (from, to) => {
     const low = Math.min(from, to);
@@ -92,7 +99,19 @@ export default function Transcript({ segments, heardSet, onSeek, onEditLines, ca
           );
         })}
       </ol>
-      {!shown.length && <p className="empty">{term ? `No line contains “${search.trim()}”.` : 'No speech was found.'}</p>}
+      {pictureHits.length > 0 && (
+        <ol className="picture-hits" aria-label="Picture matches">
+          {pictureHits.map((shot, idx) => (
+            <li key={`pic-${idx}`}>
+              <button type="button" onClick={() => onSeek(shot.start)}>
+                <time>{clock(shot.start)}</time>
+                <span>Picture: {shot.description || shot.screen_text}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      {!shown.length && !pictureHits.length && <p className="empty">{term ? `No line contains “${search.trim()}”.` : 'No speech was found.'}</p>}
     </section>
   );
 }
