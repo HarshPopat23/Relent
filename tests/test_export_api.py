@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 
 import server
 from core.timeline import new_timeline, total_frames
-from core.timeline_export import file_url, to_xml
+from core.timeline_export import file_url, resolve_url, timecode_frames, to_fcpxml, to_xml
 from utils.ffmpeg import ffmpeg_path
 
 
@@ -115,7 +115,7 @@ def test_missing_video_returns_409(tmp_path):
         new_timeline(Fraction(25, 1), 2.0),
     )
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
-        for ep in ("timeline.xml", "check"):
+        for ep in ("timeline.xml", "timeline.fcpxml", "check"):
             res = client.get(f"/api/projects/{pid}/export/{ep}")
             assert res.status_code == 409
             assert "moved or deleted" in res.json()["error"].lower()
@@ -190,3 +190,64 @@ def test_editing_copy_matches_timeline_frame_count(tmp_path, monkeypatch):
         )
         assert abs(count - tl["length"]) <= 1
         assert src.is_file()
+
+
+def test_resolve_gets_picture_and_sound_as_one_clip():
+    timeline = new_timeline(Fraction(30000, 1001), 60)
+    timeline["clips"] = [{"id": 2, "in": 900, "out": 1200}, {"id": 1, "in": 0, "out": 90}]
+    media = {
+        "path": r"D:\20+pro\my talk.mp4",
+        "width": 1280,
+        "height": 720,
+        "channels": 2,
+        "audio_rate": 44100,
+        "timecode": "01:00:00;00",
+    }
+    root = ET.fromstring(to_fcpxml("A & B", timeline, media))
+    asset = root.find("./resources/asset")
+    assert asset.get("hasAudio") == "1" and asset.get("audioRate") == "44100"
+    assert asset.find("media-rep").get("src") == "file:///D:/20%2Bpro/my%20talk.mp4"
+    frame_length = Fraction(1001, 30000)
+    assert root.find("./resources/format").get("frameDuration") == "1001/30000s"
+    # One hour of drop-frame timecode is 107892 frames.
+    assert Fraction(asset.get("start")[:-1]) == 107892 * frame_length
+
+    clips = root.findall(".//spine/asset-clip")
+    seconds = [[Fraction(c.get(k)[:-1]) for k in ("offset", "start", "duration")] for c in clips]
+    assert [[value / frame_length for value in row] for row in seconds] == [
+        [0, 107892 + 900, 300],
+        [300, 107892, 90],
+    ]
+    assert Fraction(root.find(".//sequence").get("duration")[:-1]) == 390 * frame_length
+
+    silent = ET.fromstring(to_fcpxml("x", timeline, {**media, "channels": 0}))
+    assert silent.find("./resources/asset").get("hasAudio") is None
+    assert resolve_url("/home/me/a b.mp4") == "file:///home/me/a%20b.mp4"
+
+
+def test_xml_says_what_the_sound_and_the_timecode_are():
+    timeline = new_timeline(Fraction(25), 10)
+    media = {"path": "/v.mp4", "width": 1280, "height": 720, "channels": 2, "audio_rate": 44100}
+    file = ET.fromstring(to_xml("x", timeline, media)).find(".//clipitem/file")
+    assert file.findtext("./media/audio/samplecharacteristics/samplerate") == "44100"
+    assert file.findtext("./timecode/frame") == "0"
+    assert timecode_frames("10:00:00:12", Fraction(25)) == 900012
+
+
+def test_the_page_can_download_the_resolve_file(tmp_path):
+    video = tmp_path / "v.mp4"
+    source = ["-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=2", "-f", "lavfi", "-i"]
+    source += ["sine=r=44100:d=2", "-timecode", "10:00:00:00", "-pix_fmt", "yuv420p"]
+    subprocess.run([ffmpeg_path(), "-v", "error", *source, str(video)], check=True)
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    pid = app.state.store.create_project(
+        "Talk",
+        str(video),
+        {"title": "Talk", "transcript": "", "segments": [], "clips": []},
+        new_timeline(Fraction(25), 2.0),
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        res = client.get(f"/api/projects/{pid}/export/timeline.fcpxml")
+    assert res.status_code == 200 and "Talk.fcpxml" in res.headers["content-disposition"]
+    asset = ET.fromstring(res.content).find("./resources/asset")
+    assert asset.get("start") == "36000s" and asset.get("audioRate") == "44100"

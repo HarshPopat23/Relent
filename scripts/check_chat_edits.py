@@ -56,7 +56,20 @@ SETTINGS = {9: {"captions": True}, 10: {"captions": True, "shape": "vertical"}}
 
 
 def mark(number: int, before: dict, proposal: dict, lines: list) -> str:
-    """RIGHT, PARTLY or WRONG for one request. The accepted result is checked, not the reply."""
+    """RIGHT, PARTLY, WRONG or ASKED. Only what is chosen for the user counts, not the reply.
+
+    ASKED: nothing wrong is chosen, and the right part is offered as "Maybe". The user decides.
+    """
+    chosen = [change for change in proposal["changes"] if change["accepted"]]
+    if number in EXPECTED and proposal["changes"] and not chosen:
+        kind, at_least, at_most = EXPECTED[number]
+        for change in proposal["changes"]:
+            offer = {**proposal, "changes": [{**change, "accepted": True}]}
+            after, _ = apply_accepted(before, offer)
+            old, new = set(heard(before, lines)), set(heard(after, lines))
+            got = {"removed": old - new, "added": new - old, "kept": new}[kind]
+            if got & set(at_least) and len(got - set(at_most)) <= 5:
+                return "ASKED"
     after, _ = apply_accepted(before, proposal)
     old, new = set(heard(before, lines)), set(heard(after, lines))
     if number in SETTINGS:
@@ -118,7 +131,9 @@ def main() -> None:
         print(f"  problems: {proposal['problems']}")
         print(f"  changes ({len(proposal['changes'])}):")
         for c in proposal["changes"]:
-            print(f"    - {c['label']} | reason={c['reason']} | op={c['op']}")
+            print(
+                f"    - chosen={c['accepted']} {c['label']} | reason={c['reason']} | op={c['op']}"
+            )
             if c["removed"]:
                 idxs = c["removed"]
                 print(
@@ -139,7 +154,8 @@ def main() -> None:
     print("\nMARKS")
     for number, request, _ in REQUESTS:
         print(f"  {number:2}. {marks[number]:6} {request}")
-    print(f"RIGHT: {sum(value == 'RIGHT' for value in marks.values())} of {len(REQUESTS)}")
+    for name in ("RIGHT", "ASKED", "PARTLY", "WRONG"):
+        print(f"{name}: {sum(value == name for value in marks.values())} of {len(REQUESTS)}")
 
 
 if __name__ == "__main__":

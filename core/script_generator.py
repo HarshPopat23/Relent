@@ -335,17 +335,38 @@ _NO_TOPIC = set(
     "a an the and or of to in on at for with about from by as is are was were be been it its this"
     " that these those i you he she we they me my your his her our their not no do does did why how"
     " what when where who which should can could will would second seconds minute minutes min sec"
-    " clip reel video short part section story stories make create give show please want".split()
+    " clip reel video short part section story stories make create show please want".split()
 )
+
+
+def _stem(word: str) -> str:
+    """giving, gives, given and give are one word here. This is only used to compare."""
+    if word in _NO_TOPIC:
+        return word
+    return re.sub(r"(?<=\w{3})(?:ing|ed|es|en|s|e)$", "", word)[:7]
 
 
 def _topic_words(text: str) -> list[str]:
     """Words and pairs of words. A pair such as "give up" says more than its two words."""
-    words = [word[:7] for word in _TERM.findall(text.lower().replace("\u2019", "'"))]
+    # "Give me a clip" is a command, but "give up" is a topic.
+    plain = re.sub(r"\bgive me\b", " ", text.lower().replace("\u2019", "'"))
+    words = [_stem(word) for word in _TERM.findall(plain)]
     pairs = [f"{a} {b}" for a, b in zip(words, words[1:], strict=False)]
     return [word for word in words if word not in _NO_TOPIC] + [
         pair for pair in pairs if not set(pair.split()) <= _NO_TOPIC
     ]
+
+
+def _says_it(texts: list[str], request: str) -> int | None:
+    """The passage that uses the same expression as the request most often, such as "give up"."""
+    wanted = {
+        pair for pair in _topic_words(request) if " " in pair and not set(pair.split()) & _NO_TOPIC
+    }
+    hits = [sum(word in wanted for word in _topic_words(text)) for text in texts]
+    # An expression that is everywhere says nothing about where to look.
+    if not any(hits) or sum(map(bool, hits)) > max(3, len(texts) // 5):
+        return None
+    return max(range(len(texts)), key=lambda number: hits[number])
 
 
 def _same_words_order(texts: list[str], request: str) -> list[int]:
@@ -470,6 +491,10 @@ def _score_passages(
     ranking = ranked(finalists)
     if len(ranking) < 2:
         return scores
+    # A small model can overlook the passage that says the very words of the request.
+    said = _says_it(texts, user_request)
+    if said is not None and lengths[said] <= wanted * 1.2:
+        ranking = [said, *(number for number in ranking if number != said)]
     safe_print(f"Finalists, best first: {ranking}")
 
     scores = {number: min(score, 4) for number, score in scores.items()}
@@ -498,11 +523,16 @@ def _mark_lines(
 
 
 def find_topic(
-    segments: list[dict], topic: str, video_title: str = "", max_share: float = 0.5
-) -> list[tuple[range, int]]:
-    """Every part of the video about one topic: (line numbers, score). Used by chat edits.
+    segments: list[dict],
+    topic: str,
+    video_title: str = "",
+    max_share: float = 0.5,
+    others: bool = False,
+) -> list[tuple[range, int, bool]]:
+    """Every part of the video about one topic: (line numbers, score, sure). Used by chat edits.
 
     It works like the choice of a clip, but it takes only what clearly fits, of any length.
+    others: when the scores are not clear, also return places that share words with the topic.
     """
     parts = split_passages(segments)
     texts = [" ".join(segments[i]["text"].strip() for i in part) for part in parts]
@@ -529,6 +559,23 @@ def find_topic(
         raise ReelSelectionError(
             f"Nearly the whole video could be about “{topic}”. Say more exactly which part you mean."
         )
+    found = _topic_lines(segments, parts, chosen, scores, request)
+    if others and top < 9:
+        more = [n for n in _same_words_order(texts, topic) if n not in chosen][:2]
+        taken = {line for lines, _ in found for line in lines}
+        extra = _topic_lines(segments, parts, sorted(more), scores, request) if more else []
+        extra = [(lines, score) for lines, score in extra if not taken & set(lines)]
+    else:
+        extra = []
+    return [(lines, score, score >= 7) for lines, score in found] + [
+        (lines, score, False) for lines, score in extra
+    ]
+
+
+def _topic_lines(
+    segments: list[dict], parts: list[range], chosen: list[int], scores: dict[int, int], topic: str
+) -> list[tuple[range, int]]:
+    """The exact lines about the topic in and around the chosen passages, with their score."""
     # A story can begin or end just outside the passage, so show the lines around it too.
     near = sorted(
         {
@@ -540,17 +587,17 @@ def find_topic(
         }
     )
     numbered = [{**line, "line": number} for number, line in enumerate(segments)]
-    best, good = _mark_lines(numbered, near, request, None)
+    best, good = _mark_lines(numbered, near, topic, None)
     marked = sorted(best | good)
     if not best:
         marked = best = [line for number in chosen for line in parts[number]]
         best = set(best)
     ranges: list[list[int]] = []
     for line in marked:
-        # One or two lines between marked lines belong to the same story, and so does all that is
-        # between them in the same passage.
+        # One line between marked lines belongs to the same story, and so does all that is between
+        # them in the same passage.
         last = ranges[-1][1] if ranges else -9
-        if line - last <= 3 or any(last in parts[n] and line in parts[n] for n in chosen):
+        if line - last <= 2 or any(last in parts[n] and line in parts[n] for n in chosen):
             ranges[-1][1] = line
         else:
             ranges.append([line, line])
@@ -560,7 +607,7 @@ def find_topic(
         if not best & set(lines):
             continue
         inside = [n for n in chosen if set(parts[n]) & set(lines)]
-        found.append((lines, max((scores[n] for n in inside), default=top)))
+        found.append((lines, max((scores[n] for n in inside), default=0)))
     return found
 
 

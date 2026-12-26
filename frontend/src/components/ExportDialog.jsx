@@ -95,7 +95,14 @@ export default function ExportDialog({ open, projectId, timeline, onClose, retur
             href={`/api/projects/${encodeURIComponent(projectId)}/export/timeline.xml`}
             download
           >
-            Premiere Pro or DaVinci Resolve (XML)
+            Premiere Pro (XML)
+          </a>
+          <a
+            className="button"
+            href={`/api/projects/${encodeURIComponent(projectId)}/export/timeline.fcpxml`}
+            download
+          >
+            DaVinci Resolve (FCPXML)
           </a>
           <a
             className="button quiet"
@@ -116,8 +123,8 @@ export default function ExportDialog({ open, projectId, timeline, onClose, retur
           <h3>How to open</h3>
           <ol>
             <li className="hint">Premiere Pro: File, Import, choose the XML.</li>
-            <li className="hint">DaVinci Resolve: File, Import, Timeline, choose the XML.</li>
-            <li className="hint">Captions: import the SRT and put it on the timeline.</li>
+            <li className="hint">DaVinci Resolve: File, Import, Timeline, choose the FCPXML file.</li>
+            <li className="hint">Captions: import the SRT, go to the start of the timeline, then drag it above the video.</li>
           </ol>
           <p className="hint">
             Keep the original video where it is. If the program cannot find it, choose the folder yourself.

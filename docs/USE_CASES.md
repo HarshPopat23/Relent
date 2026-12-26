@@ -21,7 +21,7 @@ Creators, podcasters, and marketing teams spend hours manually scrubbing through
 Open the **Edit** tab to ask for cuts, bringing back lines, reordering pieces, adding **captions**, or changing the shape (**Original**, **Vertical 9:16**, **Square 1:1**). Relent always creates a reviewable suggestion first — it never edits your timeline directly. Past requests are listed with whether they were `applied`, `discarded`, or `nothing changed`.
 
 ### Export to Premiere Pro & DaVinci Resolve
-Click **Export for an editor** next to **Make video** to download FCP7 XML (cuts, order, and sound) and UTF-8 SRT captions. If the source uses WebM/MKV/VP9/AV1 or variable frame rate, Relent warns you and offers **Make an editing copy** to create a constant-frame-rate H.264 MP4 without touching the original.
+Click **Export for an editor** next to **Make video** to download the cuts, order, and sound as FCP7 XML for Premiere Pro or FCPXML for DaVinci Resolve, and UTF-8 SRT captions. If the source uses WebM/MKV/VP9/AV1 or variable frame rate, Relent warns you and offers **Make an editing copy** to create a constant-frame-rate H.264 MP4 without touching the original.
 
 ### Vision & Smart Framing
 Open the **Notes** tab and click **Look at the picture** to detect shots and speaker face positions locally (and optionally describe shots with a local vision model). Vertical 9:16 and Square 1:1 renders automatically center on the detected face unless you adjust the **Crop position** slider.

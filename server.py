@@ -66,7 +66,7 @@ from core.timeline import (
     total_frames,
 )
 from core.timeline import seconds as timeline_seconds
-from core.timeline_export import to_srt, to_xml
+from core.timeline_export import to_fcpxml, to_srt, to_xml
 from core.transcriber import SPEECH_MODEL
 from core.video_clipper import REEL_DIR, kept_ranges, render_timeline
 from main import run_pipeline
@@ -1004,12 +1004,16 @@ async def api_export_xml(request: Request):
         "width": info["width"],
         "height": info["height"],
         "channels": info["channels"],
+        "audio_rate": info["audio_rate"],
+        "timecode": info["timecode"],
     }
-    xml_bytes = to_xml(project["name"], project["timeline"], media)
+    # DaVinci Resolve gets its own format. See to_fcpxml.
+    for_resolve = request.url.path.endswith(".fcpxml")
+    write, ending = (to_fcpxml, ".fcpxml") if for_resolve else (to_xml, ".xml")
     return Response(
-        content=xml_bytes,
+        content=write(project["name"], project["timeline"], media),
         media_type="application/xml; charset=utf-8",
-        headers={"Content-Disposition": _content_disposition(project["name"], ".xml")},
+        headers={"Content-Disposition": _content_disposition(project["name"], ending)},
     )
 
 
@@ -1587,6 +1591,7 @@ def create_app(
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
         Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
         Route("/api/projects/{id}/export/timeline.xml", api_export_xml, methods=["GET"]),
+        Route("/api/projects/{id}/export/timeline.fcpxml", api_export_xml, methods=["GET"]),
         Route("/api/projects/{id}/export/captions.srt", api_export_srt, methods=["GET"]),
         Route("/api/projects/{id}/export/check", api_export_check, methods=["GET"]),
         Route("/api/projects/{id}/export/editing-copy", api_export_editing_copy, methods=["POST"]),

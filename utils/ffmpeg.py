@@ -64,7 +64,7 @@ def frame_rate(video_path: str) -> Fraction:
 
 
 def media_info(path: str) -> dict:
-    """Length in seconds, picture size as it is shown, and number of sound channels."""
+    """Length in seconds, picture size as it is shown, sound channels and rate, start timecode."""
     command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-i", path]
     try:
         details = subprocess.run(command, capture_output=True).stderr.decode("utf-8", "replace")
@@ -80,11 +80,15 @@ def media_info(path: str) -> dict:
     if turned and round(abs(float(turned[1]))) % 180 == 90:
         # Phones store upright video on its side. FFmpeg turns it while reading.
         width, height = height, width
-    sound = re.search(r"Audio:[^\n]*?Hz, ([^,\n]+)", details)
-    channels = 0 if not sound else 1 if sound[1].strip() == "mono" else 2
+    sound = re.search(r"Audio:[^\n]*?(\d+) Hz, ([^,\n]+)", details)
+    channels = 0 if not sound else 1 if sound[2].strip() == "mono" else 2
+    # Cameras write the time of day here. Editors use it to find the right frame.
+    clock = re.search(r"timecode\s*:\s*(\d\d:\d\d:\d\d[:;.]\d\d)", details)
     return {
         "seconds": int(hours) * 3600 + int(minutes) * 60 + float(rest),
         "width": width,
         "height": height,
         "channels": channels,
+        "audio_rate": int(sound[1]) if sound else 0,
+        "timecode": clock[1] if clock else "",
     }

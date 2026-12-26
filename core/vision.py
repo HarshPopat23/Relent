@@ -254,6 +254,9 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
         for first, last in zip(edges, [*edges[1:], frames], strict=True):
             # Leave out the edges of a shot, where a fade can still show the other picture.
             inside = [p for i, p in enumerate(places) if first + every <= i * every < last - every]
+            if not inside:
+                # A very short shot. Then every picture of it counts.
+                inside = [p for i, p in enumerate(places) if first <= i * every < last]
             found = [place for place in inside if place is not None]
             enough = found and len(found) * 5 >= len(inside)
             center = _best_place(found, crop_width) if enough else 0.5

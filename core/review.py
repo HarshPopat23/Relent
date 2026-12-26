@@ -82,7 +82,10 @@ def warnings(
 def make_proposal(
     timeline: dict, revision: int, lines: list[dict], edits: list[dict], title: str, reply: str = ""
 ) -> dict:
-    """edits: [{"op": {...}, "label": "...", "reason": "..."}]. Edits that cannot work are listed."""
+    """edits: [{"op": {...}, "label": "...", "reason": "..."}]. Edits that cannot work are listed.
+
+    An edit with "sure": False is shown, but it is not chosen until the user keeps it.
+    """
     changes, problems, draft = [], [], timeline
     for edit in edits:
         try:
@@ -108,10 +111,11 @@ def make_proposal(
                 "removed": sorted(set(old) - set(new)),
                 "added": sorted(set(new) - set(old)),
                 "warnings": warnings(old, new, lines),
-                "accepted": True,
+                "accepted": edit.get("sure", True),
             }
         )
-        draft = changed
+        if edit.get("sure", True):
+            draft = changed
     return {
         "id": uuid4().hex,
         "title": title,

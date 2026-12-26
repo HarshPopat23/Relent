@@ -77,3 +77,43 @@ def test_searches_help_a_model_that_gives_equal_scores(monkeypatch):
     vectors = [[0.0, 1.0], [1.0, 1.0], [0.0, 2.0], [9.0, 1.0], [0.0, 3.0]]
     monkeypatch.setattr(script_generator, "embed_documents", lambda texts: vectors)
     assert script_generator._same_meaning_order(texts, request)[:2] == [3, 1]
+
+
+def test_the_passage_that_says_the_words_of_the_request_comes_first():
+    says_it = script_generator._says_it
+    texts = [
+        "You write your own destiny.",
+        "Other people have given up on you.",
+        "Do not give up on yourself. When you give up, you give up on your country.",
+        "Look up at the sky and give me a hand.",
+    ]
+    assert says_it(texts, "1 minute clip about why students should not give up") == 2
+    assert says_it(texts, "a clip about never giving up") == 2
+    assert says_it(texts, "3 minute clip about the dedication of Obama") is None
+    # Everybody says it, so it does not help.
+    assert says_it(["We give up."] * 10, "never give up") is None
+
+
+def test_a_model_that_overlooks_the_right_passage_is_corrected(monkeypatch):
+    texts = [f"Passage {n} is about school and work in general." for n in range(12)]
+    texts[9] = "Do not ever give up on yourself. When you give up, your country loses."
+    lines = [{"start": n * 30.0, "end": n * 30 + 28, "text": t} for n, t in enumerate(texts)]
+    parts = [range(n, n + 1) for n in range(12)]
+    # What the local model did with the real speech: three others first, with full points.
+    scores = {n: 10 if n in (3, 4, 5) else 8 if n == 9 else 7 for n in range(12)}
+    monkeypatch.setattr(
+        script_generator,
+        "_score_batch",
+        lambda batch, request, title: {i: scores[texts.index(t)] for i, t in enumerate(batch)},
+    )
+    monkeypatch.setattr(
+        script_generator,
+        "_rank",
+        lambda chosen, request, title: sorted(
+            range(len(chosen)), key=lambda i: -scores[texts.index(chosen[i])]
+        ),
+    )
+    result = script_generator._score_passages(
+        lines, parts, "1 minute clip about why students should not give up", 60
+    )
+    assert result[9] == script_generator.TOP_SCORE

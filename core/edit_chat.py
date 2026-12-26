@@ -5,7 +5,7 @@ import re
 from difflib import SequenceMatcher
 
 from core.llm import LLMError, _is_local, chat
-from core.passages import split_passages
+from core.passages import _LOST_START, split_passages
 from core.review import heard, line_range
 from core.script_generator import ReelSelectionError, find_topic
 from core.timeline import EditError, seconds
@@ -361,6 +361,13 @@ Answer true only when this part itself clearly talks about the topic.
 When the topic names several people or things, one of them is enough.
 Answer false when it only shares a word or the general mood with the topic."""
 PLACE_LINES = 20
+# An opening or an ending is at least this long. One last sentence is not an ending.
+MIN_PLACE_SECONDS = 12
+# "So she decided ..." does not say who she is, so the line before it belongs to the story.
+_POINTS_BACK = _words(
+    r"^(?:(?:so|but|and|then|because)\W+)?"
+    r"(?:she|he|they|it|this|that|these|those|her|his|their)(?:['\u2019]\w+)?\b"
+)
 # Times, line numbers, "what you cut" and "all except" need the whole plan, not a topic search.
 _NO_CLEAR_TOPIC = _words(
     r"^(?:it|this|that|these|those|them|rest|middle|half|the)$|^\d[\d\s,and to-]*$|"
@@ -391,12 +398,50 @@ def _topic(request: str) -> str:
 def _place_ranges(topic_or_request: str, lines: list[dict]) -> list[range]:
     """The first and last passage for "the opening" and "the ending"."""
     parts = split_passages(lines)
+
+    def long_enough(part: range) -> bool:
+        return lines[part[-1]]["end"] - lines[part[0]]["start"] >= MIN_PLACE_SECONDS
+
+    opening, ending = parts[0], parts[-1]
+    for part in parts[1:]:
+        if long_enough(opening):
+            break
+        opening = range(0, part[-1] + 1)
+    for part in reversed(parts[:-1]):
+        if long_enough(ending):
+            break
+        ending = range(part[0], len(lines))
     ranges = []
     if re.search(rf"(?i)\b{_START}\b", topic_or_request):
-        ranges.append(parts[0])
-    if re.search(rf"(?i)\b{_END}\b", topic_or_request) and len(parts) > 1:
-        ranges.append(parts[-1])
+        ranges.append(opening)
+    if re.search(rf"(?i)\b{_END}\b", topic_or_request) and ending[0] > opening[-1]:
+        ranges.append(ending)
     return ranges
+
+
+def _whole_story(part: range, lines: list[dict], area_start: int) -> range:
+    """Start up to three lines earlier when the first line only makes sense with the one before."""
+    first = part[0]
+    while first > max(area_start, part[0] - 3):
+        text = lines[first]["text"].strip()
+        if not (_POINTS_BACK.search(text) or _LOST_START.search(text)):
+            break
+        first -= 1
+    return range(first, part[-1] + 1)
+
+
+def _missing_part(part: range, missing: list[int]) -> range | None:
+    """What to bring back for a part: the whole cut when most of that cut was meant."""
+    inside = [line for line in part if line in missing]
+    if not inside:
+        return None
+    first, last = inside[0], inside[-1]
+    while first - 1 in missing:
+        first -= 1
+    while last + 1 in missing:
+        last += 1
+    whole = range(first, last + 1)
+    return whole if len(inside) * 2 >= len(whole) else range(inside[0], inside[-1] + 1)
 
 
 def _is_about(topic: str, text: str) -> bool:
@@ -413,7 +458,7 @@ def _plan_topic(
         "", re.sub(r"(?i)^.*?\b(?:only|keep|cut|remove|delete)\b", "", request)
     ).strip(" .!")
     if _ONLY_PLACES.search(bare):
-        found = [(part, None) for part in _place_ranges(bare, lines)]
+        found = [(part, None, True) for part in _place_ranges(bare, lines)]
         text = bare
     else:
         place = _AT_PLACE.search(text)
@@ -430,14 +475,25 @@ def _plan_topic(
         try:
             # Only a cut can do harm when nearly everything fits the topic.
             limit = 0.5 if action == "remove_lines" and not place else 1.0
-            hits = find_topic(area, text, video, limit)
+            others = action != "keep_only_lines"
+            hits = find_topic(area, text, video, limit, others)
         except ReelSelectionError as exc:
             return [], str(exc)
-        found = [
-            (range(part[0] + offset, part[-1] + offset + 1), score)
-            for part, score in hits
-            if _is_about(text, " ".join(area[i]["text"].strip() for i in part))
-        ]
+        found = []
+        for part, score, sure in hits:
+            if not _is_about(text, " ".join(area[i]["text"].strip() for i in part)):
+                continue
+            part = _whole_story(range(part[0] + offset, part[-1] + offset + 1), lines, offset)
+            if found and part[0] <= found[-1][0][-1] < part[-1]:
+                part = range(found[-1][0][-1] + 1, part[-1] + 1)
+            found.append((part, score, sure))
+    if found and action == "add_lines":
+        kept = set(heard(timeline, lines))
+        missing = [number for number in range(len(lines)) if number not in kept]
+        back = [(_missing_part(part, missing), score, sure) for part, score, sure in found]
+        found = list({part: (part, *rest) for part, *rest in back if part}.values())
+        if not found:
+            return [], f"The part about “{text}” is already in your edit."
     if not found:
         return [], f"I found no part about “{text}”, so I changed nothing there."
 
@@ -448,23 +504,37 @@ def _plan_topic(
     def reason(score: int | None) -> str:
         return "You asked for it." if score is None else f"Scored {score} out of 10 for “{text}”"
 
-    places = [line_range(timeline, lines, part[0], part[-1]) for part, _ in found]
+    places = [line_range(timeline, lines, part[0], part[-1]) for part, _, _ in found]
+    # Never choose a doubtful cut for the user. Show it, and let the user listen and decide.
+    unsure = not all(sure for _, _, sure in found)
+    if action == "keep_only_lines":
+        unsure = not any(sure for _, _, sure in found)
+    reply = ""
+    if unsure:
+        reply = (
+            "I am not sure about every part here. The ones that start with “Maybe” are not "
+            "chosen yet. Press Listen, then Keep the right one."
+        )
     if action == "keep_only_lines":
         plural = "s" if len(found) > 1 else ""
         label = (
-            f"Keep only {len(found)} part{plural}: {', '.join(names(part) for part, _ in found)}"
+            f"Keep only {len(found)} part{plural}: {', '.join(names(part) for part, _, _ in found)}"
         )
         operation = {"type": "keep_only", "parts": places}
-        return [{"op": operation, "label": label, "reason": reason(found[0][1])}], ""
+        if unsure:
+            label = "Maybe: " + label[0].lower() + label[1:]
+        edit = {"op": operation, "label": label, "reason": reason(found[0][1]), "sure": not unsure}
+        return [edit], reply
     verb, kind = ("Cut", "remove") if action == "remove_lines" else ("Bring back", "add")
     return [
         {
             "op": {"type": kind, **bounds},
-            "label": f"{verb} {names(part)}",
+            "label": f"{verb} {names(part)}" if sure else f"Maybe: {verb.lower()} {names(part)}",
             "reason": reason(score),
+            "sure": sure,
         }
-        for (part, score), bounds in zip(found, places, strict=True)
-    ], ""
+        for (part, score, sure), bounds in zip(found, places, strict=True)
+    ], reply
 
 
 def plan_edits(

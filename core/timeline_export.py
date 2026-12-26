@@ -30,6 +30,23 @@ def _rate(parent: ET.Element, rate: Fraction) -> None:
     _add(element, "ntsc", "TRUE" if rate.denominator != 1 else "FALSE")
 
 
+def timecode_frames(timecode: str, rate: Fraction) -> int:
+    """Frame number of a timecode such as 01:00:00:00. Drop-frame timecodes have a ";" in them."""
+    if not timecode:
+        return 0
+    hours, minutes, whole, frames = map(int, re.split(r"[:;.]", timecode))
+    base = round(rate)
+    number = ((hours * 60 + minutes) * 60 + whole) * base + frames
+    if re.search(r"[;.]", timecode) and rate.denominator != 1 and base % 30 == 0:
+        total_minutes = hours * 60 + minutes
+        number -= base // 15 * (total_minutes - total_minutes // 10)
+    return number
+
+
+def _is_drop(timecode: str) -> bool:
+    return bool(re.search(r"[;.]", timecode))
+
+
 def _size(parent: ET.Element, media: dict, rate: Fraction | None = None) -> None:
     details = _add(parent, "samplecharacteristics")
     if rate:
@@ -39,7 +56,8 @@ def _size(parent: ET.Element, media: dict, rate: Fraction | None = None) -> None
 
 
 def to_xml(name: str, timeline: dict, media: dict) -> bytes:
-    """FCP7 XML. media: path, width, height, channels (0 when there is no sound)."""
+    """FCP7 XML for Premiere Pro. media: path, width, height, channels (0 when there is no sound),
+    and optional audio_rate and timecode."""
     rate, length = Fraction(timeline["rate"]), total_frames(timeline)
     root = ET.Element("xmeml", version="4")
     sequence = _add(root, "sequence", id="sequence-1")
@@ -80,10 +98,20 @@ def to_xml(name: str, timeline: dict, media: dict) -> bytes:
                 _add(file, "pathurl", file_url(media["path"]))
                 _rate(file, rate)
                 _add(file, "duration", timeline["length"])
+                start = media.get("timecode", "")
+                clock = _add(file, "timecode")
+                _rate(clock, rate)
+                _add(clock, "string", start or "00:00:00:00")
+                _add(clock, "frame", timecode_frames(start, rate))
+                _add(clock, "displayformat", "DF" if _is_drop(start) else "NDF")
                 contents = _add(file, "media")
                 _size(_add(contents, "video"), media, rate)
                 if channels:
-                    _add(_add(contents, "audio"), "channelcount", channels)
+                    sound = _add(contents, "audio")
+                    details = _add(sound, "samplecharacteristics")
+                    _add(details, "depth", 16)
+                    _add(details, "samplerate", media.get("audio_rate") or 48000)
+                    _add(sound, "channelcount", channels)
             if lane:
                 source = _add(item, "sourcetrack")
                 _add(source, "mediatype", "audio")
@@ -98,6 +126,93 @@ def to_xml(name: str, timeline: dict, media: dict) -> bytes:
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n{body}\n'.encode()
+
+
+_SEQUENCE_AUDIO = {32000: "32k", 44100: "44.1k", 48000: "48k", 88200: "88.2k", 96000: "96k"}
+
+
+def resolve_url(path: str) -> str:
+    """file:///D:/folder/name.mp4, the form that FCPXML uses."""
+    if re.match(r"^[A-Za-z]:[\\/]", path):
+        return f"file:///{path[0]}:{quote(PureWindowsPath(path).as_posix()[2:])}"
+    return "file://" + quote(Path(path).as_posix())
+
+
+def to_fcpxml(name: str, timeline: dict, media: dict) -> bytes:
+    """FCPXML for DaVinci Resolve. Same media as to_xml.
+
+    Resolve 21 does not find the sound of an FCP7 XML. Here, one clip holds picture and sound.
+    """
+    rate, length = Fraction(timeline["rate"]), total_frames(timeline)
+
+    def time(frames: int) -> str:
+        value = frames / rate
+        return f"{value}s"
+
+    clock = media.get("timecode", "")
+    begin = timecode_frames(clock, rate)
+    drop = "DF" if _is_drop(clock) else "NDF"
+    file_name = PureWindowsPath(media["path"]).name
+    sound = media.get("audio_rate") or 48000
+    root = ET.Element("fcpxml", version="1.9")
+    resources = _add(root, "resources")
+    _add(
+        resources,
+        "format",
+        id="r1",
+        frameDuration=time(1),
+        width=str(media["width"]),
+        height=str(media["height"]),
+    )
+    asset = {
+        "id": "r2",
+        "name": file_name,
+        "start": time(begin),
+        "duration": time(timeline["length"]),
+        "hasVideo": "1",
+        "format": "r1",
+        "videoSources": "1",
+    }
+    if media["channels"]:
+        asset |= {
+            "hasAudio": "1",
+            "audioSources": "1",
+            "audioChannels": str(min(2, media["channels"])),
+            "audioRate": str(sound),
+        }
+    source = _add(resources, "asset", **asset)
+    _add(source, "media-rep", kind="original-media", src=resolve_url(media["path"]))
+
+    event = _add(_add(root, "library"), "event", name=name)
+    sequence = _add(
+        _add(event, "project", name=name),
+        "sequence",
+        format="r1",
+        duration=time(length),
+        tcStart="0s",
+        tcFormat="NDF",
+        audioLayout="stereo",
+        audioRate=_SEQUENCE_AUDIO.get(sound, "48k"),
+    )
+    spine = _add(sequence, "spine")
+    position = 0
+    for clip in timeline["clips"]:
+        frames = clip["out"] - clip["in"]
+        _add(
+            spine,
+            "asset-clip",
+            ref="r2",
+            name=file_name,
+            offset=time(position),
+            start=time(begin + clip["in"]),
+            duration=time(frames),
+            format="r1",
+            tcFormat=drop,
+        )
+        position += frames
+    ET.indent(root)
+    body = ET.tostring(root, encoding="unicode")
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n{body}\n'.encode()
 
 
 def _srt_time(value: float) -> str:

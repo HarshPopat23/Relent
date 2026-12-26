@@ -106,7 +106,10 @@ Lists, saves, or restores named timeline versions. Restoring is a normal undoabl
 Queues a background `render` job that calls `render_timeline` with the saved timeline and appends the finished video (with its `revision`) to the project's `clips`.
 
 ### `GET /api/projects/{id}/export/timeline.xml`
-Downloads FCP7 XML (`xmeml` v4) for Premiere Pro and DaVinci Resolve using the project's saved timeline and absolute media path (or editing copy if created). Returns `409` if the source video is missing.
+Downloads FCP7 XML (`xmeml` v4) for Premiere Pro using the project's saved timeline and absolute media path (or editing copy if created). Returns `409` if the source video is missing.
+
+### `GET /api/projects/{id}/export/timeline.fcpxml`
+Downloads the same edit as FCPXML 1.9 for DaVinci Resolve. Resolve 21 does not find the sound of an FCP7 XML.
 
 ### `GET /api/projects/{id}/export/captions.srt`
 Downloads UTF-8 SRT captions aligned to the saved timeline.

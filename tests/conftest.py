@@ -46,6 +46,20 @@ if sys.platform == "win32":
     socket.socket.bind = _try_again(socket.socket.bind)
     socket.socket.connect = _try_again(socket.socket.connect)
 
+    # An event loop makes a pair of connected sockets. Its port is fixed after bind, so a pair that
+    # fails needs new sockets.
+    _pair = socket.socketpair
+
+    def _new_pair(*args, **kwargs):
+        for attempt in range(30):
+            try:
+                return _pair(*args, **kwargs)
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 10013 or attempt == 29:
+                    raise
+
+    socket.socketpair = _new_pair
+
 
 def get_sample_segments():
     """Return a mock list of timestamped video segments."""

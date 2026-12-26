@@ -509,7 +509,12 @@ def test_low_scores_need_the_same_words(monkeypatch):
     long, lines = topic_model(monkeypatch, {"mother": 5, "4:30": 5, "country": 5})
     edits, _, _ = edit_chat.plan_edits("Cut the part about his mother", long, lines)
     # Lines 5 to 8 are the passage. The passage about the country has the same score.
-    assert [item["label"] for item in edits] == ["Cut lines 6 to 7"]
+    # A low score is only an offer. Nothing is chosen for the user.
+    assert [item["label"] for item in edits] == ["Maybe: cut lines 6 to 7"]
+    proposal = make_proposal(long, 0, lines, edits, "x")
+    assert [change["accepted"] for change in proposal["changes"]] == [False]
+    assert apply_accepted(long, proposal)[0] == long
+    assert proposal["frames_after"] == proposal["frames_before"]
 
     from core import script_generator
 
@@ -546,3 +551,46 @@ def test_other_requests_are_not_read_as_a_topic(monkeypatch, timeline, request_t
     monkeypatch.setattr(edit_chat, "find_topic", lambda *args: pytest.fail("searched a topic"))
     fake_chat(monkeypatch, [])
     edit_chat.plan_edits(request_text, timeline, LINES)
+
+
+def test_other_places_are_offered_when_the_scores_are_not_clear(monkeypatch):
+    # "country" is only in line 16. It shares the word, but the model gave its passage no points.
+    long, lines = topic_model(monkeypatch, {"mother": 8, "country": 2})
+    edits, reply, _ = edit_chat.plan_edits("Cut the part about his mother country", long, lines)
+    assert [(item["label"], item["sure"]) for item in edits] == [
+        ("Cut line 6", True),
+        ("Maybe: cut line 16", False),
+    ]
+    assert "Press Listen" in reply
+    result, _ = apply_accepted(long, make_proposal(long, 0, lines, edits, "x"))
+    assert heard(result, lines) == [*range(5), *range(6, 20)]
+
+
+def test_a_part_starts_where_it_makes_sense():
+    words = [
+        "I lived abroad.",
+        "My mother had no money.",
+        "But she wanted more.",
+        "So she taught me.",
+    ]
+    lines = [{"start": i, "end": i + 1, "text": text} for i, text in enumerate(words)]
+    assert edit_chat._whole_story(range(3, 4), lines, 0) == range(1, 4)
+    assert edit_chat._whole_story(range(3, 4), lines, 3) == range(3, 4)
+    assert edit_chat._whole_story(range(1, 2), lines, 0) == range(1, 2)
+
+
+def test_bring_back_returns_the_whole_cut():
+    missing = [2, 3, 4, 5, 6, 20]
+    assert edit_chat._missing_part(range(3, 7), missing) == range(2, 7)
+    assert edit_chat._missing_part(range(6, 9), missing) == range(6, 7)
+    assert edit_chat._missing_part(range(8, 12), missing) is None
+
+
+def test_the_ending_is_more_than_one_sentence(monkeypatch):
+    lines = [{"start": i * 4.0, "end": i * 4 + 3.8, "text": "One sentence."} for i in range(12)]
+    parts = [range(0, 6), range(6, 11), range(11, 12)]
+    monkeypatch.setattr(edit_chat, "split_passages", lambda area: parts)
+    assert edit_chat._place_ranges("the opening and the ending", lines) == [
+        range(0, 6),
+        range(6, 12),
+    ]
