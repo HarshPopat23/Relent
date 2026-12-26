@@ -43,6 +43,9 @@ export default function App() {
   const [editFrame, setEditFrame] = useState(0);
   const [chat, setChat] = useState({ busy: false, error: '', history: [] });
   const [clip, setClip] = useState({ busy: false, error: '', data: null });
+  const [proposalSeconds, setProposalSeconds] = useState(null);
+  const [previewTimeline, setPreviewTimeline] = useState(null);
+  const [appliedBanner, setAppliedBanner] = useState(false);
   const [view, setView] = useState('source');
   const [time, setTime] = useState(0);
   const video = useRef(null);
@@ -206,14 +209,18 @@ export default function App() {
             if (unmounted.current) return;
             const latestClip = data.clips?.length ? data.clips[data.clips.length - 1] : null;
             setResult(data);
+            setProposalSeconds(null);
+            setPreviewTimeline(null);
             if (data.timeline?.clips?.length) {
               setSelectedClipId(data.timeline.clips[0].id);
             }
             setClip({ busy: false, error: '', data: latestClip });
-            video.current?.pause();
-            if (latestClip) setView('clip');
+            if (job.kind === 'render' && latestClip) {
+              video.current?.pause();
+              setView('clip');
+            }
           } else if (job.status === 'failed') {
-            setClip((old) => ({ ...old, busy: false, error: job.error || 'No clip was made.' }));
+            setClip((old) => ({ ...old, busy: false, error: job.error || 'No suggestion was made.' }));
           } else {
             setClip((old) => ({ ...old, busy: false }));
           }
@@ -400,9 +407,123 @@ export default function App() {
     }
   };
 
+  const toggleProposal = async (changeId, accepted) => {
+    if (!result?.id || !result?.proposal) return;
+    setClip((old) => ({ ...old, error: '' }));
+    try {
+      const data = await patchJson(`/api/projects/${encodeURIComponent(result.id)}/proposal`, {
+        id: result.proposal.id,
+        accepted: { [String(changeId)]: accepted },
+      });
+      setResult((prev) => (prev ? { ...prev, proposal: data.proposal } : prev));
+      setProposalSeconds(data.seconds);
+      setPreviewTimeline(null);
+    } catch (problem) {
+      setClip((old) => ({ ...old, error: problem.message }));
+    }
+  };
+
+  const toggleAllProposal = async (accepted) => {
+    if (!result?.id || !result?.proposal) return;
+    const map = {};
+    for (const c of result.proposal.changes || []) map[String(c.id)] = accepted;
+    setClip((old) => ({ ...old, error: '' }));
+    try {
+      const data = await patchJson(`/api/projects/${encodeURIComponent(result.id)}/proposal`, {
+        id: result.proposal.id,
+        accepted: map,
+      });
+      setResult((prev) => (prev ? { ...prev, proposal: data.proposal } : prev));
+      setProposalSeconds(data.seconds);
+      setPreviewTimeline(null);
+    } catch (problem) {
+      setClip((old) => ({ ...old, error: problem.message }));
+    }
+  };
+
+  const listenRange = (startSec) => {
+    setView('source');
+    setTime(startSec);
+    if (video.current) {
+      video.current.currentTime = startSec;
+      video.current.play().catch(() => {});
+    }
+  };
+
+  const previewProposal = async () => {
+    if (!result?.id) return;
+    setClip((old) => ({ ...old, error: '' }));
+    try {
+      const data = await getJson(`/api/projects/${encodeURIComponent(result.id)}/proposal/preview`);
+      setPreviewTimeline(data.timeline);
+      setView('edit');
+      setEditFrame(0);
+      if (video.current && data.timeline?.clips?.length) {
+        video.current.play().catch(() => {});
+      }
+    } catch (problem) {
+      setClip((old) => ({ ...old, error: problem.message }));
+    }
+  };
+
+  const applyProposal = async () => {
+    if (!result?.id || !result?.proposal) return;
+    setClip((old) => ({ ...old, busy: true, error: '' }));
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(result.id)}/proposal/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: result.proposal.id }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || data.error) {
+        throw new Error(data?.error || 'Could not apply suggestion.');
+      }
+      setPreviewTimeline(null);
+      setProposalSeconds(null);
+      setAppliedBanner(true);
+      applyTimelineState(data);
+      setResult((prev) => (prev ? { ...prev, proposal: null } : prev));
+      setClip((old) => ({ ...old, busy: false, error: '' }));
+    } catch (problem) {
+      setClip((old) => ({ ...old, busy: false, error: problem.message }));
+    }
+  };
+
+  const discardProposal = async () => {
+    if (!result?.id) return;
+    try {
+      await deleteJson(`/api/projects/${encodeURIComponent(result.id)}/proposal`);
+      setPreviewTimeline(null);
+      setProposalSeconds(null);
+      setResult((prev) => (prev ? { ...prev, proposal: null } : prev));
+    } catch (problem) {
+      setClip((old) => ({ ...old, error: problem.message }));
+    }
+  };
+
+  const askAgain = async (promptText) => {
+    if (!result?.id) return;
+    setClip((old) => ({ ...old, busy: true, error: '' }));
+    try {
+      const data = await postJson(`/api/projects/${encodeURIComponent(result.id)}/reel`, {
+        request: promptText,
+        replace: true,
+      });
+      setPreviewTimeline(null);
+      setProposalSeconds(null);
+      setResult((prev) => (prev ? { ...prev, proposal: null } : prev));
+      setClipJob({ id: data.job_id, kind: 'clip', status: 'waiting', stage: '', progress: 0 });
+      pollJob(data.job_id, 'clip');
+    } catch (problem) {
+      setClip((old) => ({ ...old, busy: false, error: problem.message }));
+    }
+  };
+
   const renderVideo = async () => {
     if (!result?.id) return;
     setClip((old) => ({ ...old, busy: true, error: '' }));
+    setAppliedBanner(false);
     try {
       const data = await postJson(`/api/projects/${encodeURIComponent(result.id)}/render`, {});
       if (!data.job_id) throw new Error('Could not start render job.');
@@ -474,7 +595,8 @@ export default function App() {
               view={view}
               onView={setView}
               segments={result.segments ?? []}
-              timeline={result.timeline}
+              timeline={previewTimeline || result.timeline}
+              proposal={result.proposal}
               time={time}
               onTime={setTime}
               onSeek={seek}
@@ -500,9 +622,22 @@ export default function App() {
                 job: clipJob,
                 revision: result.revision,
                 hasTimeline: Boolean(result.timeline),
+                proposal: result.proposal,
+                timeline: result.timeline,
+                segments: result.segments ?? [],
+                proposalSeconds,
+                appliedBanner,
+                onUndo: () => { setAppliedBanner(false); sendUndo(); },
                 onMake: makeClip,
                 onRender: renderVideo,
                 onCancel: cancelJob,
+                onToggleProposal: toggleProposal,
+                onToggleAllProposal: toggleAllProposal,
+                onListen: listenRange,
+                onPreviewProposal: previewProposal,
+                onApplyProposal: applyProposal,
+                onDiscardProposal: discardProposal,
+                onAskAgain: askAgain,
               }}
               ask={{ busy: chat.busy, error: chat.error, history: chat.history, onAsk: ask }}
             />

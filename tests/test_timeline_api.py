@@ -161,7 +161,7 @@ def test_line_cutting_and_errors(tmp_path):
         assert 1 in back.json()["heard"]
 
 
-def test_render_uses_saved_timeline_and_ai_clip_is_one_undo_step(tmp_path, monkeypatch):
+def test_render_uses_saved_timeline_and_ai_clip_creates_proposal(tmp_path, monkeypatch):
     reels = tmp_path / "reels"
     reels.mkdir()
     rendered_calls = []
@@ -176,8 +176,8 @@ def test_render_uses_saved_timeline_and_ai_clip_is_one_undo_step(tmp_path, monke
     monkeypatch.setattr(server, "render_timeline", fake_render)
     monkeypatch.setattr(
         server,
-        "select_segments_for_request",
-        lambda segments, req, title="": [segments[0]],
+        "select_segments_with_info",
+        lambda segments, req, title="": ([segments[0]], {"parts": [range(3)], "scores": {0: 9}}),
     )
 
     app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
@@ -186,7 +186,7 @@ def test_render_uses_saved_timeline_and_ai_clip_is_one_undo_step(tmp_path, monke
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         original_tl = client.get(f"/api/projects/{pid}").json()["timeline"]
 
-        # AI clip job becomes 1 undoable edit
+        # AI clip job creates a waiting proposal without touching the timeline
         clip_job_id = client.post(
             f"/api/projects/{pid}/reel", json={"request": "2 second intro"}
         ).json()["job_id"]
@@ -194,15 +194,23 @@ def test_render_uses_saved_timeline_and_ai_clip_is_one_undo_step(tmp_path, monke
         assert clip_job["status"] == "done", clip_job
 
         after_clip = client.get(f"/api/projects/{pid}").json()
-        assert after_clip["undo_label"] == "AI clip: 2 second intro"
-        assert after_clip["revision"] == 1
-        assert after_clip["clips"][-1]["revision"] == 1
+        assert after_clip["revision"] == 0
+        assert after_clip["timeline"]["clips"] == original_tl["clips"]
+        assert after_clip["proposal"] is not None
+
+        # Apply the proposal as one undo step
+        applied = client.post(
+            f"/api/projects/{pid}/proposal/apply", json={"id": after_clip["proposal"]["id"]}
+        )
+        assert applied.status_code == 200
+        assert applied.json()["revision"] == 1
+        assert applied.json()["proposal"] is None
 
         # Render job uses the saved timeline
         render_job_id = client.post(f"/api/projects/{pid}/render").json()["job_id"]
         render_job = wait_for_job(client, render_job_id)
         assert render_job["status"] == "done", render_job
-        assert rendered_calls[-1] == after_clip["timeline"]["clips"]
+        assert rendered_calls[-1] == applied.json()["timeline"]["clips"]
 
         # One undo restores the original timeline
         undone = client.post(f"/api/projects/{pid}/undo").json()

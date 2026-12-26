@@ -76,7 +76,19 @@ Streams the project's source video with HTTP Range support.
 Asks a question against the project's own vector index (`vector_db/<id>.sqlite3`), rebuilding the index from the saved transcript if the file is missing. Saves the Q&A turn in the project's `chat_history`.
 
 ### `POST /api/projects/{id}/reel`
-Queues a background `clip` job for the project. Selects lines, saves them to the project timeline as one undoable `keep_only` edit (`actor="ai"`, `label="AI clip: <request>"`), and renders the video. Returns `202 Accepted` with `{"job_id": "..."}`.
+Queues a background `clip` job that creates a **waiting suggestion (proposal)** without modifying the timeline or rendering. Each passage carries a factual reason from the selector (ranking or score). Pass `{"replace": true}` to overwrite an existing waiting suggestion. Returns `202 Accepted` with `{"job_id": "..."}`.
+
+### `PATCH /api/projects/{id}/proposal`
+Updates which proposed changes are accepted (`{"id", "accepted": {"1": true, "2": false}}`). Returns updated `proposal`, `seconds`, `warnings`, and `stale`. Unknown change IDs return `422`.
+
+### `GET /api/projects/{id}/proposal/preview`
+Returns the preview timeline (`timeline`, `seconds`, `failed`) for the currently accepted choices without saving anything.
+
+### `POST /api/projects/{id}/proposal/apply`
+Applies the accepted choices as one undoable edit (`actor="ai"`) after saving a version named `"Before: <title>"`, then clears the proposal. Returns `409` if the proposal is stale and keeps it waiting; returns `422` if nothing is accepted.
+
+### `DELETE /api/projects/{id}/proposal`
+Discards the waiting suggestion.
 
 ### `POST /api/projects/{id}/edits`
 Applies one timeline edit (`{"revision", "op"}`) or line range edit (`{"revision", "lines": {"action": "remove" | "add", "first", "last"}}`). Returns `timeline`, `revision`, `can_undo`, `can_redo`, `undo_label`, `seconds`, and `heard`. Returns `422` for `EditError`, `409` for `StaleEdit` or projects without a picture.

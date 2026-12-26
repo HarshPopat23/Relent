@@ -12,6 +12,7 @@ import {
 
 export default function Timeline({
   timeline,
+  proposal,
   segments,
   sourceDuration,
   sourceTime,
@@ -166,6 +167,18 @@ export default function Timeline({
             }}
           />
         ))}
+        {(proposal?.changes || [])
+          .filter((change) => change.accepted && typeof change.op?.in === 'number' && typeof change.op?.out === 'number')
+          .map((change) => (
+            <i
+              key={`prop-${change.id}`}
+              className="proposed"
+              style={{
+                left: `${(framesToSeconds(timeline, change.op.in) / fullSeconds) * 100}%`,
+                width: `max(4px, ${(framesToSeconds(timeline, change.op.out - change.op.in) / fullSeconds) * 100}%)`,
+              }}
+            />
+          ))}
         <em style={{ left: `${Math.min(100, (sourceTime / fullSeconds) * 100)}%` }} />
       </div>
 

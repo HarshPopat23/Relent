@@ -15,6 +15,7 @@ export default function Viewer({
   onView,
   segments,
   timeline,
+  proposal,
   time,
   onTime,
   onSeek,
@@ -162,6 +163,7 @@ export default function Viewer({
       )}
       <Timeline
         timeline={timeline}
+        proposal={proposal}
         segments={segments}
         sourceDuration={duration}
         sourceTime={time}

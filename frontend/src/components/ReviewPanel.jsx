@@ -1,0 +1,230 @@
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Play } from 'lucide-react';
+import { clock } from '../time';
+import { framesToSeconds } from '../timelineMath';
+
+function sentenceRange(change, segments) {
+  const added = change.added || [];
+  if (!added.length) return { before: null, first: null, last: null, after: null, all: [] };
+  const firstIdx = Math.min(...added);
+  const lastIdx = Math.max(...added);
+  return {
+    before: firstIdx > 0 ? segments[firstIdx - 1]?.text : null,
+    first: segments[firstIdx]?.text ?? null,
+    last: lastIdx !== firstIdx ? segments[lastIdx]?.text ?? null : null,
+    after: lastIdx + 1 < segments.length ? segments[lastIdx + 1]?.text : null,
+    all: added.map((i) => segments[i]?.text).filter(Boolean),
+  };
+}
+
+export default function ReviewPanel({
+  proposal,
+  timeline,
+  segments,
+  revision,
+  seconds,
+  busy,
+  error,
+  onToggle,
+  onToggleAll,
+  onListen,
+  onPreview,
+  onApply,
+  onDiscard,
+  onAskAgain,
+}) {
+  const [expanded, setExpanded] = useState({});
+  const panelRef = useRef(null);
+  const cardRefs = useRef([]);
+
+  useEffect(() => {
+    panelRef.current?.focus();
+  }, [proposal?.id]);
+
+  const changes = proposal.changes || [];
+  const keptCount = changes.filter((c) => c.accepted).length;
+  const stale = proposal.revision !== revision;
+  const anyWarning = changes.some((c) => (c.warnings || []).length > 0);
+  const displaySeconds =
+    typeof seconds === 'number'
+      ? Math.round(seconds)
+      : timeline
+        ? Math.round(framesToSeconds(timeline, proposal.frames_after || 0))
+        : 0;
+
+  const handleCardKey = (event, index, change) => {
+    const key = event.key.toLowerCase();
+    if (event.key === 'ArrowDown' && index + 1 < changes.length) {
+      event.preventDefault();
+      cardRefs.current[index + 1]?.focus();
+    } else if (event.key === 'ArrowUp' && index > 0) {
+      event.preventDefault();
+      cardRefs.current[index - 1]?.focus();
+    } else if (key === 'k') {
+      event.preventDefault();
+      onToggle(change.id, true);
+    } else if (key === 'x') {
+      event.preventDefault();
+      onToggle(change.id, false);
+    }
+  };
+
+  return (
+    <section
+      ref={panelRef}
+      tabIndex={-1}
+      className="review-panel"
+      aria-label="Review suggestion"
+    >
+      <div className="review-head">
+        <h3>{proposal.title}</h3>
+        <p className="hint" aria-live="polite">
+          {keptCount} of {changes.length} passages, {displaySeconds} seconds
+        </p>
+      </div>
+
+      {stale && (
+        <div className="problem review-stale" role="alert">
+          <p>You changed the edit after this suggestion was made.</p>
+          <button type="button" className="button quiet tl-btn" onClick={() => onAskAgain(proposal.title)}>
+            Ask again
+          </button>
+        </div>
+      )}
+
+      {anyWarning && (
+        <p className="hint">
+          These are word checks. They can miss a problem, so listen before you post.
+        </p>
+      )}
+
+      <div className="review-bulk">
+        <button type="button" className="button quiet tl-btn" disabled={busy} onClick={() => onToggleAll(true)}>
+          Keep all
+        </button>
+        <button type="button" className="button quiet tl-btn" disabled={busy} onClick={() => onToggleAll(false)}>
+          Leave out all
+        </button>
+      </div>
+
+      <ol className="review-cards">
+        {changes.map((change, index) => {
+          const lines = sentenceRange(change, segments);
+          const isOpen = Boolean(expanded[change.id]);
+          const startSec = timeline && typeof change.op?.in === 'number' ? framesToSeconds(timeline, change.op.in) : 0;
+          const endSec = timeline && typeof change.op?.out === 'number' ? framesToSeconds(timeline, change.op.out) : startSec;
+          return (
+            <li
+              key={change.id}
+              ref={(el) => { cardRefs.current[index] = el; }}
+              tabIndex={0}
+              className={`review-card${change.accepted ? ' is-kept' : ' is-out'}`}
+              onKeyDown={(e) => handleCardKey(e, index, change)}
+            >
+              <div className="review-card-top">
+                <strong>{change.label}</strong>
+                <time>{clock(startSec)} – {clock(endSec)}</time>
+              </div>
+              {change.reason && <p className="hint">{change.reason}</p>}
+
+              <div className="review-words">
+                {lines.before && (
+                  <p className="review-context">
+                    <span className="review-tag">Left out</span> {lines.before}
+                  </p>
+                )}
+                {!isOpen ? (
+                  <>
+                    {lines.first && <p>{lines.first}</p>}
+                    {lines.last && <p>{lines.last}</p>}
+                  </>
+                ) : (
+                  lines.all.map((text, idx) => <p key={idx}>{text}</p>)
+                )}
+                {lines.after && (
+                  <p className="review-context">
+                    <span className="review-tag">Left out</span> {lines.after}
+                  </p>
+                )}
+                {lines.all.length > 2 && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => setExpanded((prev) => ({ ...prev, [change.id]: !isOpen }))}
+                  >
+                    {isOpen ? 'Hide full text' : 'Show full text'}
+                  </button>
+                )}
+              </div>
+
+              {(change.warnings || []).map((warning, wIdx) => (
+                <p key={wIdx} className="review-warning">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span><strong>Check this:</strong> {warning}</span>
+                </p>
+              ))}
+
+              <div className="review-card-actions">
+                <button
+                  type="button"
+                  className={`button tl-btn${change.accepted ? '' : ' quiet'}`}
+                  aria-pressed={Boolean(change.accepted)}
+                  disabled={busy}
+                  onClick={() => onToggle(change.id, true)}
+                >
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  className={`button tl-btn${!change.accepted ? '' : ' quiet'}`}
+                  aria-pressed={!change.accepted}
+                  disabled={busy}
+                  onClick={() => onToggle(change.id, false)}
+                >
+                  Leave out
+                </button>
+                <button
+                  type="button"
+                  className="button quiet tl-btn"
+                  onClick={() => onListen(Math.max(0, startSec - 3), endSec + 3)}
+                >
+                  <Play size={14} aria-hidden="true" /> Listen
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+
+      {error && <p className="problem" role="alert">{error}</p>}
+
+      <button
+        type="button"
+        className="button quiet"
+        disabled={busy || keptCount === 0}
+        onClick={onPreview}
+      >
+        Play with these choices
+      </button>
+
+      <div className="review-footer">
+        <button
+          type="button"
+          className="button"
+          disabled={busy || keptCount === 0 || stale}
+          onClick={onApply}
+        >
+          Apply
+        </button>
+        <button
+          type="button"
+          className="button quiet"
+          disabled={busy}
+          onClick={onDiscard}
+        >
+          Discard
+        </button>
+      </div>
+    </section>
+  );
+}

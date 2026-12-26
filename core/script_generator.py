@@ -423,20 +423,32 @@ def _mark_lines(
     return best, good
 
 
-def select_segments_for_request(
+def describe_range(start: float, end: float, segments: list[dict], info: dict) -> str:
+    """Return a factual reason for one kept range based only on real selector output."""
+    parts = info.get("parts") or []
+    scores = info.get("scores") or {}
+    if not scores or not parts:
+        return "Marked directly for your request"
+    overlapping = []
+    for number, part in enumerate(parts):
+        p_start = segments[part[0]]["start"]
+        p_end = segments[part[-1]]["end"]
+        if min(p_end, end) > max(p_start, start):
+            overlapping.append(scores.get(number, 0))
+    if not overlapping:
+        return "Selected for your request"
+    best = max(overlapping)
+    if best >= TOP_SCORE:
+        return f"Ranked first of {len(parts)} passages"
+    return f"Scored {min(10, best)} out of 10 for your request"
+
+
+def select_segments_with_info(
     segments: list[dict], user_request: str, video_title: str = ""
-) -> list[dict]:
-    """
-    Choose the transcript lines for a reel, e.g. for "script about GSoC, 2 minutes".
-
-    1. The model scores every passage, then puts the best ones in order.
-    2. It marks lines inside the best passages only.
-    3. Code finds the whole passages worth most that fit the requested length.
-
-    Returns the lines UNMODIFIED, in video order, ready for video_clipper.build_reel().
-    """
+) -> tuple[list[dict], dict]:
+    """Same selection as select_segments_for_request, plus passage scores for factual reasons."""
     if not segments:
-        return []
+        return [], {"parts": [], "scores": {}}
 
     _reject_unsupported_edit(user_request)
     target_seconds = _parse_target_seconds(user_request)
@@ -448,12 +460,15 @@ def select_segments_for_request(
         safe_print("⚠️ The AI model did not score the passages, so lines are marked directly.")
         marks = _mark_lines(segments, list(range(len(segments))), user_request, target_seconds)
         worth = worth_from_marks(len(segments), *marks)
-        return choose_passages(segments, worth, limit, target_seconds)
+        return choose_passages(segments, worth, limit, target_seconds), {
+            "parts": parts,
+            "scores": {},
+        }
 
     safe_print(f"Passage scores: {[scores.get(number, 0) for number in range(len(parts))]}")
     top = max(scores.values())
     if top <= 2:
-        return []
+        return [], {"parts": parts, "scores": scores}
 
     likely = [
         i
@@ -466,7 +481,26 @@ def select_segments_for_request(
     except ReelSelectionError:
         best, good = set(), set()  # the passage scores are enough
     worth = worth_from_scores(len(segments), parts, scores, best, good)
-    return choose_passages(segments, worth, limit, target_seconds)
+    return choose_passages(segments, worth, limit, target_seconds), {
+        "parts": parts,
+        "scores": scores,
+    }
+
+
+def select_segments_for_request(
+    segments: list[dict], user_request: str, video_title: str = ""
+) -> list[dict]:
+    """
+    Choose the transcript lines for a reel, e.g. for "script about GSoC, 2 minutes".
+
+    1. The model scores every passage, then puts the best ones in order.
+    2. It marks lines inside the best passages only.
+    3. Code finds the whole passages worth most that fit the requested length.
+
+    Returns the lines UNMODIFIED, in video order, ready for video_clipper.build_reel().
+    """
+    selected, _ = select_segments_with_info(segments, user_request, video_title)
+    return selected
 
 
 def build_script_text(selected_segments: list[dict]) -> str:

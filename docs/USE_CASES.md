@@ -13,8 +13,9 @@ Creators, podcasters, and marketing teams spend hours manually scrubbing through
 1. Paste the full episode or interview YouTube link into Relent AI.
 2. Under the **AI Reel Studio**, prompt the model:
    > *"Extract a 90-second reel highlighting the founder's advice on overcoming early startup failures."*
-3. Relent AI's constraint-aware segment selector isolates the exact speech timestamps without hallucinating fake edits.
-4. FFmpeg immediately trims and merges the clips into a ready-to-publish MP4 reel.
+3. Relent AI's selector proposes whole passages with factual reasons (rank or score) and simple word-check warnings, without changing your edit.
+4. In the review panel, you decide which passages to **Keep** or **Leave out**, listen to 3 seconds before/after each cut, preview the result, and click **Apply** (which saves a `"Before: ..."` backup version and can be undone in one step).
+5. Click **Make video** to render the final MP4 with FFmpeg.
 
 ---
 

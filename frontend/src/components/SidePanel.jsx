@@ -1,11 +1,35 @@
 import { useState } from 'react';
 import { Download, Send } from 'lucide-react';
+import ReviewPanel from './ReviewPanel';
 
 const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minutes', '3 minute']];
 const NOTES = [['summary', 'Summary'], ['action_items', 'Action items'], ['key_decisions', 'Decisions'], ['open_questions', 'Open questions']];
 const FILES = [['pdf', 'PDF'], ['markdown', 'Markdown'], ['summary', 'Summary'], ['transcript', 'Transcript']];
 
-function ClipTab({ busy, error, clip, job, revision, hasTimeline, onMake, onRender, onCancel }) {
+function ClipTab({
+  busy,
+  error,
+  clip,
+  job,
+  revision,
+  hasTimeline,
+  proposal,
+  timeline,
+  segments,
+  proposalSeconds,
+  appliedBanner,
+  onUndo,
+  onMake,
+  onRender,
+  onCancel,
+  onToggleProposal,
+  onToggleAllProposal,
+  onListen,
+  onPreviewProposal,
+  onApplyProposal,
+  onDiscardProposal,
+  onAskAgain,
+}) {
   const [topic, setTopic] = useState('');
   const [length, setLength] = useState('1 minute');
   const submit = (event) => {
@@ -19,8 +43,35 @@ function ClipTab({ busy, error, clip, job, revision, hasTimeline, onMake, onRend
     clip && typeof clip.revision === 'number' && typeof revision === 'number' && clip.revision !== revision,
   );
 
+  if (proposal) {
+    return (
+      <ReviewPanel
+        proposal={proposal}
+        timeline={timeline}
+        segments={segments}
+        revision={revision}
+        seconds={proposalSeconds}
+        busy={busy}
+        error={error}
+        onToggle={onToggleProposal}
+        onToggleAll={onToggleAllProposal}
+        onListen={onListen}
+        onPreview={onPreviewProposal}
+        onApply={onApplyProposal}
+        onDiscard={onDiscardProposal}
+        onAskAgain={onAskAgain}
+      />
+    );
+  }
+
   return (
     <>
+      {appliedBanner && (
+        <div className="applied-bar" role="status">
+          <span>Applied.</span>
+          <button type="button" className="button quiet tl-btn" onClick={onUndo}>Undo</button>
+        </div>
+      )}
       <form className="stack" onSubmit={submit}>
         <label htmlFor="topic">What should the clip be about?</label>
         <textarea id="topic" rows="3" value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="For example: why ice floats on water" />

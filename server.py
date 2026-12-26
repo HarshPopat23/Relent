@@ -40,12 +40,16 @@ from core import vector_store
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL
 from core.projects import JobRunner, StaleEdit, Store, now
 from core.rag_engine import TranscriptChat, ask_question
-from core.review import heard, line_range
-from core.script_generator import ReelSelectionError, build_script_text, select_segments_for_request
+from core.review import apply_accepted, heard, line_range, make_clip_proposal, warnings
+from core.script_generator import (
+    ReelSelectionError,
+    build_script_text,
+    describe_range,
+    select_segments_with_info,
+)
 from core.timeline import (
     EditError,
     apply_op,
-    frame,
     new_timeline,
     total_frames,
 )
@@ -278,6 +282,7 @@ def _serialize_project(project: dict, store: Store | None = None) -> dict:
         "chat_history": result.get("chat_history", []),
         "clips": clips,
         "media": result.get("media"),
+        "proposal": project.get("proposal"),
     }
     if store is not None:
         payload.update(_timeline_state(store, project))
@@ -716,6 +721,129 @@ async def api_project_render(request: Request):
     return JSONResponse({"job_id": job_id}, status_code=202)
 
 
+async def api_project_patch_proposal(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    proposal = project.get("proposal")
+    if not proposal:
+        return JSONResponse({"error": "There is no waiting suggestion."}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if body.get("id") != proposal.get("id"):
+        return JSONResponse({"error": "Suggestion not found."}, status_code=404)
+    accepted_map = body.get("accepted")
+    if not isinstance(accepted_map, dict):
+        return JSONResponse({"error": "Provide accepted change choices."}, status_code=422)
+
+    valid_ids = {str(change["id"]) for change in proposal["changes"]}
+    for key in accepted_map:
+        if str(key) not in valid_ids:
+            return JSONResponse({"error": f"Unknown change number: {key}."}, status_code=422)
+
+    for change in proposal["changes"]:
+        key = str(change["id"])
+        if key in accepted_map:
+            change["accepted"] = bool(accepted_map[key])
+
+    timeline = project["timeline"]
+    lines = (project.get("result") or {}).get("segments", [])
+    if any(change["accepted"] for change in proposal["changes"]):
+        preview_tl, _ = apply_accepted(timeline, proposal)
+        new_seconds = timeline_seconds(preview_tl, total_frames(preview_tl))
+        proposal["frames_after"] = total_frames(preview_tl)
+        warn_list = warnings(heard(timeline, lines), heard(preview_tl, lines), lines)
+    else:
+        new_seconds = 0.0
+        proposal["frames_after"] = 0
+        warn_list = []
+
+    store.set_proposal(project["id"], proposal)
+    return JSONResponse(
+        {
+            "proposal": proposal,
+            "seconds": new_seconds,
+            "warnings": warn_list,
+            "stale": proposal.get("revision") != project["revision"],
+        }
+    )
+
+
+async def api_project_preview_proposal(request: Request):
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    proposal = project.get("proposal")
+    if not proposal:
+        return JSONResponse({"error": "There is no waiting suggestion."}, status_code=404)
+    if not any(change["accepted"] for change in proposal["changes"]):
+        return JSONResponse({"error": "Keep at least one passage to preview."}, status_code=422)
+    preview_tl, failed = apply_accepted(project["timeline"], proposal)
+    return JSONResponse(
+        {
+            "timeline": preview_tl,
+            "seconds": timeline_seconds(preview_tl, total_frames(preview_tl)),
+            "failed": failed,
+        }
+    )
+
+
+async def api_project_apply_proposal(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    proposal = project.get("proposal")
+    if not proposal:
+        return JSONResponse({"error": "There is no waiting suggestion."}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if body.get("id") != proposal.get("id"):
+        return JSONResponse({"error": "Suggestion not found."}, status_code=404)
+    if project["revision"] != proposal.get("revision"):
+        return JSONResponse(
+            {"error": "You changed the edit after this suggestion was made. Ask again."},
+            status_code=409,
+        )
+    if not any(change["accepted"] for change in proposal["changes"]):
+        return JSONResponse(
+            {"error": "Keep at least one passage before applying."}, status_code=422
+        )
+
+    store.save_version(
+        project["id"],
+        f"Before: {proposal.get('title', 'AI suggestion')}"[:MAX_PROJECT_NAME],
+        project["timeline"],
+    )
+    updated, problems = apply_accepted(project["timeline"], proposal)
+    try:
+        store.commit(
+            project["id"],
+            project["revision"],
+            updated,
+            proposal.get("title", "AI suggestion"),
+            "ai",
+        )
+    except StaleEdit as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    store.set_proposal(project["id"], None)
+    refreshed = store.project(project["id"])
+    return JSONResponse(
+        {**_timeline_state(store, refreshed), "problems": problems, "proposal": None}
+    )
+
+
+async def api_project_delete_proposal(request: Request):
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    store.set_proposal(project["id"], None)
+    return JSONResponse({"deleted": True, "proposal": None})
+
+
 async def api_project_reel(request: Request):
     project_id = request.path_params.get("id", "")
     if not _valid_id(project_id):
@@ -728,10 +856,19 @@ async def api_project_reel(request: Request):
     try:
         body = await request.json()
         user_request = str(body.get("request", "")).strip()
+        replace = bool(body.get("replace", False))
     except Exception:
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
     if not user_request:
         return JSONResponse({"error": "Reel prompt description is required."}, status_code=400)
+    if project.get("proposal") and not replace:
+        return JSONResponse(
+            {
+                "error": "A suggestion is already waiting. Replace it?",
+                "has_proposal": True,
+            },
+            status_code=409,
+        )
 
     runner: JobRunner = request.app.state.runner
     job_id = runner.start("clip", {"request": user_request}, project_id=project_id)
@@ -981,28 +1118,29 @@ def _make_handlers(store: Store) -> dict:
         result = project.get("result") or {}
         segments = result.get("segments", [])
         if not segments:
-            raise RuntimeError("No transcript segments available to build a reel.")
-        report("Choosing moments", 0.2)
+            raise RuntimeError("No transcript segments available to build a suggestion.")
+        report("Choosing moments", 0.25)
         try:
-            selected = select_segments_for_request(segments, user_request, result.get("title", ""))
+            selected, info = select_segments_with_info(
+                segments, user_request, result.get("title", "")
+            )
         except ReelSelectionError as exc:
             raise RuntimeError(str(exc)) from exc
         if not selected:
             raise RuntimeError("No matching content was found in the transcript for that request.")
-        report("Saving edit", 0.55)
-        timeline = project["timeline"]
-        parts = [
-            {"in": frame(timeline, s), "out": frame(timeline, e)} for s, e in kept_ranges(selected)
-        ]
-        updated = apply_op(timeline, {"type": "keep_only", "parts": parts})
-        new_revision = store.commit(
-            project_id, project["revision"], updated, f"AI clip: {user_request}", "ai"
+        report("Checking cuts", 0.8)
+        parts = kept_ranges(selected)
+        reasons = [describe_range(start, end, segments, info) for start, end in parts]
+        proposal = make_clip_proposal(
+            project["timeline"],
+            project["revision"],
+            segments,
+            parts,
+            user_request,
+            reasons=reasons,
         )
-        report("Rendering video", 0.7)
-        reel_path = render_timeline(project.get("video_path"), updated, segments)
-        report("Saving clip", 0.95)
-        reel_url = _save_rendered_clip(project_id, updated, new_revision, segments, reel_path)
-        return {"project_id": project_id, "reel_url": reel_url, "revision": new_revision}
+        store.set_proposal(project_id, proposal)
+        return {"project_id": project_id, "proposal_id": proposal["id"]}
 
     def handle_render(job: dict, report) -> dict:
         project_id = job.get("project_id")
@@ -1060,6 +1198,10 @@ def create_app(
             api_project_restore_version,
             methods=["POST"],
         ),
+        Route("/api/projects/{id}/proposal", api_project_patch_proposal, methods=["PATCH"]),
+        Route("/api/projects/{id}/proposal/preview", api_project_preview_proposal, methods=["GET"]),
+        Route("/api/projects/{id}/proposal/apply", api_project_apply_proposal, methods=["POST"]),
+        Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
         Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
         Route("/api/projects/{id}/download/{format}", api_project_download, methods=["GET"]),
         Route("/api/media/{folder}/{filename}", api_serve_media, methods=["GET"]),
