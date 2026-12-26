@@ -117,3 +117,25 @@ def test_a_model_that_overlooks_the_right_passage_is_corrected(monkeypatch):
         lines, parts, "1 minute clip about why students should not give up", 60
     )
     assert result[9] == script_generator.TOP_SCORE
+
+
+def test_the_edges_of_a_part_follow_its_topic():
+    """The marks find the place. Rare words of the topic and the "best" lines find the edges."""
+    from core.script_generator import _exact_edges
+
+    words = [f"Filler line {n} says something else." for n in range(60)]
+    words[20] = "Two friends meet for a coffee chat."
+    words[23] = "Are you dating someone?"
+    words[24] = "Then your date gets worse too."
+    words[40] = "One more date, far away."
+    lines = [{"start": n, "end": n + 1, "text": text} for n, text in enumerate(words)]
+    topic = "the part about coffee chats and dating"
+    # The lines about dating come after a short gap. The far one is another place.
+    assert _exact_edges(lines, range(20, 22), {20, 21}, topic) == range(20, 25)
+    # Six lines that only support the topic are left out.
+    assert _exact_edges(lines, range(4, 12), {10, 11}, "the part about whales") == range(10, 12)
+    # A short part, and a part with one best line, keep the supporting lines.
+    assert _exact_edges(lines, range(8, 12), {10, 11}, "the part about whales") == range(8, 12)
+    assert _exact_edges(lines, range(4, 12), {10}, "the part about whales") == range(4, 12)
+    # A word that is everywhere says nothing about the place.
+    assert _exact_edges(lines, range(4, 7), {5}, "the part about filler") == range(4, 7)

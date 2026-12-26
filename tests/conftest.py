@@ -47,7 +47,21 @@ if sys.platform == "win32":
         return call
 
     socket.socket.bind = _try_again(socket.socket.bind)
-    socket.socket.connect = _try_again(socket.socket.connect)
+
+    # A socket that failed to connect keeps its blocked port, so trying again with the same socket
+    # cannot help. HTTP clients connect with this function, so give them a new socket each time.
+    _connection = socket.create_connection
+
+    def _new_connection(address, *args, **kwargs):
+        for attempt in range(TRIES):
+            try:
+                return _connection(address, *args, **kwargs)
+            except PermissionError as exc:
+                here = address[0] in ("127.0.0.1", "::1", "localhost")
+                if getattr(exc, "winerror", None) != 10013 or not here or attempt == TRIES - 1:
+                    raise
+
+    socket.create_connection = _new_connection
 
     # An event loop makes a pair of connected sockets. Its port is fixed after bind, so a pair that
     # fails needs new sockets.

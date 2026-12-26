@@ -142,8 +142,13 @@ Respond with ONLY a JSON object with the passage IDs, best first, nothing else:
 # of 4,096 tokens, together with the instructions and the answer.
 MAX_SCORING_CHARACTERS = 10500
 MAX_FINALISTS = 10
-# More lines than this for one topic are worth a closer look.
-LONG_PART = 10
+# The edges of a chat edit. Parts of up to SHORT_PART lines keep every marked line.
+SHORT_PART = 5
+CORE_SHARE = 0.7
+# A later line that names the topic belongs to it, at most NAMED_GAP lines away.
+NAMED_GAP = 3
+MAX_NAMED_LINES = 2
+RARE_WORD_SHARE = 0.05
 MAX_CONTENDERS = 40
 
 # How much over the requested duration we allow before we stop adding segments.
@@ -574,6 +579,26 @@ def find_topic(
     ]
 
 
+def _exact_edges(segments: list[dict], lines: range, best: set[int], topic: str) -> range:
+    """Leave out what only supports the topic, and add the next lines that still name it.
+
+    The model finds the right place, but it often begins too early or stops too soon.
+    """
+    core = range(min(best), max(best) + 1)
+    # One line alone is seldom a whole part, so then the supporting lines stay.
+    if len(lines) > SHORT_PART and 1 < len(core) <= CORE_SHARE * len(lines):
+        lines = core
+    # Only words that are rare in this video say where its topic is.
+    said = [set(_topic_words(line["text"])) for line in segments]
+    limit = max(3, len(segments) * RARE_WORD_SHARE)
+    names = {word for word in _topic_words(topic) if 0 < sum(word in s for s in said) <= limit}
+    last = lines[-1]
+    for _ in range(MAX_NAMED_LINES):
+        close = range(last + 1, min(len(segments), last + NAMED_GAP + 1))
+        last = max((n for n in close if said[n] & names), default=last)
+    return range(lines[0], last + 1)
+
+
 def _topic_lines(
     segments: list[dict], parts: list[range], chosen: list[int], scores: dict[int, int], topic: str
 ) -> list[tuple[range, int]]:
@@ -608,11 +633,7 @@ def _topic_lines(
         lines = range(first, last + 1)
         if not best & set(lines):
             continue
-        # A small core in a long part: the model also marked what only supports the topic.
-        # Then the core is what the user means.
-        core = range(min(best & set(lines)), max(best & set(lines)) + 1)
-        if len(lines) > LONG_PART and len(core) <= 0.7 * len(lines):
-            lines = core
+        lines = _exact_edges(segments, lines, best & set(lines), topic)
         inside = [n for n in chosen if set(parts[n]) & set(lines)]
         found.append((lines, max((scores[n] for n in inside), default=0)))
     return found
