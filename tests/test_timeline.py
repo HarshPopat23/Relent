@@ -18,7 +18,14 @@ from core.review import (
     make_clip_proposal,
     make_proposal,
 )
-from core.timeline import EditError, apply_op, new_timeline, output_captions, total_frames
+from core.timeline import (
+    EditError,
+    apply_op,
+    new_timeline,
+    output_captions,
+    split_caption,
+    total_frames,
+)
 from core.timeline_export import file_url, to_srt, to_xml
 from utils.ffmpeg import media_info, run_ffmpeg
 
@@ -574,9 +581,9 @@ def test_a_part_starts_where_it_makes_sense():
         "So she taught me.",
     ]
     lines = [{"start": i, "end": i + 1, "text": text} for i, text in enumerate(words)]
-    assert edit_chat._whole_story(range(3, 4), lines, 0) == range(1, 4)
-    assert edit_chat._whole_story(range(3, 4), lines, 3) == range(3, 4)
-    assert edit_chat._whole_story(range(1, 2), lines, 0) == range(1, 2)
+    assert edit_chat._whole_story(range(3, 4), lines, range(4)) == range(1, 4)
+    assert edit_chat._whole_story(range(3, 4), lines, range(3, 4)) == range(3, 4)
+    assert edit_chat._whole_story(range(1, 2), lines, range(4)) == range(1, 2)
 
 
 def test_bring_back_returns_the_whole_cut():
@@ -594,3 +601,58 @@ def test_the_ending_is_more_than_one_sentence(monkeypatch):
         range(0, 6),
         range(6, 12),
     ]
+
+
+def test_a_sentence_in_several_lines_stays_whole():
+    words = ["You can do it.", "J.K.", "Rowling.", "who wrote a book.", "It sold", "well.", "Next."]
+    lines = [{"start": i, "end": i + 1, "text": text} for i, text in enumerate(words)]
+    assert edit_chat._whole_story(range(3, 4), lines, range(7)) == range(1, 4)
+    assert edit_chat._whole_story(range(3, 5), lines, range(7)) == range(1, 6)
+
+
+def test_one_part_in_several_places_is_the_choice_of_the_user(monkeypatch):
+    long, lines = topic_model(monkeypatch, {"mother": 9, "country": 9})
+    edits, reply, _ = edit_chat.plan_edits("Cut the part about his family", long, lines)
+    assert [item["label"] for item in edits] == ["Maybe: cut line 6", "Maybe: cut line 16"]
+    assert not any(item["sure"] for item in edits) and "choose the right one" in reply
+    # These words ask for every place.
+    for request in ("Cut everything about his family", "Cut the parts about his family"):
+        edits, reply, _ = edit_chat.plan_edits(request, long, lines)
+        assert len(edits) == 2 and all(item["sure"] for item in edits) and not reply
+
+
+def test_what_was_cut_comes_back_without_doubt(monkeypatch):
+    # The model gives a low score, but the user cut exactly this part before.
+    long, lines = topic_model(monkeypatch, {"mother": 5, "4:30": 5, "picnic": 5})
+    cut = apply_op(long, {"type": "remove", **line_range(long, lines, 5, 8)})
+    edits, reply, _ = edit_chat.plan_edits("Bring back the part about his mother", cut, lines)
+    assert [(item["label"], item["sure"]) for item in edits] == [("Bring back lines 6 to 9", True)]
+    assert not reply
+
+
+def test_captions_for_editors_are_easy_to_read():
+    lines = [
+        {"start": 0.0, "end": 0.5, "text": "J.K."},
+        {"start": 0.5, "end": 1.1, "text": "Rowling."},
+        {"start": 2.4, "end": 4.0, "text": "Nobody wanted her book."},
+        {"start": 5.0, "end": 13.0, "text": "one two three four five six " * 5},
+    ]
+    blocks = to_srt(new_timeline(Fraction(30), 16), lines).strip().split("\n\n")
+    assert blocks[0].endswith("--> 00:00:01,100\nJ.K. Rowling.")
+    assert blocks[1].endswith("Nobody wanted her book.")
+    texts = [block.split("\n")[2:] for block in blocks]
+    assert len(blocks) == 4 and all(len(row) <= 42 for text in texts for row in text)
+    assert all(len(text) <= 2 for text in texts)
+    assert blocks[2].split(" --> ")[1][:12] == blocks[3].split("\n")[1][:12]
+    assert "--> 00:00:13,000" in blocks[3]
+
+
+@pytest.mark.parametrize(("width", "rows"), [(42, 2), (42, 1), (30, 1), (24, 1)])
+def test_no_caption_is_left_with_one_word(width, rows):
+    text = "Neither of her parents had gone to college, and they didn't have a lot of money."
+    parts = split_caption(text, width, rows)
+    assert " ".join(" ".join(parts).split()) == text
+    assert all(len(row) <= width for part in parts for row in part.split("\n"))
+    assert all(len(part.split("\n")) <= rows for part in parts)
+    assert min(map(len, parts)) > max(map(len, parts)) * 0.5
+    assert split_caption("", width) == [""] and split_caption("Hello.", width) == ["Hello."]

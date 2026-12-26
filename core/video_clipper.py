@@ -1,10 +1,9 @@
 import os
-import textwrap
 import uuid
 from fractions import Fraction
 from functools import lru_cache
 
-from core.timeline import output_captions
+from core.timeline import output_captions, split_caption
 from utils.ffmpeg import MediaError, frame_rate, run_ffmpeg
 
 CLIP_DIR = "clips"
@@ -251,7 +250,7 @@ def _caption_file(cues: list[dict], shape: str) -> str:
 
     events = []
     for cue in cues:
-        parts = textwrap.wrap(cue["text"], CAPTION_CHARACTERS[shape]) or [""]
+        parts = split_caption(cue["text"], CAPTION_CHARACTERS[shape])
         letters, start = sum(map(len, parts)) or 1, cue["start"]
         for part in parts:
             end = start + (cue["end"] - cue["start"]) * len(part) / letters

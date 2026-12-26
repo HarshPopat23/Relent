@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
-from core.timeline import output_captions, total_frames
+from core.timeline import output_captions, split_caption, total_frames
 
 
 def file_url(path: str) -> str:
@@ -223,8 +223,38 @@ def _srt_time(value: float) -> str:
     return f"{hours:02}:{minutes:02}:{whole:02},{rest:03}"
 
 
+SRT_LINE, SRT_LINES = 42, 2
+# A caption on the screen for less than this is a flash that nobody can read.
+SHORT_CUE_SECONDS = 1.0
+
+
+def _readable(cues: list[dict]) -> list[dict]:
+    """Join captions that only flash, and split long ones. Times inside a line are estimated."""
+    joined: list[dict] = []
+    for cue in cues:
+        last = joined[-1] if joined else None
+        if (
+            last
+            and last["end"] - last["start"] < SHORT_CUE_SECONDS
+            and 0 <= cue["start"] - last["end"] <= SHORT_CUE_SECONDS
+            and len(last["text"]) + 1 + len(cue["text"]) <= SRT_LINE * SRT_LINES
+        ):
+            joined[-1] = {**last, "end": cue["end"], "text": f"{last['text']} {cue['text']}"}
+        else:
+            joined.append(cue)
+    result = []
+    for cue in joined:
+        parts = split_caption(cue["text"], SRT_LINE, SRT_LINES)
+        letters, start = sum(map(len, parts)) or 1, cue["start"]
+        for part in parts:
+            end = start + (cue["end"] - cue["start"]) * len(part) / letters
+            result.append({"start": start, "end": end, "text": part})
+            start = end
+    return result
+
+
 def to_srt(timeline: dict, lines: list[dict]) -> str:
     return "\n".join(
         f"{number}\n{_srt_time(cue['start'])} --> {_srt_time(cue['end'])}\n{cue['text']}\n"
-        for number, cue in enumerate(output_captions(timeline, lines), start=1)
+        for number, cue in enumerate(_readable(output_captions(timeline, lines)), start=1)
     )

@@ -21,6 +21,14 @@ function sentenceRange(change, segments, kept) {
   };
 }
 
+// "Keep" on a cut could mean "keep these words", so every button says what it does to the video.
+function choiceWords(change) {
+  if (change.op?.type === 'remove') return ['Cut it', 'Do not cut'];
+  if (change.op?.type === 'add') return ['Bring it back', 'Leave it out'];
+  if (change.op?.type === 'keep_part') return ['Keep', 'Leave out'];
+  return ['Do it', 'Do not do it'];
+}
+
 export default function ReviewPanel({
   proposal,
   timeline,
@@ -48,6 +56,7 @@ export default function ReviewPanel({
   const changes = proposal.changes || [];
   const keptLines = new Set(changes.filter((c) => c.accepted).flatMap((c) => c.added || []));
   const keptCount = changes.filter((c) => c.accepted).length;
+  const isClip = changes.every((c) => c.op?.type === 'keep_part');
   const stale = proposal.revision !== revision;
   const anyWarning = changes.some((c) => (c.warnings || []).length > 0);
   const displaySeconds =
@@ -84,11 +93,13 @@ export default function ReviewPanel({
       <div className="review-head">
         <h3>{proposal.title}</h3>
         <p className="hint" aria-live="polite">
-          {keptCount} of {changes.length} passages, {displaySeconds} seconds
+          {isClip
+            ? `${keptCount} of ${changes.length} passages, ${displaySeconds} seconds`
+            : `${keptCount} of ${changes.length} changes chosen, video length ${clock(displaySeconds)}`}
         </p>
         {proposal.reply && (
           <p className="review-reply">
-            <span className="review-tag">Model reply</span> {proposal.reply}
+            <span className="review-tag">Relent</span> {proposal.reply}
           </p>
         )}
       </div>
@@ -113,10 +124,10 @@ export default function ReviewPanel({
 
       <div className="review-bulk">
         <button type="button" className="button quiet tl-btn" disabled={busy} onClick={() => onToggleAll(true)}>
-          Keep all
+          {isClip ? 'Keep all' : 'Choose all'}
         </button>
         <button type="button" className="button quiet tl-btn" disabled={busy} onClick={() => onToggleAll(false)}>
-          Leave out all
+          {isClip ? 'Leave out all' : 'Choose none'}
         </button>
       </div>
 
@@ -187,7 +198,7 @@ export default function ReviewPanel({
                   disabled={busy}
                   onClick={() => onToggle(change.id, true)}
                 >
-                  Keep
+                  {choiceWords(change)[0]}
                 </button>
                 <button
                   type="button"
@@ -196,7 +207,7 @@ export default function ReviewPanel({
                   disabled={busy}
                   onClick={() => onToggle(change.id, false)}
                 >
-                  Leave out
+                  {choiceWords(change)[1]}
                 </button>
                 <button
                   type="button"

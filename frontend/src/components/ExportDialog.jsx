@@ -124,7 +124,7 @@ export default function ExportDialog({ open, projectId, timeline, onClose, retur
           <ol>
             <li className="hint">Premiere Pro: File, Import, choose the XML.</li>
             <li className="hint">DaVinci Resolve: File, Import, Timeline, choose the FCPXML file.</li>
-            <li className="hint">Captions: import the SRT, go to the start of the timeline, then drag it above the video.</li>
+            <li className="hint">Captions in DaVinci Resolve: drag the SRT into the Media Pool, right-click it, then choose Insert Selected Subtitles to, Timeline Using Timecode. In Premiere Pro, import the SRT and drag it above the video.</li>
           </ol>
           <p className="hint">
             Keep the original video where it is. If the program cannot find it, choose the folder yourself.

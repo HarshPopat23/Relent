@@ -361,6 +361,9 @@ Answer true only when this part itself clearly talks about the topic.
 When the topic names several people or things, one of them is enough.
 Answer false when it only shares a word or the general mood with the topic."""
 PLACE_LINES = 20
+# Two places with more lines than this between them are two different parts.
+PLACE_GAP = 5
+_ONE_PART = _words(r"\bthe\s+(?:part|section|bit|moment|scene|story|piece)\b(?!\s*,)")
 # An opening or an ending is at least this long. One last sentence is not an ending.
 MIN_PLACE_SECONDS = 12
 # "So she decided ..." does not say who she is, so the line before it belongs to the story.
@@ -419,15 +422,33 @@ def _place_ranges(topic_or_request: str, lines: list[dict]) -> list[range]:
     return ranges
 
 
-def _whole_story(part: range, lines: list[dict], area_start: int) -> range:
-    """Start up to three lines earlier when the first line only makes sense with the one before."""
-    first = part[0]
-    while first > max(area_start, part[0] - 3):
-        text = lines[first]["text"].strip()
-        if not (_POINTS_BACK.search(text) or _LOST_START.search(text)):
-            break
+def _same_sentence(before: str, after: str) -> bool:
+    """The transcript can break one sentence into lines: "J.K." / "Rowling." / "who wrote ..."."""
+    initials = re.search(r"\b[A-Z]\.$", before)
+    return bool(after[:1].islower() or before[-1:].isalnum() or before.endswith(",") or initials)
+
+
+def _whole_story(part: range, lines: list[dict], area: range) -> range:
+    """Up to three more lines on each side when a line only makes sense with the one next to it."""
+
+    def text(number: int) -> str:
+        return lines[number]["text"].strip()
+
+    # Without punctuation nobody can see where a sentence ends.
+    marked = sum(line["text"].strip()[-1:] in ".?!" for line in lines) >= len(lines) * 0.3
+
+    first, last = part[0], part[-1]
+    while first > max(area[0], part[0] - 3) and (
+        _POINTS_BACK.search(text(first))
+        or _LOST_START.search(text(first))
+        or (marked and _same_sentence(text(first - 1), text(first)))
+    ):
         first -= 1
-    return range(first, part[-1] + 1)
+    while (
+        marked and last < min(area[-1], part[-1] + 3) and _same_sentence(text(last), text(last + 1))
+    ):
+        last += 1
+    return range(first, last + 1)
 
 
 def _missing_part(part: range, missing: list[int]) -> range | None:
@@ -480,18 +501,30 @@ def _plan_topic(
         except ReelSelectionError as exc:
             return [], str(exc)
         found = []
+        area_lines = range(offset, offset + len(area))
         for part, score, sure in hits:
             if not _is_about(text, " ".join(area[i]["text"].strip() for i in part)):
                 continue
-            part = _whole_story(range(part[0] + offset, part[-1] + offset + 1), lines, offset)
+            part = _whole_story(range(part[0] + offset, part[-1] + offset + 1), lines, area_lines)
             if found and part[0] <= found[-1][0][-1] < part[-1]:
                 part = range(found[-1][0][-1] + 1, part[-1] + 1)
             found.append((part, score, sure))
+        chosen = [part for part, _, sure in found if sure]
+        far_apart = any(b[0] - a[-1] > PLACE_GAP for a, b in zip(chosen, chosen[1:], strict=False))
+        if action == "remove_lines" and far_apart and _ONE_PART.search(request):
+            # "The part" is one part. When several places fit, only the user knows which one.
+            found = [(part, score, False) for part, score, _ in found]
     if found and action == "add_lines":
         kept = set(heard(timeline, lines))
         missing = [number for number in range(len(lines)) if number not in kept]
-        back = [(_missing_part(part, missing), score, sure) for part, score, sure in found]
-        found = list({part: (part, *rest) for part, *rest in back if part}.values())
+        back = {}
+        for part, score, sure in found:
+            part = _missing_part(part, missing)
+            if part:
+                # It is exactly what was cut before, so there is no doubt what to bring back.
+                whole = part[0] - 1 not in missing and part[-1] + 1 not in missing
+                back[part] = (part, None if whole else score, sure or whole)
+        found = list(back.values())
         if not found:
             return [], f"The part about “{text}” is already in your edit."
     if not found:
@@ -502,7 +535,11 @@ def _plan_topic(
         return f"line {first}" if first == last else f"lines {first} to {last}"
 
     def reason(score: int | None) -> str:
-        return "You asked for it." if score is None else f"Scored {score} out of 10 for “{text}”"
+        if score is None:
+            return "You asked for it."
+        if score < 4:
+            return f"It uses some of the words of “{text}”"
+        return f"Scored {score} out of 10 for “{text}”"
 
     places = [line_range(timeline, lines, part[0], part[-1]) for part, _, _ in found]
     # Never choose a doubtful cut for the user. Show it, and let the user listen and decide.
@@ -512,8 +549,8 @@ def _plan_topic(
     reply = ""
     if unsure:
         reply = (
-            "I am not sure about every part here. The ones that start with “Maybe” are not "
-            "chosen yet. Press Listen, then Keep the right one."
+            "I am not sure which part you mean. The ones that start with “Maybe” are not "
+            "chosen yet. Press Listen, then choose the right one."
         )
     if action == "keep_only_lines":
         plural = "s" if len(found) > 1 else ""

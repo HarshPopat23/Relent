@@ -4,6 +4,7 @@ Every change, by hand or by the AI, goes through apply_op. It returns a new time
 changes the one it was given, so undo is only a matter of keeping the old one.
 """
 
+import textwrap
 from copy import deepcopy
 from fractions import Fraction
 
@@ -209,3 +210,25 @@ def output_captions(timeline: dict, lines: list[dict]) -> list[dict]:
                 )
         position += clip["out"] - clip["in"]
     return cues
+
+
+def split_caption(text: str, width: int, rows: int = 1) -> list[str]:
+    """Split text into captions of about equal length, so no single word is left for the last one.
+
+    Each caption has at most this many rows of this width. Rows are separated by a line break.
+    """
+    words = text.split()
+    if not words:
+        return [""]
+    count = -(-len(" ".join(words)) // (width * rows))
+    while True:
+        share = len(" ".join(words)) / count
+        parts: list[list[str]] = [[] for _ in range(count)]
+        position = 0
+        for word in words:
+            parts[min(count - 1, int((position + len(word) / 2) / share))].append(word)
+            position += len(word) + 1
+        wrapped = [textwrap.wrap(" ".join(part), width) for part in parts if part]
+        if all(len(lines) <= rows for lines in wrapped) or count >= len(words):
+            return ["\n".join(lines) for lines in wrapped]
+        count += 1
