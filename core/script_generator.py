@@ -142,6 +142,8 @@ Respond with ONLY a JSON object with the passage IDs, best first, nothing else:
 # of 4,096 tokens, together with the instructions and the answer.
 MAX_SCORING_CHARACTERS = 10500
 MAX_FINALISTS = 10
+# More lines than this for one topic are worth a closer look.
+LONG_PART = 10
 MAX_CONTENDERS = 40
 
 # How much over the requested duration we allow before we stop adding segments.
@@ -606,6 +608,11 @@ def _topic_lines(
         lines = range(first, last + 1)
         if not best & set(lines):
             continue
+        # A small core in a long part: the model also marked what only supports the topic.
+        # Then the core is what the user means.
+        core = range(min(best & set(lines)), max(best & set(lines)) + 1)
+        if len(lines) > LONG_PART and len(core) <= 0.7 * len(lines):
+            lines = core
         inside = [n for n in chosen if set(parts[n]) & set(lines)]
         found.append((lines, max((scores[n] for n in inside), default=0)))
     return found

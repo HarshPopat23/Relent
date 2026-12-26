@@ -57,7 +57,7 @@ def download_youtube_video(url: str, details: dict | None = None) -> str:
 
     ydl_opts = {
         # Up to 1080p, and H.264 when there is one: every computer and every editor can read it.
-        # A 4K AV1 file is slow, needs a lot of memory, and the finished video is 1080p anyway.
+        # A 4K AV1 file is slow, needs a lot of memory, and short videos are watched in 1080p.
         "format": (
             "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/"
             "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"

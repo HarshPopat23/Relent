@@ -7,6 +7,7 @@ import tempfile
 from fractions import Fraction
 from pathlib import Path
 
+from core import saliency, speaker
 from core.llm import chat
 from utils.ffmpeg import (
     MediaError,
@@ -143,8 +144,8 @@ def look(video_path: str, length: float, report, describe: bool = True) -> list[
     return results
 
 
-def _people(image) -> list[tuple[float, float]]:
-    """Left and right edge (0 to 1) of each clear face, biggest first."""
+def _faces(image) -> list[tuple[float, float, float, float]]:
+    """Left, top, right and bottom edge in pixels of each clear face, biggest first."""
     import cv2
 
     height, width = image.shape[:2]
@@ -152,7 +153,41 @@ def _people(image) -> list[tuple[float, float]]:
     _, faces = finder.detect(image)
     faces = [] if faces is None else sorted(faces, key=lambda face: -face[2] * face[3])
     faces = [face for face in faces if face[3] / height >= MIN_FACE_HEIGHT]
-    return [(float(face[0] / width), float((face[0] + face[2]) / width)) for face in faces]
+    return [
+        tuple(map(float, (face[0], face[1], face[0] + face[2], face[1] + face[3])))
+        for face in faces
+    ]
+
+
+def _people(image) -> list[tuple[float, float]]:
+    """Left and right edge (0 to 1) of each clear face, biggest first."""
+    width = image.shape[1]
+    return [(left / width, right / width) for left, _, right, _ in _faces(image)]
+
+
+def _apart(faces: list[tuple[float, float]], width: float) -> bool:
+    """True when several people of similar size do not fit into the crop together."""
+    big = [face for face in faces if face[1] - face[0] >= 0.6 * (faces[0][1] - faces[0][0])]
+    if len(big) < 2:
+        return False
+    return max(right for _, right in big) - min(left for left, _ in big) > width * 0.92
+
+
+def _follow_speaker(video_path: str, start: float, seconds: float, size) -> list | None:
+    """The place of the speaker in one shot, or None. This must never stop a render."""
+    try:
+        view = f"scale={size[0]}:{size[1]}"
+        frames = int(seconds * speaker.FPS)
+        rate = Fraction(speaker.FPS)
+        sound = speaker.read_sound(video_path, start, seconds)
+        if not len(sound):
+            return None
+        return speaker.follow(
+            lambda: _pictures(video_path, start, rate, frames, view, size), sound, _faces
+        )
+    except Exception as exc:
+        print(f"Could not find the speaker: {exc}")
+        return None
 
 
 def _center(faces: list[tuple[float, float]], width: float) -> tuple[float, float] | None:
@@ -247,7 +282,8 @@ def _shot_edges(small: list, rate: Fraction) -> list[int]:
 def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tuple[int, float]]]:
     """For each piece: (first frame in the piece, crop center), one for each camera shot.
 
-    The crop moves only where the picture changes anyway, so it never slides during a shot.
+    The crop moves only where the picture changes anyway, or where another person starts to speak.
+    It never slides during a shot.
     """
     rate = Fraction(timeline["rate"])
     info = media_info(video_path)
@@ -269,10 +305,14 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
             for picture in _pictures(video_path, start, rate, frames, "scale=32:18", (32, 18))
         ]
         view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
-        places = [
-            _center(_people(picture), crop_width)
-            for picture in _pictures(video_path, start, rate, frames, view, size)
-        ]
+        places, rivals, looks = [], [], []
+        for index, picture in enumerate(_pictures(video_path, start, rate, frames, view, size)):
+            people = _people(picture)
+            places.append(_center(people, crop_width))
+            rivals.append(_apart(people, crop_width))
+            # One picture a second is enough to see where people look.
+            empty = not people and index % 4 == 0 and crop_width < 1
+            looks.append(saliency.columns(picture) if empty else None)
         steps = []
         edges = _shot_edges(small, rate)
         for first, last in zip(edges, [*edges[1:], frames], strict=True):
@@ -283,9 +323,24 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
                 inside = [p for i, p in enumerate(places) if first <= i * every < last]
             found = [place for place in inside if place is not None]
             enough = found and len(found) * 5 >= len(inside)
-            center = _best_place(found, crop_width) if enough else 0.5
-            if not steps or abs(center - steps[-1][1]) >= 0.02:
-                steps.append((first, round(center, 4)))
+            shot = range(-(-first // every), -(-last // every))
+            talks = None
+            if sum(rivals[i] for i in shot if i < len(rivals)) * 2 > len(shot):
+                if report:
+                    report("Finding out who is speaking", 0.05 + 0.35 * last / frames)
+                talks = _follow_speaker(
+                    video_path, start + float(first / rate), float((last - first) / rate), size
+                )
+            if talks:
+                moves = [(first + round(second * rate), center) for second, center in talks]
+            elif enough:
+                moves = [(first, _best_place(found, crop_width))]
+            else:
+                seen = [looks[i] for i in shot if i < len(looks) and looks[i] is not None]
+                moves = [(first, saliency.best_place(seen, crop_width))]
+            for frame, center in moves:
+                if not steps or abs(center - steps[-1][1]) >= 0.02:
+                    steps.append((frame, round(center, 4)))
         result.append(steps)
     return result
 
