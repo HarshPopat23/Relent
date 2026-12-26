@@ -1,10 +1,13 @@
 import asyncio
 import os
 import re
+import shutil
+import subprocess
 import sys
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 # Ensure UTF-8 output on Windows consoles
@@ -62,11 +65,12 @@ from core.timeline import (
     total_frames,
 )
 from core.timeline import seconds as timeline_seconds
+from core.timeline_export import to_srt, to_xml
 from core.transcriber import SPEECH_MODEL
 from core.video_clipper import REEL_DIR, kept_ranges, render_timeline
 from main import run_pipeline
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
-from utils.ffmpeg import frame_rate, media_info
+from utils.ffmpeg import ffmpeg_path, frame_rate, media_info, run_ffmpeg
 from utils.youtube import youtube_url
 
 PROJECT_ID_RE = re.compile(r"^[a-z0-9]{1,40}$")
@@ -893,6 +897,160 @@ async def api_project_edit_request(request: Request):
     return JSONResponse({"job_id": job_id}, status_code=202)
 
 
+def _safe_filename(name: str, ext: str) -> str:
+    """Safe ASCII download filename: letters, digits, space, dash, underscore, max 80 chars."""
+    cleaned = str(name).replace("..", "")
+    ascii_only = re.sub(r"[^A-Za-z0-9 _-]+", "", cleaned).strip(" ._")[:80]
+    return f"{ascii_only or 'relent-export'}{ext}"
+
+
+def _content_disposition(name: str, ext: str) -> str:
+    ascii_name = _safe_filename(name, ext)
+    utf8_clean = re.sub(r'[\\/"\r\n]+', "", str(name).replace("..", "")).strip()[:80]
+    utf8_name = quote(f"{utf8_clean or 'relent-export'}{ext}")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+
+
+def _export_video_path(project: dict) -> str | None:
+    result = project.get("result") or {}
+    editing_copy = result.get("editing_copy_path")
+    if editing_copy and os.path.isfile(editing_copy):
+        return editing_copy
+    video_path = project.get("video_path")
+    if video_path and os.path.isfile(video_path):
+        return video_path
+    return None
+
+
+def _probe_export_warnings(video_path: str) -> dict:
+    """Inspect container, codec, and frame-rate constancy without returning any disk paths."""
+    warnings_list: list[str] = []
+    suffix = Path(video_path).suffix.lower().lstrip(".")
+    codec = ""
+    variable_fps = False
+
+    try:
+        details = subprocess.run(
+            [ffmpeg_path(), "-hide_banner", "-nostdin", "-i", video_path],
+            capture_output=True,
+        ).stderr.decode("utf-8", "replace")
+        match = re.search(r"Video:\s*([A-Za-z0-9_]+)", details)
+        if match:
+            codec = match.group(1).lower()
+    except Exception:
+        pass
+
+    if suffix in {"webm", "mkv"} or codec in {"vp9", "av1"}:
+        warnings_list.append("Some editors cannot open this file. Make an editing copy first.")
+
+    # Compare r_frame_rate and avg_frame_rate via ffprobe when available.
+    try:
+        ffprobe_bin = shutil.which("ffprobe")
+        if ffprobe_bin:
+            out = subprocess.check_output(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=r_frame_rate,avg_frame_rate",
+                    "-of",
+                    "csv=p=0",
+                    video_path,
+                ],
+                stderr=subprocess.DEVNULL,
+            ).decode("utf-8", "replace")
+            parts = [p.strip() for p in out.strip().splitlines()[0].split(",") if p.strip()]
+            if len(parts) == 2 and "/" in parts[0] and "/" in parts[1]:
+                r_fps = float(Fraction(parts[0]))
+                a_fps = float(Fraction(parts[1]))
+                if r_fps > 0 and a_fps > 0 and abs(r_fps - a_fps) / max(r_fps, a_fps) > 0.01:
+                    variable_fps = True
+                    warnings_list.append(
+                        "The frame rate of this video changes. "
+                        "Cuts can be off by a few frames in the editor."
+                    )
+    except Exception:
+        pass
+
+    return {
+        "warnings": warnings_list,
+        "needs_editing_copy": bool(warnings_list),
+        "container": suffix,
+        "codec": codec,
+        "variable_fps": variable_fps,
+    }
+
+
+async def api_export_xml(request: Request):
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    video_path = _export_video_path(project)
+    if not video_path:
+        return JSONResponse({"error": "The original video was moved or deleted."}, status_code=409)
+    info = media_info(video_path)
+    media = {
+        "path": str(Path(video_path).resolve()),
+        "width": info["width"],
+        "height": info["height"],
+        "channels": info["channels"],
+    }
+    xml_bytes = to_xml(project["name"], project["timeline"], media)
+    return Response(
+        content=xml_bytes,
+        media_type="application/xml; charset=utf-8",
+        headers={"Content-Disposition": _content_disposition(project["name"], ".xml")},
+    )
+
+
+async def api_export_srt(request: Request):
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    lines = (project.get("result") or {}).get("segments", [])
+    srt_text = to_srt(project["timeline"], lines)
+    return Response(
+        content=srt_text.encode("utf-8"),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": _content_disposition(project["name"], ".srt")},
+    )
+
+
+async def api_export_check(request: Request):
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    video_path = _export_video_path(project)
+    if not video_path:
+        return JSONResponse({"error": "The original video was moved or deleted."}, status_code=409)
+    report = _probe_export_warnings(video_path)
+    editing_copy = (project.get("result") or {}).get("editing_copy_path")
+    report["has_editing_copy"] = bool(editing_copy and os.path.isfile(editing_copy))
+    return JSONResponse(report)
+
+
+async def api_export_editing_copy(request: Request):
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    video_path = project.get("video_path")
+    if not video_path or not os.path.isfile(video_path):
+        return JSONResponse({"error": "The original video was moved or deleted."}, status_code=409)
+    Path(DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
+    needed = max(50 * 1024 * 1024, os.path.getsize(video_path) * 2)
+    free = shutil.disk_usage(DOWNLOAD_DIR).free
+    if free < needed:
+        return JSONResponse(
+            {"error": "Not enough free disk space to make an editing copy."}, status_code=507
+        )
+    runner: JobRunner = request.app.state.runner
+    job_id = runner.start("editing_copy", {}, project_id=project["id"])
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
 async def api_project_reel(request: Request):
     project_id = request.path_params.get("id", "")
     if not _valid_id(project_id):
@@ -1257,11 +1415,61 @@ def _make_handlers(store: Store) -> dict:
         store.set_proposal(project_id, proposal)
         return {"project_id": project_id, "proposal_id": proposal["id"], "reply": reply}
 
+    def handle_editing_copy(job: dict, report) -> dict:
+        project_id = job.get("project_id")
+        if not project_id or not _valid_id(project_id):
+            raise ValueError("Project not found.")
+        project = store.project(project_id)
+        if not project or not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        source = project.get("video_path")
+        if not source or not os.path.isfile(source):
+            raise ValueError("The original video was moved or deleted.")
+        timeline = project["timeline"]
+        rate = Fraction(timeline["rate"])
+        frames = timeline["length"]
+        Path(DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
+        out_path = str(Path(DOWNLOAD_DIR) / f"editing_copy_{uuid4().hex}.mp4")
+        report("Making editing copy", 0.3)
+        run_ffmpeg(
+            [
+                "-i",
+                source,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-vf",
+                f"fps={rate}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                out_path,
+            ],
+            "Could not make an editing copy.",
+        )
+        latest = dict((store.project(project_id) or {}).get("result") or {})
+        latest["editing_copy_path"] = out_path
+        store.save_result(project_id, latest)
+        return {"project_id": project_id, "has_editing_copy": True}
+
     return {
         "process": handle_process,
         "clip": handle_clip,
         "render": handle_render,
         "edit": handle_edit,
+        "editing_copy": handle_editing_copy,
     }
 
 
@@ -1306,6 +1514,10 @@ def create_app(
         Route("/api/projects/{id}/proposal/apply", api_project_apply_proposal, methods=["POST"]),
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
         Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
+        Route("/api/projects/{id}/export/timeline.xml", api_export_xml, methods=["GET"]),
+        Route("/api/projects/{id}/export/captions.srt", api_export_srt, methods=["GET"]),
+        Route("/api/projects/{id}/export/check", api_export_check, methods=["GET"]),
+        Route("/api/projects/{id}/export/editing-copy", api_export_editing_copy, methods=["POST"]),
         Route("/api/projects/{id}/download/{format}", api_project_download, methods=["GET"]),
         Route("/api/media/{folder}/{filename}", api_serve_media, methods=["GET"]),
     ]

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Download, Send } from 'lucide-react';
+import ExportDialog from './ExportDialog';
 import ReviewPanel from './ReviewPanel';
 
 const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minutes', '3 minute']];
@@ -29,9 +30,12 @@ function ClipTab({
   onApplyProposal,
   onDiscardProposal,
   onAskAgain,
+  projectId,
 }) {
   const [topic, setTopic] = useState('');
   const [length, setLength] = useState('1 minute');
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportBtnRef = useRef(null);
   const submit = (event) => {
     event.preventDefault();
     if (topic.trim() && !busy) onMake(`${length} clip about ${topic.trim()}`);
@@ -84,9 +88,28 @@ function ClipTab({
         <button className="button" disabled={!topic.trim() || busy}>{busy ? 'Working' : 'Make the clip'}</button>
       </form>
       {hasTimeline && (
-        <button type="button" className="button quiet" disabled={busy} onClick={onRender}>
-          Make video
-        </button>
+        <div className="clip-actions">
+          <button type="button" className="button quiet" disabled={busy} onClick={onRender}>
+            Make video
+          </button>
+          <button
+            ref={exportBtnRef}
+            type="button"
+            className="button quiet"
+            onClick={() => setExportOpen(true)}
+          >
+            Export for an editor
+          </button>
+        </div>
+      )}
+      {hasTimeline && projectId && (
+        <ExportDialog
+          open={exportOpen}
+          projectId={projectId}
+          timeline={timeline}
+          onClose={() => setExportOpen(false)}
+          returnFocusRef={exportBtnRef}
+        />
       )}
       <div aria-live="polite">
         {busy && (
@@ -282,7 +305,7 @@ export default function SidePanel(props) {
           <button key={name} id={`tab-${name}`} type="button" role="tab" aria-selected={tab === name} aria-controls={`panel-${name}`} tabIndex={tab === name ? 0 : -1} onClick={() => setTab(name)}>{label}</button>
         ))}
       </div>
-      <div id="panel-clip" role="tabpanel" aria-labelledby="tab-clip" className="body" hidden={tab !== 'clip'}><ClipTab {...props.clip} /></div>
+      <div id="panel-clip" role="tabpanel" aria-labelledby="tab-clip" className="body" hidden={tab !== 'clip'}><ClipTab {...props.clip} projectId={props.result?.id} /></div>
       <div id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" className="body" hidden={tab !== 'edit'}><EditTab {...props.edit} /></div>
       <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" className="body" hidden={tab !== 'ask'}><AskTab {...props.ask} /></div>
       <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" className="body" hidden={tab !== 'notes'}><NotesTab result={props.result} /></div>

@@ -105,6 +105,18 @@ Lists, saves, or restores named timeline versions. Restoring is a normal undoabl
 ### `POST /api/projects/{id}/render`
 Queues a background `render` job that calls `render_timeline` with the saved timeline and appends the finished video (with its `revision`) to the project's `clips`.
 
+### `GET /api/projects/{id}/export/timeline.xml`
+Downloads FCP7 XML (`xmeml` v4) for Premiere Pro and DaVinci Resolve using the project's saved timeline and absolute media path (or editing copy if created). Returns `409` if the source video is missing.
+
+### `GET /api/projects/{id}/export/captions.srt`
+Downloads UTF-8 SRT captions aligned to the saved timeline.
+
+### `GET /api/projects/{id}/export/check`
+Returns pre-export warnings (e.g., WebM/MKV/VP9/AV1 or variable frame rate) without exposing disk paths.
+
+### `POST /api/projects/{id}/export/editing-copy`
+Queues a background `editing_copy` job that creates a constant-frame-rate H.264/AAC MP4 in `downloads/` (never modifying the original) and links it to the project for XML export.
+
 ### `GET /api/projects/{id}/download/{format}`
 Exports the project report as `pdf`, `markdown`, `summary`, or `transcript`.
 
