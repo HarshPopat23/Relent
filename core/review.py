@@ -7,11 +7,24 @@ from core.passages import _FINISHED, _LEADS_ON, _LOST_START
 from core.timeline import EditError, apply_op, frame, spoken_lines, total_frames
 
 # A cut sentence that limits, corrects or takes back what was said just before it.
-_LIMITS = re.compile(
-    r"^(?:well,?\s+|and\s+|so\s+)?(?:but\b|(?:only\s+)?(?:if|when)\s.*,\s*(?:i\s+mean|of\s+course)\W*$|"
+LIMITS = re.compile(
+    r"^(?:well,?\s+|and\s+|so\s+)?(?:but\s+(?:[\w\u2019']+\s+){0,2}(?:only|not|never|if|when|unless|sometimes|"
+    r"\w+n[\u2019']t|that[\u2019']?s|it[\u2019']?s|that|it)\b|(?:only\s+)?(?:if|when)\s.*,\s*(?:i\s+mean|of\s+course)\W*$|"
     r"only\s+(?:if|when|for)\b|unless\b|except\b|although\b|however\b|"
     r"as\s+long\s+as\b|provided\b|if\s+(?:he|she|they|it|you|we)\s.*\bfirst\W*$|"
     r"(?:it|that|this)\s+only\b)",
+    re.IGNORECASE,
+)
+# "I'm not saying it is always bad": this limits a claim wherever the sentence starts.
+NOT_SAYING = re.compile(
+    r"\bi(?:[\u2019']m|\s+am)\s+not\s+(?:saying|suggesting)\b|\b(?:do\s+not|don[\u2019']t)\s+get\s+me\s+wrong\b|"
+    r"\b(?:that|this|it)\s+does(?:n[\u2019']t|\s+not)\s+mean\b",
+    re.IGNORECASE,
+)
+# Any word that can limit a claim. Much too wide for a warning, but enough to ask a model.
+CUES = re.compile(
+    r"\b(?:but|if|unless|except|only|not|never|no|sometimes|always|although|however|actually|"
+    r"wrong|true|\w+n[\u2019']t)\b",
     re.IGNORECASE,
 )
 TAKES_BACK = re.compile(
@@ -23,15 +36,15 @@ TAKES_BACK = re.compile(
     re.IGNORECASE,
 )
 # "Never." means nothing without the question before it.
-_SHORT_ANSWER = re.compile(
+SHORT_ANSWER = re.compile(
     r"^(?:yes|yeah|yep|no|nope|never|not|absolutely|definitely|of\s+course|exactly|sure|maybe|"
     r"probably|certainly)\b",
     re.IGNORECASE,
 )
-SHORT_ANSWER_WORDS = 7
+ANSWER_WORDS = 7
 # "My father always told me." The next sentence is not the opinion of the speaker.
-_OTHER_VOICE = re.compile(
-    r"^(?!.*\bI\s+(?:say|said|tell|told|think|wrote)\b).*\b(?:says?|said|saying|tells?|told|telling|"
+OTHER_VOICE = re.compile(
+    r"^(?!.*\bI\s+(?:say|said|tell|told|think|wrote)\b)(?!.*\b(?:think|tell|talk)s?\s+(?:about|of)\b).*\b(?:says?|said|saying|tells?|told|telling|"
     r"claims?|claimed|thinks?|wrote|his\s+words|her\s+words|their\s+words)"
     r"(?:\s+(?!not\b)[\w\u2019']+){0,4}\s*[.:,]?$",
     re.IGNORECASE,
@@ -43,6 +56,13 @@ _GOES_ON = re.compile(
     r"i(?:[\u2019']m|\s+am)\s+not\s+saying)\b",
     re.IGNORECASE,
 )
+_NEEDS_BEFORE = re.compile(
+    r"^(?:because|which|otherwise|that'?s\s+why|that\s+is\s+why|"
+    r"(?:none|some|all|both|each)\s+of\s+(?:this|that|these|those|them))\b",
+    re.IGNORECASE,
+)
+# "Right?" and "Okay?" are not real questions.
+QUESTION_WORDS = 3
 # How far behind the end of a kept part a correction can be.
 CORRECTION_LINES = 3
 PAD_SECONDS = 0.15
@@ -63,19 +83,27 @@ def line_range(timeline: dict, lines: list[dict], first: int, last: int) -> dict
     return {"in": low, "out": high}
 
 
+def is_question(text: str) -> bool:
+    """A question that needs an answer. "It is easy, right?" does not."""
+    text = text.strip()
+    tag = re.search(r"[\s,](?:right|okay|ok|you\s+know|yeah|huh)\?$", text, re.IGNORECASE)
+    return text.endswith("?") and not tag and len(text.split()) >= QUESTION_WORDS
+
+
 def heard(timeline: dict, lines: list[dict]) -> list[int]:
     """The lines that are mostly heard in the edit, in the order of the edit."""
     return [entry["line"] for entry in spoken_lines(timeline, lines)]
 
 
-def _correction(left: int, kept: set[int], lines: list[dict]) -> list[str]:
+def _correction(left: int, kept: set[int], lines: list[dict]) -> list[tuple[int, str]]:
     """The cut sentence soon after this line that limits it or takes it back."""
     for number in range(left + 1, min(len(lines), left + 1 + CORRECTION_LINES)):
         if number in kept:
             break
         text = lines[number]["text"].strip()
-        if (number == left + 1 and _LIMITS.search(text)) or TAKES_BACK.search(text):
-            return [f"A cut sentence may change the meaning: “{text}”"]
+        limits = number == left + 1 and LIMITS.search(text)
+        if limits or TAKES_BACK.search(text) or NOT_SAYING.search(text):
+            return [(number, f"A cut sentence may change the meaning: “{text}”")]
     return []
 
 
@@ -86,6 +114,13 @@ def warnings(
 
     also_kept: lines that other parts of the same clip keep.
     """
+    return [text for _, text in word_checks(before, after, lines, also_kept)]
+
+
+def word_checks(
+    before: list[int], after: list[int], lines: list[dict], also_kept: set[int] | None = None
+) -> list[tuple[int, str]]:
+    """The same as warnings(), each with the cut line that would solve it."""
     found = []
     joins = [(None, after[0])] if after else []
     joins += [(a, b) for a, b in zip(after, after[1:], strict=False) if b != a + 1]
@@ -95,19 +130,30 @@ def warnings(
     for left, right in joins:
         if (left, right) in old:
             continue
-        if right and right - 1 not in kept and _LOST_START.search(lines[right]["text"].strip()):
-            found.append(f"Starts in the middle of a thought: “{lines[right]['text'].strip()}”")
+        # After a cut, "but" and "then" are only a small jump. At the start of a clip they are odd.
+        opens = _LOST_START if left is None else _NEEDS_BEFORE
+        if right and right - 1 not in kept and opens.search(lines[right]["text"].strip()):
+            found.append(
+                (right - 1, f"Starts in the middle of a thought: “{lines[right]['text'].strip()}”")
+            )
         if right and right - 1 not in kept:
             lost, now = lines[right - 1]["text"].strip(), lines[right]["text"].strip()
-            answer = _SHORT_ANSWER.search(now) and len(now.split()) <= SHORT_ANSWER_WORDS
+            answer = SHORT_ANSWER.search(now) and len(now.split()) <= ANSWER_WORDS
             if lost.endswith("?") and answer:
-                found.append(f"This answer lost its question: “{lost}”")
-            elif _OTHER_VOICE.search(lost):
-                found.append(f"This may be the opinion of somebody else: “{lost}”")
+                found.append((right - 1, f"This answer lost its question: “{lost}”"))
+            elif OTHER_VOICE.search(lost):
+                found.append((right - 1, f"This may be the opinion of somebody else: “{lost}”"))
         if left is None:
             continue
+        if right and left + 1 not in kept and is_question(lines[left]["text"]):
+            # "What is your favourite film?" Now the next kept sentence sounds like the answer.
+            if not is_question(lines[right]["text"]) and not is_question(lines[left + 1]["text"]):
+                question = lines[left]["text"].strip()
+                found.append((left + 1, f"This question lost its answer: “{question}”"))
         if _LEADS_ON.search(lines[left]["text"].strip()):
-            found.append(f"Stops before the point is made: “{lines[left]['text'].strip()}”")
+            found.append(
+                (left + 1, f"Stops before the point is made: “{lines[left]['text'].strip()}”")
+            )
         found += _correction(left, kept, lines)
     if (
         after

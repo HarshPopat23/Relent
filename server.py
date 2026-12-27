@@ -54,6 +54,7 @@ from core.review import (
     mark_leftovers,
     move_edges,
     warnings,
+    word_checks,
 )
 from core.script_generator import (
     ReelSelectionError,
@@ -244,20 +245,35 @@ def _meaning_state(project: dict) -> dict:
     timeline = project.get("timeline")
     lines = (project.get("result") or {}).get("segments", [])
     if not timeline or not lines:
-        return {"on": False, "found": [], "checked": 0, "waiting": 0, "note": "", "leftovers": []}
-    model = meaning.service()
+        return {
+            "on": False,
+            "found": [],
+            "checked": 0,
+            "waiting": 0,
+            "note": "",
+            "leftovers": [],
+            "words": [],
+        }
+    model, now_heard = meaning.service(), heard(timeline, lines)
     state = {"on": bool(model), "model": model.model if model else ""}
     state["leftovers"] = [
         {**item, "key": f"left:{item['line']}:{item['why']}"}
-        for item in leftovers(heard(timeline, lines), lines)
+        for item in leftovers(now_heard, lines)
     ]
     if model:
         saved = _saved_answers(project)
         state |= meaning.check_edit(timeline, lines, model, saved["known"])
     else:
         state |= {"found": [], "checked": 0, "waiting": 0, "note": ""}
+    # The word checks also look at cuts by hand. What the model already says is not shown twice.
+    said = {item["line"] for item in state["found"]}
+    state["words"] = [
+        {"key": f"word:{line}:{text[:12]}", "line": line, "text": text}
+        for line, text in word_checks(list(range(len(lines))), now_heard, lines)
+        if line not in said
+    ]
     fine = set(_saved_answers(project)["fine"])
-    for item in [*state["found"], *state["leftovers"]]:
+    for item in [*state["found"], *state["leftovers"], *state["words"]]:
         item["fine"] = item["key"] in fine
     return state
 
@@ -1423,6 +1439,13 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             "clips": [],
             "media": media,
         }
+        if timeline:
+            # Every later check needs to know who says each line, with or without a model.
+            try:
+                find_speakers(video_path, stored["segments"], report, 0.97)
+            except JobCancelled:
+                vector_store.delete_vector_store(temp_id)
+                raise
         name = (
             (result.get("title") or "").strip()
             or (payload.get("name") or "").strip()
@@ -1542,14 +1565,10 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
         return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
 
-    def with_speakers(project: dict, report, at: float) -> list[dict]:
-        """The transcript lines. The first time, find out who says each line."""
-        segments = (project.get("result") or {}).get("segments", [])
-        source = project.get("video_path")
-        if not segments or all("speaker" in line for line in segments):
-            return segments
-        if not source or not os.path.isfile(source):
-            return segments
+    def find_speakers(source: str, segments: list[dict], report, at: float) -> bool:
+        """Write "speaker" to each line. False when it did not work. The app also works without."""
+        if not segments:
+            return False
         report("Finding the speakers", at)
         try:
             found = voices.in_video(
@@ -1558,13 +1577,26 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         except JobCancelled:
             raise
         except Exception as exc:
-            # The check also works without names.
             print(f"Could not find the speakers: {exc}")
+            return False
+        for line, who in zip(segments, found, strict=True):
+            line["speaker"] = who
+        return True
+
+    def with_speakers(project: dict, report, at: float) -> list[dict]:
+        """The transcript lines. The first time, find out who says each line."""
+        segments = (project.get("result") or {}).get("segments", [])
+        source = project.get("video_path")
+        if not segments or all("speaker" in line for line in segments):
+            return segments
+        if not source or not os.path.isfile(source):
+            return segments
+        if not find_speakers(source, segments, report, at):
             return segments
 
         def change(result: dict) -> None:
-            for line, who in zip(result.get("segments", []), found, strict=False):
-                line["speaker"] = who
+            for line, known in zip(result.get("segments", []), segments, strict=False):
+                line["speaker"] = known["speaker"]
 
         saved = store.change_result(project["id"], change)
         project["result"] = saved or project["result"]

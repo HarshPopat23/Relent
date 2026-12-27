@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getJson, postJson } from '../api';
 
 function meaningText(meaning) {
-  const open = [...(meaning?.found || []), ...(meaning?.leftovers || [])].filter((item) => !item.fine).length;
+  const open = [...(meaning?.found || []), ...(meaning?.leftovers || []), ...(meaning?.words || [])].filter((item) => !item.fine).length;
   if (open) return `${open} ${open === 1 ? 'place' : 'places'} in this edit may change the meaning. You find them in the Clip tab, under Meaning check.`;
   if (meaning?.waiting) return `${meaning.waiting} ${meaning.waiting === 1 ? 'cut is' : 'cuts are'} not checked for the meaning yet.`;
   return '';

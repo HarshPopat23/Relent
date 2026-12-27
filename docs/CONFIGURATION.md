@@ -28,9 +28,13 @@ LLM_FALLBACK_MODEL=
 
 Set `MEANING_MODEL` to let a model compare every cut with the original words: suggestions, edits by hand and the finished video. Without `MEANING_BASE_URL` it uses Ollama on this computer. With an online service (`MEANING_BASE_URL`, `MEANING_API_KEY`), the lines around each cut are sent there. The same model as `LLM_MODEL` is the fastest choice for a small GPU, because Ollama does not have to change models.
 
-`MEANING_MODE` is `one` (one question for each cut), `confirm` (default, two short questions more before a warning) or `claims` (first reads the edit without knowing what is missing, then compares). `MEANING_THINK=true` lets a local model think first; set `OLLAMA_CONTEXT_LENGTH=8192` for it. The rules are in `core/meaning_rules.md`. The check can miss a problem, so it only warns. Test a model with `scripts/check_meaning.py` before you rely on it. `scripts/make_real_cuts.py` makes test cuts from your own projects.
+`MEANING_MODE` is `one` (one question for each cut), `confirm` (default, one short question more before a warning: would the speaker agree?), `guided` (word checks find the risky lines, and the model gets a question about each one) or `claims` (first reads the edit without knowing what is missing, then compares). `MEANING_THINK=true` lets a local model think first; set `OLLAMA_CONTEXT_LENGTH=8192` for it. The rules are in `core/meaning_rules.md`. The check can miss a problem, so it only warns. Test a model with `scripts/check_meaning.py` before you rely on it. `scripts/make_real_cuts.py` makes test cuts from your own projects.
 
-Relent also finds out who says each line, so the model can tell a question of the host from the answer of the guest. This voice model (CAM++) always runs on this computer and knows no names.
+`MEANING_SECOND_MODEL` lets another model on the same address answer the last question, for example a bigger one or `bespoke-minicheck`.
+
+No model finds every changed meaning. Use "Listen to every cut" before you post: it plays a few seconds around each cut and shows the words that are missing.
+
+Relent also finds out who says each line when a video is added, so the model can tell a question of the host from the answer of the guest. This voice model (CAM++) always runs on this computer and knows no names. For older projects, use `scripts/find_speakers.py`.
 
 For local Ollama, set `LLM_BASE_URL=http://localhost:11434/v1`, leave `LLM_API_KEY` empty, and set `LLM_MODEL` to a model you pulled locally (for example `qwen2.5:3b-instruct`, `llama3.2:3b`, `llama3.1:8b`, or `mistral:7b`).
 

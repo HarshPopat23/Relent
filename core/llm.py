@@ -125,8 +125,8 @@ def _service_options(model: str, service: Service | None = None, effort: str = "
     if "gpt-oss" in model:
         # These tasks need little reasoning, and reasoning tokens cost money.
         options["reasoning_effort"] = effort
-    elif "qwen3" in model and _is_local(service):
-        # Local Qwen3 thinking models can spend the whole budget on reasoning and return empty content.
+    elif _is_local(service) and (service or "qwen3" in model):
+        # Many local models think first. They can spend the whole limit on that and answer nothing.
         options["reasoning_effort"] = "medium" if service and service.think else "none"
     elif "qwen3" in model and service and urlsplit(service.base_url).hostname == "api.groq.com":
         options["reasoning_effort"] = effort
@@ -183,20 +183,32 @@ def chat(
     with _client(service) as client:
         for model in dict.fromkeys(filter(None, models)):
             try:
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": content},
-                    ],
-                    temperature=temperature,
+                messages = [{"role": "system", "content": system}] if system else []
+                messages.append({"role": "user", "content": content})
+                asked = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
                     **options,
                     **_service_options(model, service, effort),
-                )
-                text = response.choices[0].message.content if response.choices else None
+                }
+                try:
+                    response = client.chat.completions.create(**asked)
+                except openai.BadRequestError as exc:
+                    # Some local models cannot think, and then Ollama may refuse the option.
+                    if "think" not in str(exc) or "reasoning_effort" not in asked:
+                        raise
+                    del asked["reasoning_effort"]
+                    response = client.chat.completions.create(**asked)
+                choice = response.choices[0] if response.choices else None
+                text = choice.message.content if choice else None
                 if text and text.strip():
                     return text.strip()
-                error = LLMError("The AI model returned an empty answer. Try again.")
+                error = LLMError(
+                    "The AI model used all its room for thinking and gave no answer."
+                    if choice and choice.finish_reason == "length"
+                    else "The AI model returned an empty answer. Try again."
+                )
             except openai.OpenAIError as exc:
                 error = LLMError(_explain(exc, model, service))
                 error.__cause__ = exc

@@ -6,7 +6,7 @@ import Transcript from './components/Transcript';
 import Viewer from './components/Viewer';
 import Working from './components/Working';
 import { deleteJson, getJson, patchJson, postJson } from './api';
-import { editFrameToSource, parseRate, totalFrames } from './timelineMath';
+import { cutPlaces, editFrameToSource, framesToSeconds, parseRate, secondsToFrames, totalFrames } from './timelineMath';
 import { uploadVideo } from './upload';
 
 const AUTO_CHECKS = 12;
@@ -30,6 +30,9 @@ function isTypingTarget(target) {
   // Space must press a focused button, not play the video.
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
+
+// How much is heard before and after each cut.
+const TOUR_SECONDS = 4;
 
 export default function App() {
   const [online, setOnline] = useState(null);
@@ -60,6 +63,9 @@ export default function App() {
   const resultRef = useRef(null);
   const unmounted = useRef(false);
   const listenEnd = useRef(null);
+  const [tourAt, setTourAt] = useState(null);
+  const [tourPlaying, setTourPlaying] = useState(false);
+  const tourEnd = useRef(null);
   const [versions, setVersions] = useState([]);
   const [meaningJob, setMeaningJob] = useState(null);
   const [meaningNote, setMeaningNote] = useState('');
@@ -502,7 +508,54 @@ export default function App() {
     }
   };
 
+  const cuts = useMemo(() => cutPlaces(result?.timeline), [result?.timeline]);
+  // Another edit has other cuts.
+  useEffect(() => {
+    tourEnd.current = null;
+    setTourAt(null);
+    setTourPlaying(false);
+  }, [result?.timeline]);
+
+  const stopTour = () => {
+    tourEnd.current = null;
+    setTourPlaying(false);
+    setTourAt(null);
+    video.current?.pause();
+  };
+
+  const playCut = (index) => {
+    const timeline = result?.timeline;
+    const player = video.current;
+    if (!cuts[index] || !player) return;
+    const around = secondsToFrames(timeline, TOUR_SECONDS);
+    const start = editFrameToSource(timeline, Math.max(0, cuts[index].frame - around));
+    listenEnd.current = null;
+    tourEnd.current = Math.min(totalFrames(timeline) - 1, cuts[index].frame + around);
+    setPreviewTimeline(null);
+    setTourAt(index);
+    setTourPlaying(true);
+    setEditFrame(start.editFrame);
+    setView('edit');
+    const play = () => {
+      player.currentTime = framesToSeconds(timeline, start.sourceFrame);
+      player.play().catch(() => setTourPlaying(false));
+    };
+    // The finished video is another file, so the original has to load first.
+    if (view === 'clip') player.addEventListener('loadedmetadata', play, { once: true });
+    else play();
+  };
+
+  const followEdit = useCallback((frame) => {
+    setEditFrame(frame);
+    if (tourEnd.current === null || frame < tourEnd.current) return;
+    tourEnd.current = null;
+    setTourPlaying(false);
+    video.current?.pause();
+  }, []);
+
   const listenRange = (startSec, endSec) => {
+    tourEnd.current = null;
+    setTourPlaying(false);
     listenEnd.current = endSec;
     setView('source');
     setTime(startSec);
@@ -685,6 +738,8 @@ export default function App() {
 
   const seek = (seconds) => {
     listenEnd.current = null;
+    tourEnd.current = null;
+    setTourPlaying(false);
     if (view === 'clip') setView('source');
     setTime(seconds);
     if (video.current) video.current.currentTime = seconds;
@@ -702,6 +757,9 @@ export default function App() {
     onCutLine: (line) => sendLineEdit({ action: 'remove', first: line, last: line }),
     onFine: markFine,
     onAnyway: () => renderVideo(true),
+    tour: result?.proposal
+      ? null
+      : { cuts, at: tourAt, playing: tourPlaying, timeline: result?.timeline, onPlay: playCut, onStop: stopTour },
   };
   const heardSet = useMemo(() => new Set(result?.heard ?? []), [result?.heard]);
 
@@ -775,7 +833,7 @@ export default function App() {
               onSaveVersion={saveVersion}
               editBusy={editBusy}
               editFrame={editFrame}
-              onEditFrame={setEditFrame}
+              onEditFrame={followEdit}
             />
             <SidePanel
               result={result}

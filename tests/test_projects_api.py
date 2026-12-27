@@ -2,6 +2,7 @@
 
 import threading
 import time
+from fractions import Fraction
 
 import pytest
 from starlette.testclient import TestClient
@@ -208,3 +209,32 @@ def test_a_slow_answer_keeps_work_saved_meanwhile(tmp_path, monkeypatch):
     result = store.project(project_id)["result"]
     assert result["clips"] == [{"script": "a"}] and len(result["chat_history"]) == 2
     assert store.change_result("missing", lambda result: None) is None
+
+
+def test_a_new_video_knows_its_speakers_without_a_model(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEANING_MODEL", raising=False)
+    video = tmp_path / "talk.mp4"
+    video.write_bytes(b"x")
+    lines = [{"start": n * 2.0, "end": n * 2 + 1.5, "text": f"Line {n}."} for n in range(3)]
+    result = {"title": "Talk", "transcript": "x", "segments": lines, "video_path": str(video)}
+    monkeypatch.setattr(server, "resolve_source", lambda source: source)
+    monkeypatch.setattr(server, "run_pipeline", lambda *args, **options: dict(result))
+    info = {"seconds": 6.0, "width": 640, "height": 360}
+    monkeypatch.setattr(server, "media_info", lambda path: info)
+    monkeypatch.setattr(server, "frame_rate", lambda path: Fraction(25))
+    found = [[0, 1, None]]
+
+    def in_video(path, segments, report):
+        if not found:
+            raise RuntimeError("no sound")
+        return found.pop()
+
+    monkeypatch.setattr(server.voices, "in_video", in_video)
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vectors")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        for expected in ([0, 1, None], ["-", "-", "-"]):
+            job = client.post("/api/process", json={"source": "talk.mp4"}).json()["job_id"]
+            done = wait_for_job(client, job)
+            assert done["status"] == "done", done
+            project = client.get(f"/api/projects/{done['project_id']}").json()
+            assert [line.get("speaker", "-") for line in project["segments"]] == expected

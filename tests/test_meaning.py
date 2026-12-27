@@ -78,6 +78,25 @@ def test_the_word_checks_stay_useful():
     assert caught >= 21 and wrong <= 4
 
 
+def test_the_word_checks_on_real_speech():
+    def found(*texts, cut):
+        lines = [{"text": text} for text in texts]
+        old = list(range(len(lines)))
+        return warnings(old, [n for n in old if n != cut], lines)
+
+    # These two were missed in real videos.
+    assert found("Hide it.", "And this is, I'm not saying all the time, but often.", "Yes.", cut=1)
+    question = "What is your favourite line in the film?"
+    [text] = found(question, "Pity the living.", "I will get through.", cut=1)
+    assert "lost its answer" in text
+    # And these were wrong warnings.
+    assert not found("It helps.", "But.", "We go on.", cut=1)
+    assert not found("It helps.", "But you want to explain it.", "We go on.", cut=1)
+    assert not found("It helps.", "It is a natural thing to think about.", "We go on.", cut=1)
+    assert not found("It is easy, right?", "Yes, it is.", "We go on.", cut=1)
+    assert not found("It was empty.", "I was sad.", "But I remember the end.", cut=1)
+
+
 def edit_of(*kept, count=100, lines=None):
     """An edit that keeps these lines, in this order. Every line is 2 seconds long."""
     lines = lines or make_lines(*[f"Line {n}." for n in range(count)])
@@ -170,17 +189,24 @@ def test_the_model_sees_who_speaks():
 class FakeModel:
     """Finds the sentence about savings when it was cut. Counts the questions of each kind."""
 
-    def __init__(self, heard=True, meant=False):
-        self.asked, self.heard, self.meant = [], heard, meant
+    def __init__(self, meant=False):
+        self.asked, self.meant, self.first, self.problem = [], meant, True, False
+        self.models = []
 
     def __call__(self, system, text, **options):
         self.asked.append(system)
-        if system == meaning.HEARD_PROMPT:
-            return json.dumps({"agrees": self.heard})
+        self.models.append(options["service"].model)
+        if not system:
+            assert text.startswith("Document: ") and "\nClaim: Everybody should quit." in text
+            return "Yes" if self.meant else "No"
+        if system == meaning.HINT_PROMPT:
+            belief = {"listener_believes": "Everybody should quit.", "problem": self.problem}
+            return json.dumps(belief)
         if system == meaning.MEANT_PROMPT:
             return json.dumps({"agrees": self.meant})
         number = next((n for n, row in enumerate(text.splitlines(), 1) if "CUT But only" in row), 0)
-        return answer(number, changed=bool(number) and "KEPT You should quit" in text)
+        changed = self.first and bool(number) and "KEPT You should quit" in text
+        return answer(number, changed=changed)
 
 
 @pytest.fixture
@@ -215,16 +241,66 @@ def test_an_answer_needs_a_cut_line_as_proof(monkeypatch):
             judged(raw)
 
 
-def test_a_warning_must_be_heard_and_not_be_meant(fake_model):
+def test_a_warning_must_not_be_what_the_speaker_means(fake_model, monkeypatch):
     edit = edit_of(0, 1, 4, 5, 6, lines=LINES)
     [place] = meaning.places(edit)
     log = []
     assert meaning.judge(place, edit, MODEL, "confirm", log)["row"] == 4
-    assert len(fake_model.asked) == len(log) == 3
+    assert len(fake_model.asked) == len(log) == 2
+    # A saved first answer needs only the last question.
+    assert meaning.judge(place, edit, MODEL, "confirm", first=log[0])["row"] == 4
+    assert len(fake_model.asked) == 3
     fake_model.meant = True
     assert meaning.judge(place, edit, MODEL, "confirm") is None
-    fake_model.heard = fake_model.meant = False
+    # The same sentence twice is not a change.
+    fake_model.meant = False
+    same = {**log[0], "speaker_meant": "everybody should quit"}
+    assert meaning.judge(place, edit, MODEL, "confirm", first=same) is None
+
+
+@pytest.mark.parametrize("name", ["other:9b", "bespoke-minicheck"])
+def test_another_model_can_answer_the_last_question(fake_model, monkeypatch, name):
+    monkeypatch.setenv("MEANING_SECOND_MODEL", name)
+    edit = edit_of(0, 1, 4, 5, 6, lines=LINES)
+    [place] = meaning.places(edit)
+    assert meaning.judge(place, edit, MODEL, "confirm")["row"] == 4
+    assert fake_model.models == ["small", name]
+    fake_model.meant = True
     assert meaning.judge(place, edit, MODEL, "confirm") is None
+
+
+def test_the_guided_way_asks_about_the_risky_line(fake_model):
+    edit = edit_of(0, 1, 4, 5, 6, lines=LINES)
+    [place] = meaning.places(edit)
+    fake_model.first = False
+    assert meaning.judge(place, edit, MODEL, "guided") is None
+    fake_model.problem = True
+    log = []
+    found = meaning.judge(place, edit, MODEL, "guided", log)
+    assert (found["row"], found["rule"]) == (4, "condition") and len(log) == 3
+    fake_model.meant = True
+    assert meaning.judge(place, edit, MODEL, "guided") is None
+
+
+@pytest.mark.parametrize(
+    ("texts", "cut", "rule"),
+    [
+        (["We won.", "Do you regret it?", "Every single day."], 1, "question"),
+        (["Is it hard?", "It is easy.", "My brother is a cook."], 1, "question"),
+        (["It never helps.", "Is planning better?", "Yes, absolutely."], 1, "question"),
+        (["He is a cook.", "My boss always says this.", "Nobody needs a break."], 1, "quote"),
+        (["Some are born better.", "But it has to match the job.", "Next one."], 1, "condition"),
+        (["Tom is a cook.", "Then there was Ben.", "He stole a car."], 1, "who"),
+        (["We opened a shop.", "The street was quiet.", "Now we have five shops."], 1, None),
+    ],
+)
+def test_the_questions_fit_the_cut(texts, cut, rule):
+    lines = make_lines(*texts)
+    edit = edit_of(*[n for n in range(len(texts)) if n != cut], lines=lines)
+    [place] = meaning.places(edit)
+    asked = meaning.hints(place, edit)
+    assert (rule in [item[1] for item in asked]) if rule else not asked
+    assert all(place[item[0] - 1] == (cut, False) for item in asked)
 
 
 def test_the_claims_way_reads_the_edit_first(monkeypatch):
@@ -371,6 +447,8 @@ def test_groq_qwen_hides_its_thoughts():
     assert _service_options("qwen3.5:4b", MODEL, "medium") == {"reasoning_effort": "none"}
     thinks = MODEL._replace(think=True)
     assert _service_options("qwen3.5:4b", thinks, "medium") == {"reasoning_effort": "medium"}
+    # Granite 4.2 also thinks first, so without this it used its whole limit on thoughts.
+    assert _service_options("granite4.2:3b", MODEL, "medium") == {"reasoning_effort": "none"}
     # gpt-oss does not know this option.
     assert _service_options("openai/gpt-oss-120b", groq, "medium") == {"reasoning_effort": "medium"}
 

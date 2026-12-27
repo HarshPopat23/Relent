@@ -1,18 +1,20 @@
 import { AlertTriangle, Play } from 'lucide-react';
 import { leftoverText } from '../leftovers';
+import CutTour from './CutTour';
 import MeaningStatus from './MeaningStatus';
 
 /** What the meaning check says about the edit as it is now, also after changes by hand. */
 export default function MeaningPanel({
   state, segments, busy, progress, note, blocked,
-  onCheck, onKeepLine, onCutLine, onListen, onFine, onAnyway,
+  onCheck, onKeepLine, onCutLine, onListen, onFine, onAnyway, tour,
 }) {
   if (!state) return null;
   const found = state.found || [];
   const leftovers = state.leftovers || [];
-  const open = [...found, ...leftovers].filter((item) => !item.fine);
-  const fine = found.length + leftovers.length - open.length;
-  if (!open.length && !fine && !state.checked && !state.waiting) return null;
+  const all = [...found, ...leftovers, ...(state.words || [])];
+  const open = all.filter((item) => !item.fine);
+  const fine = all.length - open.length;
+  if (!open.length && !fine && !state.checked && !state.waiting && !tour?.cuts.length) return null;
 
   const listen = (line) => {
     const words = segments[line];
@@ -41,10 +43,12 @@ export default function MeaningPanel({
         />
       )}
       {state.on && !open.length && !state.waiting && state.checked > 0 && (
-        <p className="hint">No changed meaning was found. This check can miss a problem, so listen before you post.</p>
+        <p className="hint">No warning. The check still misses many changed meanings, so listen to every cut before you post.</p>
       )}
+      {tour && <CutTour {...tour} segments={segments} />}
       {open.map((item) => {
         const isLeftover = Boolean(item.why);
+        const isWord = !isLeftover && Boolean(item.text);
         const missing = item.why === 'no end' ? item.line + 1 : item.line - 1;
         return (
           <div key={item.key} className="review-warning">
@@ -52,6 +56,8 @@ export default function MeaningPanel({
             <div>
               {isLeftover ? (
                 <p><strong>{leftoverText(item)}</strong> “{item.text}”</p>
+              ) : isWord ? (
+                <p>{item.text}</p>
               ) : (
                 <>
                   <p><strong>This may change the meaning.</strong> A listener may think: “{item.believes}”</p>
@@ -89,7 +95,7 @@ export default function MeaningPanel({
           <button
             type="button"
             className="link-btn"
-            onClick={() => [...found, ...leftovers].filter((item) => item.fine).forEach((item) => onFine(item.key, false))}
+            onClick={() => all.filter((item) => item.fine).forEach((item) => onFine(item.key, false))}
           >
             Show again
           </button>

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   clampTrim,
   clampZoom,
+  cutPlaces,
   editFrameToSource,
   nextPlaybackTarget,
   nextZoom,
@@ -82,4 +83,13 @@ test('opRange gives the place of every kind of change', () => {
   assert.deepEqual(opRange({ type: 'keep_only', parts: [{ in: 40, out: 50 }, { in: 7, out: 20 }] }), [7, 50]);
   assert.equal(opRange({ type: 'set', captions: true }), null);
   assert.equal(opRange(undefined), null);
+});
+
+test('cutPlaces finds every cut, and no cut where a piece was only split', () => {
+  const clips = [{ id: 1, in: 0, out: 100 }, { id: 2, in: 100, out: 200 }, { id: 3, in: 300, out: 400 }, { id: 4, in: 50, out: 90 }];
+  assert.deepEqual(cutPlaces({ rate: '25/1', length: 1000, clips }), [
+    { frame: 200, from: 200, to: 300 },
+    { frame: 300, from: 400, to: 50 },
+  ]);
+  assert.deepEqual(cutPlaces(null), []);
 });

@@ -1,5 +1,7 @@
 """Language model calls, tested through the real OpenAI SDK against a local server."""
 
+from types import SimpleNamespace
+
 import pytest
 
 import main
@@ -121,3 +123,41 @@ def test_a_local_model_gets_a_limit_and_a_clear_error(fake_openai, monkeypatch, 
     with pytest.raises(LLMError, match="free memory"):
         chat("a", "b", local_limit=300)
     assert fake_openai.requests[0]["max_tokens"] == 300
+
+
+def test_a_model_that_cannot_think_or_only_thinks(monkeypatch):
+    """Ollama may refuse the option, and a model can use its whole limit on thoughts."""
+    import httpx
+    import openai
+
+    asked = []
+
+    class Completions:
+        def create(self, **options):
+            asked.append(options)
+            if options["model"] == "old" and "reasoning_effort" in options:
+                request = httpx.Request("POST", "http://localhost")
+                answer = httpx.Response(400, request=request)
+                raise openai.BadRequestError(
+                    "old does not support thinking", response=answer, body=None
+                )
+            text, reason = ("yes", "stop") if options["model"] == "old" else ("", "length")
+            message = SimpleNamespace(content=text)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=reason)])
+
+    class Client:
+        chat = SimpleNamespace(completions=Completions())
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(llm, "_client", lambda service=None: Client())
+    local = llm.Service("http://localhost:11434/v1", "", "old")
+    assert llm.chat("", "b", service=local) == "yes"
+    assert [("reasoning_effort" in options) for options in asked] == [True, False]
+    assert [message["role"] for message in asked[1]["messages"]] == ["user"]
+    with pytest.raises(LLMError, match="room for thinking"):
+        llm.chat("a", "b", service=local._replace(model="new"))

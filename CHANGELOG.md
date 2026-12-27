@@ -13,7 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical and square videos follow the person who speaks (LR-ASD), and shots without a face follow what catches the eye (UNISAL). Both models run on this computer.
 - Optional meaning check: a model compares each suggested cut with the original words and offers to keep the missing sentence.
 - The meaning check now covers every edit: moved edges, changed choices, cuts by hand and the finished video. Known answers are used again, so only new places need the model. "Make video" shows open warnings first.
-- The meaning check asks two short questions more before it warns, to give fewer false warnings.
+- The meaning check asks if the speaker would agree with what a listener now believes, to give fewer false warnings.
+- "Listen to every cut" plays a few seconds around each cut and shows the words that are missing.
+- `MEANING_MODE=guided`: the model gets a question about each risky line, such as a lost question, answer, limit or quote.
+- `MEANING_SECOND_MODEL`: another model can answer the last question of the meaning check.
+- Speakers are found when a video is added, also without a meaning model. `scripts/find_speakers.py` does it for older projects.
+- Word checks find "I'm not saying ..." and questions that lost their answer, and give fewer false warnings.
+- Local models that think first, such as Granite 4.2, no longer use their whole limit on thoughts.
 - Corrections that come minutes later are compared with the sentence they are about.
 - Relent finds out which speaker says each line (CAM++, on this computer) and shows it in the transcript.
 - Sentences that belong to a cut are shown, with a button to cut them too or to bring the missing part back.

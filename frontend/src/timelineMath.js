@@ -98,6 +98,15 @@ export function nextPlaybackTarget(timeline, currentSourceFrame, activeClipIndex
   return { done: true, clipIndex: idx, seekFrame: null };
 }
 
+/** Every place where something is cut out: the edit frame of the cut, and what is missing there. */
+export function cutPlaces(timeline) {
+  const layouts = clipLayouts(timeline);
+  return layouts.slice(1).flatMap((next, index) => {
+    const before = layouts[index];
+    return before.out === next.in ? [] : [{ frame: next.editStart, from: before.out, to: next.in }];
+  });
+}
+
 /** The part of the source picture that stays in a vertical or square video, in percent. */
 export function cropBox(shape, center, width, height) {
   const ratio = { vertical: 9 / 16, square: 1 }[shape];

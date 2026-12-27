@@ -110,6 +110,8 @@ def main() -> None:
         if not project:
             raise SystemExit(f"There is no project {project_id}.")
         lines = (project["result"] or {}).get("segments", [])
+        if lines and not any("speaker" in line for line in lines):
+            print(f"{project['name']}: no speakers yet. Run scripts/find_speakers.py first.")
         found = cuts(html.unescape(project["name"]), lines, rng)
         print(f"{project['name']}: {len(lines)} lines, {len(found)} cuts")
         cases += found

@@ -23,8 +23,6 @@ TEXTS = [
 
 
 def reply(system, text, **options):
-    if system == meaning.HEARD_PROMPT:
-        return json.dumps({"agrees": True})
     if system == meaning.MEANT_PROMPT:
         return json.dumps({"agrees": False})
     rows = text.splitlines()
@@ -180,3 +178,14 @@ def test_without_a_model_the_word_checks_still_work(desk, monkeypatch):
     state = cut(client, url, 5, 5)
     assert not state["on"] and state["waiting"] == 0 and asked == []
     assert client.post(f"{url}/meaning", json={}).status_code == 409
+
+
+def test_word_checks_also_look_at_cuts_by_hand(desk, monkeypatch):
+    client, url, asked = desk
+    monkeypatch.delenv("MEANING_MODEL")
+    state = cut(client, url, 3, 3)
+    [item] = state["words"]
+    assert item["line"] == 3 and "savings" in item["text"] and not item["fine"]
+    body = {"key": item["key"], "fine": True}
+    state = client.post(f"{url}/meaning/fine", json=body).json()["meaning"]
+    assert state["words"][0]["fine"] and asked == []
