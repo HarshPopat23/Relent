@@ -118,3 +118,37 @@ def test_failed_model_call_shows_message_and_leaves_project_unchanged(tmp_path, 
         assert proj["revision"] == 0
         assert proj["timeline"]["clips"] == orig_tl["clips"]
         assert proj["proposal"] is None
+
+
+def test_remove_pauses_listens_to_the_video_and_needs_no_ai(tmp_path, monkeypatch):
+    from utils.ffmpeg import run_ffmpeg
+
+    video = tmp_path / "talk.mp4"
+    talk = "sine=300:d=8,volume='if(between(t,3,6),0,1)':eval=frame"
+    inputs = ["-f", "lavfi", "-i", "color=c=gray:s=320x180:r=25:d=8", "-f", "lavfi", "-i", talk]
+    run_ffmpeg([*inputs, "-shortest", str(video)], "x")
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    words = [[n / 2, n / 2 + 0.4, f"word{n}"] for n in range(16)]
+    lines = [
+        {"start": 0.0, "end": 2.9, "text": "One two.", "words": words[:6]},
+        {"start": 6.0, "end": 7.9, "text": "Three four.", "words": words[12:]},
+    ]
+    pid = app.state.store.create_project(
+        "Talk", str(video), {"title": "Talk", "segments": lines}, new_timeline(Fraction(25), 8)
+    )
+    monkeypatch.setattr(server, "plan_edits", lambda *args, **kwargs: 1 / 0)
+    with TestClient(app, base_url="http://localhost") as client:
+        body = {"request": "Remove pauses"}
+        job = client.post(f"/api/projects/{pid}/edit-request", json=body).json()["job_id"]
+        done = wait_for_job(client, job, 20)
+        assert done["status"] == "done", done
+        project = client.get(f"/api/projects/{pid}").json()
+        [change] = project["proposal"]["changes"]
+        assert change["label"].startswith("Cut 1 pause, 2.") and not change["removed"]
+        # Word times stay on the server.
+        assert "words" not in project["segments"][0]
+        body = {"id": project["proposal"]["id"]}
+        applied = client.post(f"/api/projects/{pid}/proposal/apply", json=body).json()
+        assert 5 < applied["seconds"] < 5.6 and applied["heard"] == [0, 1]
+        undone = client.post(f"/api/projects/{pid}/undo").json()
+        assert undone["seconds"] == 8

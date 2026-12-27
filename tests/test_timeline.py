@@ -693,3 +693,15 @@ def test_normal_speech_does_not_pull_in_the_lines_before():
     lines = [{"start": i, "end": i + 1, "text": text} for i, text in enumerate(words)]
     assert edit_chat._whole_story(range(3, 4), lines, range(5)) == range(3, 4)
     assert edit_chat._whole_story(range(4, 5), lines, range(5)) == range(3, 5)
+
+
+def test_a_topic_part_inside_another_part_is_not_listed_twice(monkeypatch):
+    from core import edit_chat
+
+    lines = [{"start": n, "end": n + 0.9, "text": f"Line {n} is here."} for n in range(20)]
+    timeline = new_timeline(Fraction(25), 20)
+    hits = [(range(4, 10), 9, True), (range(7, 10), 9, True)]
+    monkeypatch.setattr(edit_chat, "find_topic", lambda *args: hits)
+    monkeypatch.setattr(edit_chat, "_is_about", lambda *args: True)
+    [edit], _, _ = edit_chat.plan_edits("Keep only the part about process.", timeline, lines)
+    assert edit["label"] == "Keep only 1 part: lines 5 to 10" and len(edit["op"]["parts"]) == 1

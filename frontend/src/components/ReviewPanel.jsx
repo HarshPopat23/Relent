@@ -24,9 +24,34 @@ function sentenceRange(change, segments, kept) {
 // "Keep" on a cut could mean "keep these words", so every button says what it does to the video.
 function choiceWords(change) {
   if (change.op?.type === 'remove') return ['Cut it', 'Do not cut'];
+  if (change.op?.type === 'remove_parts') return ['Cut them', 'Do not cut'];
   if (change.op?.type === 'add') return ['Bring it back', 'Leave it out'];
   if (change.op?.type === 'keep_part') return ['Keep', 'Leave out'];
   return ['Do it', 'Do not do it'];
+}
+
+// Many small cuts, such as all pauses. The list of places is more useful than the words around them.
+function PlaceList({ timeline, parts, onListen }) {
+  const shown = parts.slice(0, 8);
+  return (
+    <div className="review-places">
+      <span>Listen to</span>
+      {shown.map((part) => {
+        const start = framesToSeconds(timeline, part.in);
+        return (
+          <button
+            key={part.in}
+            type="button"
+            className="link-btn"
+            onClick={() => onListen(Math.max(0, start - 2), framesToSeconds(timeline, part.out) + 2)}
+          >
+            {clock(start)}
+          </button>
+        );
+      })}
+      {parts.length > shown.length && <span>and {parts.length - shown.length} more</span>}
+    </div>
+  );
 }
 
 export default function ReviewPanel({
@@ -136,6 +161,7 @@ export default function ReviewPanel({
         {changes.map((change, index) => {
           const lines = sentenceRange(change, segments, keptLines);
           const isOpen = Boolean(expanded[change.id]);
+          const places = change.op?.type === 'remove_parts' ? change.op.parts : null;
           const startSec = timeline && typeof change.op?.in === 'number' ? framesToSeconds(timeline, change.op.in) : 0;
           const endSec = timeline && typeof change.op?.out === 'number' ? framesToSeconds(timeline, change.op.out) : startSec;
           return (
@@ -148,11 +174,12 @@ export default function ReviewPanel({
             >
               <div className="review-card-top">
                 <strong>{change.label}</strong>
-                <time>{clock(startSec)} – {clock(endSec)}</time>
+                {!places && <time>{clock(startSec)} – {clock(endSec)}</time>}
               </div>
               {change.reason && <p className="hint">{change.reason}</p>}
 
-              <div className="review-words">
+              {places && timeline && <PlaceList timeline={timeline} parts={places} onListen={onListen} />}
+              {!places && <div className="review-words">
                 {lines.before && (
                   <p className="review-context">
                     <span className="review-tag">{lines.isRemoval ? 'Before' : lines.beforeKept ? 'Also kept' : 'Left out'}</span> {lines.before}
@@ -182,7 +209,7 @@ export default function ReviewPanel({
                     {isOpen ? 'Hide full text' : 'Show full text'}
                   </button>
                 )}
-              </div>
+              </div>}
 
               {(change.warnings || []).map((warning, wIdx) => (
                 <p key={wIdx} className="review-warning">
@@ -234,13 +261,15 @@ export default function ReviewPanel({
                 >
                   {choiceWords(change)[1]}
                 </button>
-                <button
-                  type="button"
-                  className="button quiet tl-btn"
-                  onClick={() => onListen(Math.max(0, startSec - 3), endSec + 3)}
-                >
-                  <Play size={14} aria-hidden="true" /> Listen
-                </button>
+                {!places && (
+                  <button
+                    type="button"
+                    className="button quiet tl-btn"
+                    onClick={() => onListen(Math.max(0, startSec - 3), endSec + 3)}
+                  >
+                    <Play size={14} aria-hidden="true" /> Listen
+                  </button>
+                )}
               </div>
             </li>
           );

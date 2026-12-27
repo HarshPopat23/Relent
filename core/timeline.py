@@ -10,6 +10,7 @@ from fractions import Fraction
 
 SHAPES = ("source", "vertical", "square")
 MIN_CLIP_SECONDS = 0.4
+MAX_PARTS = 5000
 
 
 class EditError(ValueError):
@@ -120,6 +121,14 @@ def _remove(timeline: dict, op: dict) -> None:
     timeline["clips"] = kept
 
 
+def _remove_parts(timeline: dict, op: dict) -> None:
+    parts = op.get("parts")
+    if not isinstance(parts, list) or not 0 < len(parts) <= MAX_PARTS:
+        raise EditError("Choose the parts to cut.")
+    for part in parts:
+        _remove(timeline, part if isinstance(part, dict) else {})
+
+
 def _add(timeline: dict, op: dict) -> None:
     """Bring back a part of the source video, without repeating what is already there."""
     start, end = _range(timeline, op)
@@ -172,6 +181,7 @@ OPS = {
     "delete": _delete,
     "move": _move,
     "remove": _remove,
+    "remove_parts": _remove_parts,
     "add": _add,
     "keep_only": _keep_only,
     "set": _set,
@@ -190,26 +200,85 @@ def apply_op(timeline: dict, op: dict) -> dict:
     return result
 
 
+def spoken_lines(timeline: dict, lines: list[dict]) -> list[dict]:
+    """The lines that are mostly heard: line number, frames in the finished edit, source parts.
+
+    A line can go through several pieces, for example when an "um" was cut out of it.
+    """
+    times = [(frame(timeline, line["start"]), frame(timeline, line["end"])) for line in lines]
+    found: list[dict] = []
+    earlier: dict[int, dict] = {}
+    position, last = 0, None
+    for clip in timeline["clips"]:
+        goes_on = last is not None and clip["in"] >= last
+        current: dict[int, dict] = {}
+        for number, (first, end) in enumerate(times):
+            start, stop = max(clip["in"], first), min(clip["out"], end)
+            if stop <= start:
+                continue
+            entry = earlier.get(number) if goes_on else None
+            if entry is None:
+                entry = {"line": number, "start": position + start - clip["in"], "parts": []}
+                found.append(entry)
+            entry["end"] = position + stop - clip["in"]
+            entry["parts"].append((start, stop))
+            current[number] = entry
+        # A piece between two lines does not end a line that goes on after it.
+        earlier, last = ({**earlier, **current} if goes_on else current), clip["out"]
+        position += clip["out"] - clip["in"]
+
+    def is_heard(entry: dict) -> bool:
+        number, parts = entry["line"], entry["parts"]
+        words = lines[number].get("words")
+        if words:
+            return 2 * len(_words_in(timeline, words, parts)) >= len(words)
+        first, end = times[number]
+        return 2 * sum(stop - start for start, stop in parts) >= end - first
+
+    # Skip a sliver: the words are not really heard there.
+    return [entry for entry in found if is_heard(entry)]
+
+
+def word_moment(start: float, end: float) -> float:
+    """A second in which this word is surely heard.
+
+    The end of a word is not exact: a full stop can come late, in the pause after the word.
+    """
+    return min((start + end) / 2, start + 0.15)
+
+
+def _words_in(timeline: dict, words: list, parts: list[tuple[int, int]]) -> list:
+    """The words that are heard in these source parts."""
+    rate = Fraction(timeline["rate"])
+    return [
+        word
+        for word in words
+        if any(first <= word_moment(word[0], word[1]) * rate <= last for first, last in parts)
+    ]
+
+
+def _text_in(timeline: dict, line: dict, parts: list[tuple[int, int]]) -> str:
+    """The words of a line that are still in the edit. All of them when it has no word times."""
+    text = line["text"].strip()
+    if not line.get("words"):
+        return text
+    said = [word for _, _, word in _words_in(timeline, line["words"], parts)]
+    if not said or len(said) == len(line["words"]):
+        return text
+    result = " ".join(said)
+    return result[0].upper() + result[1:] if text[0].isupper() else result
+
+
 def output_captions(timeline: dict, lines: list[dict]) -> list[dict]:
     """Move transcript lines from source time to the time they have in the finished edit."""
-    cues, position = [], 0
-    for clip in timeline["clips"]:
-        for line in lines:
-            start = max(clip["in"], frame(timeline, line["start"]))
-            end = min(clip["out"], frame(timeline, line["end"]))
-            # Skip a sliver: the words are not really heard there.
-            if end - start >= max(
-                1, 0.5 * (line["end"] - line["start"]) * Fraction(timeline["rate"])
-            ):
-                cues.append(
-                    {
-                        "start": seconds(timeline, position + start - clip["in"]),
-                        "end": seconds(timeline, position + end - clip["in"]),
-                        "text": line["text"].strip(),
-                    }
-                )
-        position += clip["out"] - clip["in"]
-    return cues
+    return [
+        {
+            "start": seconds(timeline, entry["start"]),
+            "end": seconds(timeline, entry["end"]),
+            "text": _text_in(timeline, lines[entry["line"]], entry["parts"]),
+        }
+        for entry in spoken_lines(timeline, lines)
+    ]
 
 
 def split_caption(text: str, width: int, rows: int = 1) -> list[str]:

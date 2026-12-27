@@ -34,7 +34,7 @@ def safe_print(text: str = "") -> None:
 # English-only Parakeet. Runs through ONNX Runtime, so PyTorch is not needed.
 SPEECH_MODEL = "nemo-parakeet-tdt-0.6b-v2"
 # Change this name when the way lines are built changes, so old saved transcripts are not reused.
-CACHE_SUFFIX = "parakeet-v2-lines3.json"
+CACHE_SUFFIX = "parakeet-v2-lines4.json"
 
 # Reels are cut at segment edges, so segments must be sentence-sized.
 MAX_SEGMENT_SECONDS = 12.0
@@ -125,6 +125,15 @@ def transcribe_chunk(chunk_path: str, chunk_offset: float) -> list[dict]:
             "start": round(chunk_offset + sentence[0]["start"], 2),
             "end": round(chunk_offset + sentence[-1]["end"], 2),
             "text": " ".join(word["text"] for word in sentence),
+            # Needed to cut single words, such as "um".
+            "words": [
+                [
+                    round(chunk_offset + word["start"], 2),
+                    round(chunk_offset + word["end"], 2),
+                    word["text"],
+                ]
+                for word in sentence
+            ],
         }
         for sentence in _sentences(words)
     ]

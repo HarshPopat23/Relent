@@ -75,9 +75,11 @@ def test_tokens_become_sentences_with_full_video_times(audio):
             (" accept", 3.0, 3.4),
         ],
     )
-    assert run(audio, [result], offset=600.0) == [
-        {"start": 610.0, "end": 612.1, "text": "Acids donate 3.5 protons."},
-        {"start": 612.4, "end": 613.4, "text": "Bases accept"},
+    found = run(audio, [result], offset=600.0)
+    assert found[1]["words"] == [[612.4, 612.9, "Bases"], [613.0, 613.4, "accept"]]
+    assert [(line["start"], line["end"], line["text"]) for line in found] == [
+        (610.0, 612.1, "Acids donate 3.5 protons."),
+        (612.4, 613.4, "Bases accept"),
     ]
 
 
@@ -102,7 +104,8 @@ def test_a_short_pause_does_not_split_a_sentence(audio):
     before = speech(0.0, 1.0, [(" When", 0.0, 0.3), (" it", 0.3, 0.5), (" freezes", 0.5, 1.0)])
     after = speech(1.5, 2.6, [(" ice", 0.0, 0.4), (" floats", 0.4, 0.8), (".", 0.8, 0.9)])
     [segment] = run(audio, [before, after])
-    assert segment == {"start": 0.0, "end": 2.4, "text": "When it freezes ice floats."}
+    assert (segment["start"], segment["end"]) == (0.0, 2.4)
+    assert segment["text"] == "When it freezes ice floats."
 
 
 def test_missing_end_times_stay_inside_the_speech(audio):

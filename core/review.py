@@ -4,7 +4,7 @@ import re
 from uuid import uuid4
 
 from core.passages import _LEADS_ON, _LOST_START
-from core.timeline import EditError, apply_op, frame, total_frames
+from core.timeline import EditError, apply_op, frame, spoken_lines, total_frames
 
 # Leaving out a line with one of these words can turn the meaning around.
 _TURNS_MEANING = re.compile(
@@ -30,14 +30,7 @@ def line_range(timeline: dict, lines: list[dict], first: int, last: int) -> dict
 
 def heard(timeline: dict, lines: list[dict]) -> list[int]:
     """The lines that are mostly heard in the edit, in the order of the edit."""
-    found = []
-    for clip in timeline["clips"]:
-        for number, line in enumerate(lines):
-            start, end = frame(timeline, line["start"]), frame(timeline, line["end"])
-            overlap = min(end, clip["out"]) - max(start, clip["in"])
-            if overlap > 0 and overlap >= (end - start) / 2:
-                found.append(number)
-    return found
+    return [entry["line"] for entry in spoken_lines(timeline, lines)]
 
 
 def warnings(
@@ -110,7 +103,10 @@ def make_proposal(
                 "reason": edit.get("reason", ""),
                 "removed": sorted(set(old) - set(new)),
                 "added": sorted(set(new) - set(old)),
-                "warnings": warnings(old, new, lines),
+                # A cut "um" cannot change the meaning.
+                "warnings": []
+                if edit["op"]["type"] == "remove_parts"
+                else warnings(old, new, lines),
                 "accepted": edit.get("sure", True),
             }
         )

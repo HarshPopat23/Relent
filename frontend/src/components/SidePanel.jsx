@@ -237,6 +237,7 @@ function NotesTab({ result, onLook, lookBusy, lookJob, onSeek }) {
 const EXAMPLES = [
   'Cut the part about ...',
   'Keep only the opening and the ending',
+  'Remove pauses and ums',
   'Add captions',
   'Make it vertical',
 ];
@@ -304,7 +305,7 @@ function EditTab({
           onChange={(event) => setRequest(event.target.value)}
           placeholder="Describe an edit"
         />
-        <p className="hint">Relent can cut, bring back, keep and reorder parts, add captions and change the shape.</p>
+        <p className="hint">Relent can cut, bring back, keep and reorder parts, remove pauses and ums, add captions and change the shape.</p>
         <button className="button" disabled={!request.trim() || busy || !hasTimeline}>
           {busy ? 'Planning edits' : 'Suggest edits'}
         </button>

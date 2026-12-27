@@ -79,8 +79,8 @@ _UNSUPPORTED_EDIT = re.compile(
 def _reject_unsupported_edit(user_request: str) -> None:
     if _UNSUPPORTED_EDIT.search(user_request):
         raise ReelSelectionError(
-            "Reel Studio picks moments by topic. It cannot remove silences or filler words, "
-            "or cut at exact times yet. Describe a topic instead, for example "
+            "This picks moments by topic. To remove pauses or filler words, use the Edit tab. "
+            "Here, describe a topic, for example "
             "'60 second reel about pricing'."
         )
 

@@ -508,6 +508,9 @@ def _plan_topic(
             part = _whole_story(range(part[0] + offset, part[-1] + offset + 1), lines, area_lines)
             if found and part[0] <= found[-1][0][-1] < part[-1]:
                 part = range(found[-1][0][-1] + 1, part[-1] + 1)
+            # A longer part can already hold this one.
+            if any(part[0] >= other[0] and part[-1] <= other[-1] for other, _, _ in found):
+                continue
             found.append((part, score, sure))
         top = max((score for _, score, _ in found), default=0)
         # A clear score wins against a place that only shares some words.

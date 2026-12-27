@@ -78,6 +78,20 @@ if sys.platform == "win32":
     socket.socketpair = _new_pair
 
 
+def _local_server(handler) -> ThreadingHTTPServer:
+    """A server on a free port. Windows can give a port that is reserved, and then listening fails.
+
+    The port is fixed after bind, so only a new server gets another one.
+    """
+    for _ in range(600):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 10013:
+                raise
+    raise RuntimeError("Windows gave no usable port.")
+
+
 def get_sample_segments():
     """Return a mock list of timestamped video segments."""
     return [
@@ -190,7 +204,7 @@ class FakeOpenAIServer:
                 self.end_headers()
                 self.wfile.write(payload)
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = _local_server(Handler)
         self.url = f"http://127.0.0.1:{self._server.server_port}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 

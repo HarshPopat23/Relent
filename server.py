@@ -39,7 +39,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import vector_store, vision
+from core import cleanup, vector_store, vision
 from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
 from core.projects import JobRunner, StaleEdit, Store, now
@@ -59,6 +59,7 @@ from core.script_generator import (
     describe_range,
     select_segments_with_info,
 )
+from core.speaker import read_sound
 from core.summarizer import about
 from core.timeline import (
     EditError,
@@ -252,6 +253,7 @@ def _op_label(op: dict) -> str:
         "delete": "Delete piece",
         "move": "Reorder piece",
         "remove": "Cut part",
+        "remove_parts": "Cut several parts",
         "add": "Bring back part",
         "keep_only": "Keep selection",
         "set": "Change settings",
@@ -1317,7 +1319,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             "subtitle": result.get("subtitle", ""),
             "transcript": result.get("transcript", ""),
             "segments": [
-                {"start": s["start"], "end": s["end"], "text": s["text"]}
+                {key: s[key] for key in ("start", "end", "text", "words") if key in s}
                 for s in result.get("segments", [])
             ],
             "summary": result.get("summary", ""),
@@ -1354,7 +1356,11 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         filename = os.path.basename(reel_path)
         reel_url = f"/api/media/reels/{filename}"
         heard_ids = heard(timeline, segments)
-        selected_segments = [segments[i] for i in heard_ids if 0 <= i < len(segments)]
+        selected_segments = [
+            {key: value for key, value in segments[i].items() if key != "words"}
+            for i in heard_ids
+            if 0 <= i < len(segments)
+        ]
         script_text = build_script_text(selected_segments)
         clip = {
             "script": script_text,
@@ -1438,14 +1444,25 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         user_request = job["payload"]["request"]
         result = dict(project.get("result") or {})
         segments = result.get("segments", [])
-        report("Planning edits", 0.3)
-        edits, reply, refused = plan_edits(
-            user_request,
-            project["timeline"],
-            segments,
-            seen=result.get("seen", []),
-            video=about(project["name"], result.get("summary", "")),
-        )
+        kinds = cleanup.wanted(user_request)
+        if kinds:
+            source = project.get("video_path")
+            if not source or not os.path.isfile(source):
+                raise ValueError("The original video was moved or deleted.")
+            report("Listening for pauses", 0.3)
+            length = timeline_seconds(project["timeline"], project["timeline"]["length"])
+            sound = read_sound(source, 0, length)
+            edits, reply = cleanup.plan(kinds, project["timeline"], segments, sound)
+            refused = []
+        else:
+            report("Planning edits", 0.3)
+            edits, reply, refused = plan_edits(
+                user_request,
+                project["timeline"],
+                segments,
+                seen=result.get("seen", []),
+                video=about(project["name"], result.get("summary", "")),
+            )
         report("Checking cuts", 0.8)
         proposal = make_proposal(
             project["timeline"],

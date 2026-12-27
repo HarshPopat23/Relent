@@ -237,8 +237,21 @@ def _crop(shape: str, steps: list[tuple[int, float]]) -> str:
     )
 
 
+def _short_captions(cues: list[dict], shape: str) -> list[dict]:
+    """Split lines into short captions. Times inside a line are estimated from its length."""
+    found = []
+    for cue in cues:
+        parts = split_caption(cue["text"], CAPTION_CHARACTERS[shape])
+        letters, start = sum(map(len, parts)) or 1, cue["start"]
+        for part in parts:
+            end = start + (cue["end"] - cue["start"]) * len(part) / letters
+            found.append({"start": start, "end": end, "text": part})
+            start = end
+    return found
+
+
 def _caption_file(cues: list[dict], shape: str) -> str:
-    """Write short captions as an ASS file. Times inside a line are estimated from its length."""
+    """Write short captions as an ASS file."""
     width, height = SHAPES.get(shape, (1920, 1080))
     size, margin = (72, 420) if shape == "vertical" else (58, 90)
 
@@ -251,14 +264,9 @@ def _caption_file(cues: list[dict], shape: str) -> str:
 
     events = []
     for cue in cues:
-        parts = split_caption(cue["text"], CAPTION_CHARACTERS[shape])
-        letters, start = sum(map(len, parts)) or 1, cue["start"]
-        for part in parts:
-            end = start + (cue["end"] - cue["start"]) * len(part) / letters
-            # Braces and backslashes are commands in an ASS file.
-            text = part.replace("\\", "/").replace("{", "(").replace("}", ")")
-            events.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Main,,0,0,0,,{text}")
-            start = end
+        # Braces and backslashes are commands in an ASS file.
+        text = cue["text"].replace("\\", "/").replace("{", "(").replace("}", ")")
+        events.append(f"Dialogue: 0,{stamp(cue['start'])},{stamp(cue['end'])},Main,,0,0,0,,{text}")
     path = os.path.join(CLIP_DIR, f"captions_{uuid.uuid4().hex}.ass")
     with open(path, "w", encoding="utf-8") as file:
         file.write(
@@ -288,6 +296,9 @@ def render_timeline(
         raise FileNotFoundError("The source video of this project is missing.")
     rate = Fraction(timeline["rate"])
     ranges, looks, files = [], [], []
+    # Captions of the whole edit, because one line can go through several pieces.
+    captions = output_captions(timeline, lines or []) if timeline["captions"] else []
+    captions, position = _short_captions(captions, timeline["shape"]), 0.0
     try:
         for number, clip in enumerate(timeline["clips"]):
             # Start a quarter of a frame early, so rounding can never skip the first frame.
@@ -299,11 +310,17 @@ def render_timeline(
             else:
                 steps = crops[number]
             look = _crop(timeline["shape"], steps)
-            cues = (
-                output_captions({**timeline, "clips": [clip]}, lines or [])
-                if timeline["captions"]
-                else []
-            )
+            length = float((clip["out"] - clip["in"]) / rate)
+            cues = [
+                {
+                    "start": max(0.0, cue["start"] - position),
+                    "end": min(length, cue["end"] - position),
+                    "text": cue["text"],
+                }
+                for cue in captions
+                if min(position + length, cue["end"]) - max(position, cue["start"]) > 0.01
+            ]
+            position += length
             if cues:
                 files.append(_caption_file(cues, timeline["shape"]))
                 # A relative path with forward slashes needs no escaping, also on Windows.

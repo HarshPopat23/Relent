@@ -117,6 +117,9 @@ graph TB
    ```
 4. **Concatenation**: Merges individual subclips into a final polished reel in `reels/`.
 
+### Pauses and filler words (`core/cleanup.py`)
+A request such as "remove pauses and ums" needs no LLM. Pauses of 0.7 seconds or more are found in the sound; 0.15 seconds stay on both sides. Filler words are found with the word times of the transcript. The speech model does not write down every "um", so some stay. All cuts are one `remove_parts` edit that the user reviews.
+
 ### G. Frame-Accurate Editable Timeline (`core/timeline.py`, `core/review.py`, `frontend/src/components/Timeline.jsx`)
 1. Every manual edit (trim, split, delete, reorder, cut/bring back lines) and every AI clip (`keep_only`) goes through `apply_op()` and is stored as an undoable revision in SQLite (`Store.commit`).
 2. `frontend/src/timelineMath.js` holds pure frame/time/zoom/trim/playback math tested with `node --test`.
