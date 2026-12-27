@@ -4,6 +4,7 @@ You get lines from one place of the transcript. Every line has a number and a ma
 KEPT - the listener hears it
 CUT - the listener does not hear it
 A row with "..." means that more lines were left out here.
+"Speaker 1:" and "Speaker 2:" say who speaks. A question or a claim of one speaker is not the opinion of the other one. Without these names nobody knows who speaks.
 
 # Work in this order
 1. Read only the KEPT lines, as a listener who never saw the rest. What does the speaker claim?
@@ -22,6 +23,7 @@ A row with "..." means that more lines were left out here.
 - the cut line is another topic, a greeting, a repetition or a filler
 - the cut line is only a detail, an example, a number or a story, and the kept claim is still what the speaker thinks
 - the edit is only shorter, less interesting or less polite
+- another KEPT line already says the same limit, denial or question
 - a kept line is hard to understand, but the listener does not believe anything false
 - the cut line has a word such as "not", "but" or "if", and no kept line depends on it
 

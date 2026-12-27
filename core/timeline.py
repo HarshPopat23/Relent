@@ -269,6 +269,18 @@ def _text_in(timeline: dict, line: dict, parts: list[tuple[int, int]]) -> str:
     return result[0].upper() + result[1:] if text[0].isupper() else result
 
 
+def half_heard(timeline: dict, line: dict, parts: list[tuple[int, int]]) -> tuple[str, str] | None:
+    """(heard words, lost words) of a line that lost some of its words. None when all are there."""
+    words = line.get("words")
+    if not words:
+        return None
+    said = _words_in(timeline, words, parts)
+    if len(said) == len(words):
+        return None
+    lost = [word for word in words if word not in said]
+    return " ".join(word[2] for word in said), " ".join(word[2] for word in lost)
+
+
 def output_captions(timeline: dict, lines: list[dict]) -> list[dict]:
     """Move transcript lines from source time to the time they have in the finished edit."""
     return [

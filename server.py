@@ -39,17 +39,19 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import cleanup, meaning, vector_store, vision
+from core import cleanup, meaning, vector_store, vision, voices
 from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
-from core.projects import JobRunner, StaleEdit, Store, now
+from core.projects import JobCancelled, JobRunner, StaleEdit, Store, now
 from core.rag_engine import TranscriptChat, ask_question
 from core.review import (
     apply_accepted,
     heard,
+    leftovers,
     line_range,
     make_clip_proposal,
     make_proposal,
+    mark_leftovers,
     move_edges,
     warnings,
 )
@@ -90,6 +92,11 @@ VIDEO_MEDIA_TYPES = {
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
 MAX_PROJECT_NAME = 120
+MAX_FINE_KEYS = 300
+# One run of the meaning check. The app starts the next one when more places are waiting, so
+# another job does not have to wait for all of them.
+MAX_QUESTIONS = 12
+MAX_RENDER_QUESTIONS = 60
 
 
 def _valid_id(value: str) -> bool:
@@ -226,6 +233,39 @@ def _serialize_job(job: dict) -> dict:
     }
 
 
+def _saved_answers(project: dict) -> dict:
+    """{"known": answers of the meaning check, "fine": the findings that the user accepted}."""
+    saved = (project.get("result") or {}).get("meaning") or {}
+    return {"known": dict(saved.get("known") or {}), "fine": list(saved.get("fine") or [])}
+
+
+def _meaning_state(project: dict) -> dict:
+    """What the meaning check says about the edit as it is now. It never asks the model."""
+    timeline = project.get("timeline")
+    lines = (project.get("result") or {}).get("segments", [])
+    if not timeline or not lines:
+        return {"on": False, "found": [], "checked": 0, "waiting": 0, "note": "", "leftovers": []}
+    model = meaning.service()
+    state = {"on": bool(model), "model": model.model if model else ""}
+    state["leftovers"] = [
+        {**item, "key": f"left:{item['line']}:{item['why']}"}
+        for item in leftovers(heard(timeline, lines), lines)
+    ]
+    if model:
+        saved = _saved_answers(project)
+        state |= meaning.check_edit(timeline, lines, model, saved["known"])
+    else:
+        state |= {"found": [], "checked": 0, "waiting": 0, "note": ""}
+    fine = set(_saved_answers(project)["fine"])
+    for item in [*state["found"], *state["leftovers"]]:
+        item["fine"] = item["key"] in fine
+    return state
+
+
+def _open_findings(state: dict) -> list[dict]:
+    return [item for item in state["found"] if not item["fine"]]
+
+
 def _timeline_state(store: Store, project: dict) -> dict:
     """Return the current timeline, undo/redo metadata, total length, and heard line numbers."""
     timeline = project.get("timeline")
@@ -242,6 +282,7 @@ def _timeline_state(store: Store, project: dict) -> dict:
         "undo_label": active[0]["label"] if active else None,
         "seconds": timeline_seconds(timeline, total_frames(timeline)) if timeline else 0.0,
         "heard": heard(timeline, lines) if timeline else [],
+        "meaning": _meaning_state(project),
     }
 
 
@@ -267,7 +308,7 @@ def _serialize_project(project: dict, store: Store | None = None) -> dict:
     video_path = project.get("video_path")
     has_video = bool(video_path and os.path.isfile(video_path))
     segments = [
-        {"start": item["start"], "end": item["end"], "text": item["text"]}
+        {key: item[key] for key in ("start", "end", "text", "speaker") if key in item}
         for item in result.get("segments", [])
     ]
     clips = [
@@ -741,12 +782,58 @@ async def api_project_restore_version(request: Request):
 
 
 async def api_project_render(request: Request):
+    """Make the video. Findings of the meaning check come first, unless the user says "anyway"."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    anyway = isinstance(body, dict) and body.get("anyway") is True
+    runner: JobRunner = request.app.state.runner
+    job_id = runner.start("render", {"anyway": anyway}, project_id=project["id"])
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_project_meaning(request: Request):
+    """Check the places of the suggestion or the edit that no model has seen yet."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    if not meaning.service():
+        return JSONResponse(
+            {"error": "Choose a model for the meaning check first: MEANING_MODEL in .env."},
+            status_code=409,
+        )
+    runner: JobRunner = request.app.state.runner
+    # A job that already runs reads the newest edit at its end, so a second one is not needed.
+    job_id = runner.active("meaning", project["id"]) or runner.start(
+        "meaning", {}, project_id=project["id"]
+    )
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_project_meaning_fine(request: Request):
+    """The user listened to a finding and says that it is fine, or takes that back."""
     store, project, err = _load_editable_project(request)
     if err:
         return err
-    runner: JobRunner = request.app.state.runner
-    job_id = runner.start("render", {}, project_id=project["id"])
-    return JSONResponse({"job_id": job_id}, status_code=202)
+    try:
+        body = await request.json()
+        key, fine = body.get("key"), body.get("fine", True)
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not isinstance(key, str) or not 0 < len(key) <= 80 or not isinstance(fine, bool):
+        return JSONResponse({"error": "Provide key and fine."}, status_code=422)
+
+    def change(result: dict) -> None:
+        saved = result.setdefault("meaning", {})
+        keys = [item for item in saved.get("fine") or [] if item != key]
+        saved["fine"] = ([*keys, key] if fine else keys)[-MAX_FINE_KEYS:]
+
+    store.change_result(project["id"], change)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
 
 
 async def api_project_patch_proposal(request: Request):
@@ -799,6 +886,12 @@ async def api_project_patch_proposal(request: Request):
         proposal["frames_after"] = 0
         warn_list = []
 
+    mark_leftovers(timeline, lines, proposal)
+    model = meaning.service()
+    if model:
+        # Known answers only. The app asks for a new check when something is waiting.
+        known = _saved_answers(project)["known"]
+        meaning.check(timeline, lines, proposal, model, known, ask=0)
     store.set_proposal(project["id"], proposal)
     return JSONResponse(
         {
@@ -1407,7 +1500,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             user_request,
             reasons=reasons,
         )
-        check_meaning(project["timeline"], segments, proposal, report)
+        check_meaning(project, proposal, report)
         store.set_proposal(project_id, proposal)
         return {"project_id": project_id, "proposal_id": proposal["id"]}
 
@@ -1422,6 +1515,22 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             raise ValueError("This project has no picture to edit.")
         timeline = project["timeline"]
         revision = project["revision"]
+        model = meaning.service()
+        if model and not job["payload"].get("anyway"):
+            with_speakers(project, report, 0.1)
+            known = _saved_answers(project)["known"]
+            lines = (project.get("result") or {}).get("segments", [])
+            try:
+                meaning.check_edit(
+                    timeline, lines, model, known, MAX_RENDER_QUESTIONS, checking(report, 0.2)
+                )
+            finally:
+                save_answers(project_id, known)
+            project = store.project(project_id)
+            found = _open_findings(_meaning_state({**project, "timeline": timeline}))
+            if found:
+                # The user sees them first and decides. Nothing is rendered yet.
+                return {"project_id": project_id, "reel_url": None, "meaning": len(found)}
         result = project.get("result") or {}
         segments = result.get("segments", [])
         crops = None
@@ -1433,11 +1542,88 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
         return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
 
-    def check_meaning(timeline: dict, segments: list[dict], proposal: dict, report) -> None:
+    def with_speakers(project: dict, report, at: float) -> list[dict]:
+        """The transcript lines. The first time, find out who says each line."""
+        segments = (project.get("result") or {}).get("segments", [])
+        source = project.get("video_path")
+        if not segments or all("speaker" in line for line in segments):
+            return segments
+        if not source or not os.path.isfile(source):
+            return segments
+        report("Finding the speakers", at)
+        try:
+            found = voices.in_video(
+                source, segments, lambda part: report("Finding the speakers", at)
+            )
+        except JobCancelled:
+            raise
+        except Exception as exc:
+            # The check also works without names.
+            print(f"Could not find the speakers: {exc}")
+            return segments
+
+        def change(result: dict) -> None:
+            for line, who in zip(result.get("segments", []), found, strict=False):
+                line["speaker"] = who
+
+        saved = store.change_result(project["id"], change)
+        project["result"] = saved or project["result"]
+        return project["result"]["segments"]
+
+    def save_answers(project_id: str, known: dict) -> None:
+        def change(result: dict) -> None:
+            saved = result.setdefault("meaning", {})
+            answers = {**(saved.get("known") or {}), **known}
+            saved["known"] = dict(list(answers.items())[-meaning.SAVED_ANSWERS :])
+
+        store.change_result(project_id, change)
+
+    def checking(report, at: float):
+        return lambda done, total: report(f"Checking the meaning: {done + 1} of {total}", at)
+
+    def check_meaning(project: dict, proposal: dict, report) -> None:
         model = meaning.service()
-        if model:
-            report("Checking the meaning", 0.9)
-            meaning.check(timeline, segments, proposal, model)
+        if not model:
+            return
+        segments = with_speakers(project, report, 0.85)
+        report("Checking the meaning", 0.9)
+        known = _saved_answers(project)["known"]
+        meaning.check(
+            project["timeline"], segments, proposal, model, known, report=checking(report, 0.9)
+        )
+        save_answers(project["id"], known)
+
+    def handle_meaning(job: dict, report) -> dict:
+        project = store.project(job.get("project_id") or "")
+        model = meaning.service()
+        if not project or not project.get("timeline") or not model:
+            raise ValueError("Project not found.")
+        report("Checking the meaning", 0.1)
+        segments = with_speakers(project, report, 0.1)
+        known = _saved_answers(project)["known"]
+        progress = checking(report, 0.5)
+        try:
+            if project.get("proposal"):
+                draft = project["proposal"]
+                meaning.check(
+                    project["timeline"], segments, draft, model, known, MAX_QUESTIONS, progress
+                )
+                note = draft["meaning"]["note"]
+            else:
+                state = meaning.check_edit(
+                    project["timeline"], segments, model, known, MAX_QUESTIONS, progress
+                )
+                note = state["note"]
+        finally:
+            save_answers(project["id"], known)
+
+        def newest(proposal: dict) -> None:
+            # The user may have changed the suggestion while the model was thinking.
+            meaning.check(project["timeline"], segments, proposal, model, known, ask=0)
+            proposal["meaning"]["note"] = note
+
+        store.change_proposal(project["id"], newest)
+        return {"project_id": project["id"], "note": note}
 
     def handle_edit(job: dict, report) -> dict:
         project_id = job.get("project_id")
@@ -1497,7 +1683,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
                 "reply": message,
                 "problems": proposal["problems"],
             }
-        check_meaning(project["timeline"], segments, proposal, report)
+        check_meaning(project, proposal, report)
         store.set_proposal(project_id, proposal)
         return {"project_id": project_id, "proposal_id": proposal["id"], "reply": reply}
 
@@ -1584,6 +1770,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         "edit": handle_edit,
         "editing_copy": handle_editing_copy,
         "look": handle_look,
+        "meaning": handle_meaning,
     }
 
 
@@ -1627,6 +1814,8 @@ def create_app(
         Route("/api/projects/{id}/proposal/preview", api_project_preview_proposal, methods=["GET"]),
         Route("/api/projects/{id}/proposal/apply", api_project_apply_proposal, methods=["POST"]),
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
+        Route("/api/projects/{id}/meaning", api_project_meaning, methods=["POST"]),
+        Route("/api/projects/{id}/meaning/fine", api_project_meaning_fine, methods=["POST"]),
         Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
         Route("/api/projects/{id}/export/timeline.xml", api_export_xml, methods=["GET"]),
         Route("/api/projects/{id}/export/timeline.fcpxml", api_export_xml, methods=["GET"]),

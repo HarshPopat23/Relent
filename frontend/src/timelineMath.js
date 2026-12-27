@@ -28,6 +28,14 @@ export function secondsToFrames(timeline, seconds) {
   return Math.min(max, Math.max(0, raw));
 }
 
+/** First and last source frame of a change, or null when it has no place in the video. */
+export function opRange(op) {
+  if (typeof op?.in === 'number' && typeof op?.out === 'number') return [op.in, op.out];
+  const parts = op?.parts || [];
+  if (!parts.length) return null;
+  return [Math.min(...parts.map((part) => part.in)), Math.max(...parts.map((part) => part.out))];
+}
+
 export function clipLayouts(timeline) {
   if (!timeline?.clips?.length) return [];
   let cursor = 0;

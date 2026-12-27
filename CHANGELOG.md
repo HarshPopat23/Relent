@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Vertical and square videos follow the person who speaks (LR-ASD), and shots without a face follow what catches the eye (UNISAL). Both models run on this computer.
 - Optional meaning check: a model compares each suggested cut with the original words and offers to keep the missing sentence.
+- The meaning check now covers every edit: moved edges, changed choices, cuts by hand and the finished video. Known answers are used again, so only new places need the model. "Make video" shows open warnings first.
+- The meaning check asks two short questions more before it warns, to give fewer false warnings.
+- Corrections that come minutes later are compared with the sentence they are about.
+- Relent finds out which speaker says each line (CAM++, on this computer) and shows it in the transcript.
+- Sentences that belong to a cut are shown, with a button to cut them too or to bring the missing part back.
+- "Keep only" suggestions show the right time, and "Listen" plays the right part.
+- `scripts/make_real_cuts.py` makes fair test cuts from real projects, and a page to label them.
 - Word checks also find lost questions, jokes and quotes, and give fewer false warnings.
 - "Remove pauses and ums" in the Edit tab. Pauses are found in the sound, without an AI model.
 - `scripts/record_chat_edits.py` saves the raw answers of the model for chat edits.

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Play } from 'lucide-react';
 import { clock } from '../time';
-import { framesToSeconds } from '../timelineMath';
+import { framesToSeconds, opRange } from '../timelineMath';
+import { leftoverText } from '../leftovers';
+import MeaningStatus from './MeaningStatus';
 
 function sentenceRange(change, segments, kept) {
   const isRemoval = change.op?.type === 'remove' || ((change.removed?.length ?? 0) > 0 && !(change.added?.length ?? 0));
@@ -70,6 +72,9 @@ export default function ReviewPanel({
   onApply,
   onDiscard,
   onAskAgain,
+  onCheckMeaning,
+  checking,
+  checkNote,
 }) {
   const [expanded, setExpanded] = useState({});
   const panelRef = useRef(null);
@@ -84,7 +89,7 @@ export default function ReviewPanel({
   const keptCount = changes.filter((c) => c.accepted).length;
   const isClip = changes.every((c) => c.op?.type === 'keep_part');
   const stale = proposal.revision !== revision;
-  const anyWarning = changes.some((c) => (c.warnings || []).length > 0 || (c.meaning || []).length > 0);
+  const anyWarning = changes.some((c) => ['warnings', 'meaning', 'leftovers'].some((kind) => c[kind]?.length > 0));
   const checked = proposal.meaning;
   const displaySeconds =
     typeof seconds === 'number'
@@ -149,10 +154,14 @@ export default function ReviewPanel({
         </p>
       )}
       {checked && (
-        <p className="hint">
-          {checked.checked > 0 && `Meaning checked in ${checked.checked} ${checked.checked === 1 ? 'place' : 'places'} by ${checked.model}. `}
-          {checked.note}
-        </p>
+        <MeaningStatus
+          checked={checked.checked}
+          waiting={checked.waiting || 0}
+          model={checked.model}
+          note={checkNote || checked.note}
+          progress={checking}
+          onCheck={onCheckMeaning}
+        />
       )}
 
       <div className="review-bulk">
@@ -169,8 +178,13 @@ export default function ReviewPanel({
           const lines = sentenceRange(change, segments, keptLines);
           const isOpen = Boolean(expanded[change.id]);
           const places = change.op?.type === 'remove_parts' ? change.op.parts : null;
-          const startSec = timeline && typeof change.op?.in === 'number' ? framesToSeconds(timeline, change.op.in) : 0;
-          const endSec = timeline && typeof change.op?.out === 'number' ? framesToSeconds(timeline, change.op.out) : startSec;
+          const range = opRange(change.op);
+          const startSec = range ? framesToSeconds(timeline, range[0]) : 0;
+          const endSec = range ? framesToSeconds(timeline, range[1]) : 0;
+          // The word check may have found the same sentence. One warning is enough.
+          const told = [...(change.meaning || []), ...(change.leftovers || [])]
+            .map((finding) => segments[finding.line]?.text?.trim()).filter(Boolean);
+          const warnings = (change.warnings || []).filter((text) => !told.some((line) => text.includes(line)));
           return (
             <li
               key={change.id}
@@ -181,7 +195,7 @@ export default function ReviewPanel({
             >
               <div className="review-card-top">
                 <strong>{change.label}</strong>
-                {!places && <time>{clock(startSec)} – {clock(endSec)}</time>}
+                {!places && range && <time>{clock(startSec)} – {clock(endSec)}</time>}
               </div>
               {change.reason && <p className="hint">{change.reason}</p>}
 
@@ -237,7 +251,25 @@ export default function ReviewPanel({
                   </div>
                 </div>
               ))}
-              {(change.warnings || []).map((warning, wIdx) => (
+              {(change.leftovers || []).map((item) => (
+                <div key={`${item.line}-${item.why}`} className="review-warning">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <div>
+                    <p><strong>{leftoverText(item)}</strong> “{item.text}”</p>
+                    {typeof item.start === 'number' && (
+                      <button
+                        type="button"
+                        className="button quiet tl-btn"
+                        disabled={busy}
+                        onClick={() => onMoveEdge(change.id, item.start, item.end)}
+                      >
+                        {change.op?.type === 'remove' ? 'Cut this sentence too' : 'Keep the missing part too'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {warnings.map((warning, wIdx) => (
                 <p key={wIdx} className="review-warning">
                   <AlertTriangle size={16} aria-hidden="true" />
                   <span><strong>Check this:</strong> {warning}</span>
@@ -287,7 +319,7 @@ export default function ReviewPanel({
                 >
                   {choiceWords(change)[1]}
                 </button>
-                {!places && (
+                {!places && range && (
                   <button
                     type="button"
                     className="button quiet tl-btn"

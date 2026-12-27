@@ -51,6 +51,11 @@ export default function Transcript({ segments, seen = [], heardSet, onSeek, onEd
     }
   };
 
+  // One name for all lines says nothing.
+  const severalPeople = new Set(segments.map((line) => line.speaker).filter((who) => who != null)).size > 1;
+  const newSpeaker = (line) =>
+    severalPeople && line.speaker != null && line.speaker !== segments.slice(0, line.index).findLast((l) => l.speaker != null)?.speaker;
+
   const hasSelection = selected.length > 0;
   const first = hasSelection ? Math.min(...selected) : 0;
   const last = hasSelection ? Math.max(...selected) : 0;
@@ -90,6 +95,7 @@ export default function Transcript({ segments, seen = [], heardSet, onSeek, onEd
               >
                 <time>{clock(line.start)}</time>
                 <span>
+                  {newSpeaker(line) && <span className="speaker">Speaker {line.speaker + 1}</span>}
                   {line.text}
                   {!isHeard && <span className="hidden"> Cut</span>}
                 </span>

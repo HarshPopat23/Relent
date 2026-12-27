@@ -6,6 +6,7 @@ import {
   editFrameToSource,
   nextPlaybackTarget,
   nextZoom,
+  opRange,
   sourceFrameToEdit,
   totalFrames,
   automaticCrop,
@@ -74,4 +75,11 @@ test('crop preview matches the finished vertical and square video', () => {
   ];
   assert.equal(automaticCrop(timeline, { in: 0, out: 90 }, seen), 0.3);
   assert.equal(automaticCrop(timeline, { in: 90, out: 200 }, seen), 0.5);
+});
+
+test('opRange gives the place of every kind of change', () => {
+  assert.deepEqual(opRange({ type: 'remove', in: 5, out: 9 }), [5, 9]);
+  assert.deepEqual(opRange({ type: 'keep_only', parts: [{ in: 40, out: 50 }, { in: 7, out: 20 }] }), [7, 50]);
+  assert.equal(opRange({ type: 'set', captions: true }), null);
+  assert.equal(opRange(undefined), null);
 });

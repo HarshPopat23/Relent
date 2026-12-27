@@ -106,24 +106,31 @@ class Store:
 
     def change_result(self, project_id: str, change) -> dict | None:
         """Let change(result) edit the newest saved result. Nothing can be saved in between."""
+        return self._change(project_id, "result", change, ", updated_at = ?", (now(),))
+
+    def change_proposal(self, project_id: str, change) -> dict | None:
+        """Let change(proposal) edit the waiting suggestion, if there is still one."""
+        return self._change(project_id, "proposal", change)
+
+    def _change(self, project_id: str, column: str, change, more: str = "", values: tuple = ()):
         with closing(self._open()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 row = db.execute(
-                    "SELECT result FROM projects WHERE id = ?", (project_id,)
+                    f"SELECT {column} FROM projects WHERE id = ?", (project_id,)
                 ).fetchone()
-                result = json.loads(row["result"]) if row else None
-                if row:
-                    change(result)
+                data = json.loads(row[column]) if row and row[column] else None
+                if data is not None:
+                    change(data)
                     db.execute(
-                        "UPDATE projects SET result = ?, updated_at = ? WHERE id = ?",
-                        (json.dumps(result), now(), project_id),
+                        f"UPDATE projects SET {column} = ?{more} WHERE id = ?",
+                        (json.dumps(data), *values, project_id),
                     )
                 db.execute("COMMIT")
             except BaseException:
                 db.execute("ROLLBACK")
                 raise
-        return result
+        return data
 
     def delete_project(self, project_id: str) -> bool:
         return bool(self._write("DELETE FROM projects WHERE id = ?", (project_id,)))
@@ -271,6 +278,15 @@ class JobRunner:
         )
         self._queue.put(job_id)
         return job_id
+
+    def active(self, kind: str, project_id: str) -> str | None:
+        """The job of this kind that is already waiting or running for a project."""
+        rows = self.store._rows(
+            "SELECT id FROM jobs WHERE kind = ? AND project_id = ?"
+            " AND status IN ('waiting', 'running') ORDER BY created_at DESC LIMIT 1",
+            (kind, project_id),
+        )
+        return rows[0]["id"] if rows else None
 
     def cancel(self, job_id: str) -> bool:
         """A waiting job stops now. A running one stops at its next progress report."""

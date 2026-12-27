@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { getJson, postJson } from '../api';
 
-export default function ExportDialog({ open, projectId, timeline, onClose, returnFocusRef }) {
+function meaningText(meaning) {
+  const open = [...(meaning?.found || []), ...(meaning?.leftovers || [])].filter((item) => !item.fine).length;
+  if (open) return `${open} ${open === 1 ? 'place' : 'places'} in this edit may change the meaning. You find them in the Clip tab, under Meaning check.`;
+  if (meaning?.waiting) return `${meaning.waiting} ${meaning.waiting === 1 ? 'cut is' : 'cuts are'} not checked for the meaning yet.`;
+  return '';
+}
+
+export default function ExportDialog({ open, projectId, timeline, meaning, onClose, returnFocusRef }) {
   const dialogRef = useRef(null);
   const [check, setCheck] = useState(null);
   const [error, setError] = useState('');
@@ -73,6 +80,8 @@ export default function ExportDialog({ open, projectId, timeline, onClose, retur
         <h2 id="export-title">Export for an editor</h2>
 
         {error && <p className="problem" role="alert">{error}</p>}
+
+        {meaningText(meaning) && <p className="problem" role="alert">{meaningText(meaning)}</p>}
 
         {(check?.warnings || []).map((warning, idx) => (
           <p key={idx} className="problem" role="alert">{warning}</p>

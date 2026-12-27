@@ -3,7 +3,7 @@
 import re
 from uuid import uuid4
 
-from core.passages import _LEADS_ON, _LOST_START
+from core.passages import _FINISHED, _LEADS_ON, _LOST_START
 from core.timeline import EditError, apply_op, frame, spoken_lines, total_frames
 
 # A cut sentence that limits, corrects or takes back what was said just before it.
@@ -14,7 +14,7 @@ _LIMITS = re.compile(
     r"(?:it|that|this)\s+only\b)",
     re.IGNORECASE,
 )
-_TAKES_BACK = re.compile(
+TAKES_BACK = re.compile(
     r"\b(?:kidding|joking|(?:a|the)\s+joke|sarcas\w+|never\s+happened|correct\s+(?:that|this|myself)|"
     r"(?:that|this|it)(?:\s+(?:is|was)|[\u2019']s)\s+(?:not\s+(?:true|right|what)|wrong|false|a\s+lie|"
     r"exactly\s+what\s+you\s+should)|"
@@ -34,6 +34,13 @@ _OTHER_VOICE = re.compile(
     r"^(?!.*\bI\s+(?:say|said|tell|told|think|wrote)\b).*\b(?:says?|said|saying|tells?|told|telling|"
     r"claims?|claimed|thinks?|wrote|his\s+words|her\s+words|their\s+words)"
     r"(?:\s+(?!not\b)[\w\u2019']+){0,4}\s*[.:,]?$",
+    re.IGNORECASE,
+)
+# "And this is, I'm not saying all the time" goes on with the sentence that was cut before it.
+_GOES_ON = re.compile(
+    r"^(?:and|but|so|or|because|also|plus)\b[\s,]+(?:(?:again|i\s+mean|you\s+know|listen|like|then)[\s,]+)*"
+    r"(?:this|that|these|those|it|they|them|he|she|which|only|not|if|when|unless|even|sometimes|"
+    r"i(?:[\u2019']m|\s+am)\s+not\s+saying)\b",
     re.IGNORECASE,
 )
 # How far behind the end of a kept part a correction can be.
@@ -67,7 +74,7 @@ def _correction(left: int, kept: set[int], lines: list[dict]) -> list[str]:
         if number in kept:
             break
         text = lines[number]["text"].strip()
-        if (number == left + 1 and _LIMITS.search(text)) or _TAKES_BACK.search(text):
+        if (number == left + 1 and _LIMITS.search(text)) or TAKES_BACK.search(text):
             return [f"A cut sentence may change the meaning: “{text}”"]
     return []
 
@@ -112,6 +119,88 @@ def warnings(
     return found
 
 
+def leftovers(after: list[int], lines: list[dict]) -> list[dict]:
+    """Kept lines that belong to a cut: half a sentence, or a sentence that goes on with it.
+
+    {"line", "text", "why"}. These are simple word checks, like warnings().
+    """
+    kept, found = set(after), []
+
+    def text(number: int) -> str:
+        return lines[number]["text"].strip()
+
+    # Without punctuation nobody can see where a sentence ends.
+    marked = sum(bool(_FINISHED.search(line["text"].strip())) for line in lines) >= len(lines) * 0.3
+    for place, line in enumerate(after):
+        before = after[place - 1] if place else None
+        if line and line - 1 != before and line - 1 not in kept:
+            half = marked and not _FINISHED.search(text(line - 1)) and not text(line)[:1].isupper()
+            if half:
+                found.append({"line": line, "text": text(line), "why": "half"})
+            elif _GOES_ON.search(text(line)):
+                found.append({"line": line, "text": text(line), "why": "goes on"})
+        behind = after[place + 1] if place + 1 < len(after) else None
+        if line + 1 < len(lines) and line + 1 != behind and line + 1 not in kept:
+            broken = marked and not _FINISHED.search(text(line)) and text(line + 1)[:1].islower()
+            if broken:
+                found.append({"line": line, "text": text(line), "why": "no end"})
+    return found
+
+
+def steps(timeline: dict, proposal: dict):
+    """(change, edit before, edit after) for every change that can cut something.
+
+    The passages of a clip belong together, so they are one step without a change.
+    """
+    changes = proposal["changes"]
+    parts = [change for change in changes if change["op"]["type"] == "keep_part"]
+    if parts:
+        chosen = [change["op"] for change in parts if change["accepted"]]
+        if chosen:
+            yield None, timeline, apply_op(timeline, {"type": "keep_only", "parts": chosen})
+        return
+    draft = timeline
+    for change in changes:
+        try:
+            changed = apply_op(draft, change["op"])
+        except EditError:
+            continue
+        if change["op"]["type"] not in ("set", "remove_parts"):
+            yield change, draft, changed
+        if change["accepted"]:
+            draft = changed
+
+
+def mark_leftovers(timeline: dict, lines: list[dict], proposal: dict) -> None:
+    """Write "leftovers" to the changes, with how far an edge must move to solve each one."""
+    for change in proposal["changes"]:
+        change["leftovers"] = []
+    for change, was, now in steps(timeline, proposal):
+        old = {(item["line"], item["why"]) for item in leftovers(heard(was, lines), lines)}
+        for item in leftovers(heard(now, lines), lines):
+            if (item["line"], item["why"]) in old:
+                continue
+            line, target = item["line"], change
+            if target is None:
+                target = next(
+                    (c for c in proposal["changes"] if c["accepted"] and line in c["added"]), None
+                )
+                if target is None:
+                    continue
+            at_end = item["why"] == "no end"
+            move = {}
+            if target["op"]["type"] == "keep_part":
+                edge = target["added"][-1 if at_end else 0]
+                if line == edge:
+                    move = {"start": 0, "end": 1} if at_end else {"start": -1, "end": 0}
+            elif target["op"]["type"] == "remove" and target["removed"]:
+                if at_end and line + 1 == target["removed"][0]:
+                    move = {"start": -1, "end": 0}
+                elif not at_end and line - 1 == target["removed"][-1]:
+                    move = {"start": 0, "end": 1}
+            target["leftovers"].append({**item, **move})
+
+
 def make_proposal(
     timeline: dict, revision: int, lines: list[dict], edits: list[dict], title: str, reply: str = ""
 ) -> dict:
@@ -152,7 +241,7 @@ def make_proposal(
         )
         if edit.get("sure", True):
             draft = changed
-    return {
+    proposal = {
         "id": uuid4().hex,
         "title": title,
         "reply": reply,
@@ -162,6 +251,8 @@ def make_proposal(
         "frames_before": total_frames(timeline),
         "frames_after": total_frames(draft),
     }
+    mark_leftovers(timeline, lines, proposal)
+    return proposal
 
 
 def make_clip_proposal(
@@ -200,6 +291,7 @@ def make_clip_proposal(
         "frames_before": total_frames(timeline),
     }
     proposal["frames_after"] = total_frames(apply_accepted(timeline, proposal)[0])
+    mark_leftovers(timeline, lines, proposal)
     return proposal
 
 

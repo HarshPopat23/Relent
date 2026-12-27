@@ -8,7 +8,13 @@ import pytest
 
 from core import meaning
 from core.llm import LLMError, Service, chat
-from core.review import make_clip_proposal, make_proposal, move_edges, warnings
+from core.review import (
+    make_clip_proposal,
+    make_proposal,
+    mark_leftovers,
+    move_edges,
+    warnings,
+)
 from core.timeline import new_timeline
 
 MODEL = Service("http://localhost:11434/v1", "", "small")
@@ -72,29 +78,128 @@ def test_the_word_checks_stay_useful():
     assert caught >= 21 and wrong <= 4
 
 
+def edit_of(*kept, count=100, lines=None):
+    """An edit that keeps these lines, in this order. Every line is 2 seconds long."""
+    lines = lines or make_lines(*[f"Line {n}." for n in range(count)])
+    clips = [{"id": n, "in": line * 50, "out": line * 50 + 50} for n, line in enumerate(kept)]
+    timeline = {**new_timeline(Fraction(25), len(lines) * 2), "clips": clips}
+    return meaning.Edit(timeline, lines)
+
+
 def test_each_cut_is_shown_with_the_lines_around_it():
-    [place] = meaning.places(list(range(7)), [0, 1, 4, 5, 6])
-    text = meaning.listing(place, LINES)
-    assert text.splitlines()[:4] == [
+    edit = edit_of(0, 1, 4, 5, 6, lines=LINES)
+    [place] = meaning.places(edit)
+    assert meaning.listing(place, edit).splitlines()[:4] == [
         "1 KEPT Welcome back.",
         "2 KEPT You should quit your job.",
         "3 CUT It is a big step.",
         "4 CUT But only with two years of savings.",
     ]
+    words = meaning.listing(place, edit, marks=False, only_kept=True)
+    assert words.splitlines()[1:3] == ["You should quit your job.", "My sister did it."]
+
+    def cut(*kept, count):
+        return [
+            [line for line, kept_ in place if not kept_]
+            for place in meaning.places(edit_of(*kept, count=count))
+        ]
+
     # A long cut is shown at both ends, and only next to a kept line.
-    [long] = meaning.places(list(range(100)), [*range(20), *range(80, 100)])
-    assert [line for line, kept in long if not kept] == [*range(20, 30), -1, *range(70, 80)]
-    [start] = meaning.places(list(range(50)), list(range(40, 50)))
-    assert [line for line, kept in start if not kept] == [-1, *range(30, 40)]
+    assert cut(*range(20), *range(80, 100), count=100) == [[*range(20, 30), -1, *range(70, 80)]]
+    assert cut(*range(40, 50), count=50) == [[-1, *range(30, 40)]]
+    assert cut(*range(10), count=50) == [[*range(10, 20), -1]]
+    for length in (1, 9, 10, 11, 19, 20):
+        assert cut(*range(5), *range(5 + length, 40), count=40) == [[*range(5, 5 + length)]]
     # Two cuts are two questions, and nothing is asked without a cut.
-    assert len(meaning.places(list(range(9)), [0, 1, 4, 7, 8])) == 2
-    assert meaning.places([0, 1], [0, 1]) == []
+    assert cut(0, 1, 4, 7, 8, count=9) == [[2, 3], [5, 6]]
+    assert cut(*range(9), count=9) == []
 
 
-def test_an_answer_needs_a_cut_line_as_proof():
-    [place] = meaning.places(list(range(7)), [0, 1, 4, 5, 6])
-    found = meaning.read_answer("Sure! " + answer(4), place)
-    assert found["line"] == 3 and found["rule"] == "condition"
+def test_moved_parts_are_checked_where_they_are_heard_now():
+    # Line 3 is cut. Lines 4 to 6 were moved to the start.
+    places = meaning.places(edit_of(4, 5, 6, 0, 1, 2, count=8))
+    assert places[0] == [(3, False), (4, True), (5, True), (6, True)]
+    assert [line for line, kept in places[1] if not kept] == [7]
+    assert places[-1][-1] == (3, False)
+    assert all(line in range(8) for place in places for line, _ in place)
+
+
+def test_a_trim_in_the_middle_of_a_sentence_is_a_cut_too():
+    words = ["I", "would", "do", "it", "again", "but", "never", "alone."]
+    line = {"start": 0.0, "end": 4.0, "text": " ".join(words)}
+    line["words"] = [[n * 0.5, n * 0.5 + 0.4, word] for n, word in enumerate(words)]
+    timeline = {**new_timeline(Fraction(25), 4), "clips": [{"id": 1, "in": 0, "out": 62}]}
+    edit = meaning.Edit(timeline, [line])
+    [place] = meaning.places(edit)
+    assert meaning.listing(place, edit).splitlines() == [
+        "1 KEPT I would do it again",
+        "2 CUT but never alone.",
+    ]
+    # A cut "um" is not a question for the model.
+    line["words"][5][2] = "um"
+    timeline["clips"] = [{"id": 1, "in": 0, "out": 62}, {"id": 2, "in": 75, "out": 100}]
+    assert meaning.places(meaning.Edit(timeline, [line])) == []
+
+
+def test_a_correction_that_comes_much_later_is_compared_with_its_claim():
+    texts = [f"This is sentence number {n}." for n in range(80)]
+    texts[10] = "The new battery is completely waterproof."
+    texts[60] = "Earlier I said the battery is waterproof, that is not true."
+    edit = edit_of(*range(5, 20), lines=make_lines(*texts))
+    far = [place for place in meaning.places(edit) if (60, False) in place]
+    assert len(far) == 1 and (10, True) in far[0] and (-1, False) in far[0]
+    # When the correction is heard, or the claim is cut, there is nothing to ask.
+    for kept in ([*range(5, 20), 60], range(12, 20)):
+        edit = edit_of(*kept, lines=make_lines(*texts))
+        assert not any((60, False) in place for place in meaning.places(edit))
+
+
+def test_the_model_sees_who_speaks():
+    lines = [
+        {**line, "speaker": who} for line, who in zip(LINES, (0, 1, 1, None, 1, 0, 0), strict=True)
+    ]
+    edit = edit_of(0, 1, 4, 5, 6, lines=lines)
+    rows = meaning.listing(meaning.places(edit)[0], edit).splitlines()
+    assert rows[1] == "2 KEPT Speaker 2: You should quit your job."
+    assert rows[3] == "4 CUT But only with two years of savings."
+    # With one speaker the name says nothing.
+    alone = edit_of(0, 1, 4, 5, 6, lines=[{**line, "speaker": 0} for line in LINES])
+    assert "Speaker" not in meaning.listing(meaning.places(alone)[0], alone)
+
+
+class FakeModel:
+    """Finds the sentence about savings when it was cut. Counts the questions of each kind."""
+
+    def __init__(self, heard=True, meant=False):
+        self.asked, self.heard, self.meant = [], heard, meant
+
+    def __call__(self, system, text, **options):
+        self.asked.append(system)
+        if system == meaning.HEARD_PROMPT:
+            return json.dumps({"agrees": self.heard})
+        if system == meaning.MEANT_PROMPT:
+            return json.dumps({"agrees": self.meant})
+        number = next((n for n, row in enumerate(text.splitlines(), 1) if "CUT But only" in row), 0)
+        return answer(number, changed=bool(number) and "KEPT You should quit" in text)
+
+
+@pytest.fixture
+def fake_model(monkeypatch):
+    model = FakeModel()
+    monkeypatch.setattr(meaning, "chat", model)
+    return model
+
+
+def test_an_answer_needs_a_cut_line_as_proof(monkeypatch):
+    edit = edit_of(0, 1, 4, 5, 6, lines=LINES)
+    [place] = meaning.places(edit)
+
+    def judged(raw):
+        monkeypatch.setattr(meaning, "chat", lambda *args, **kwargs: raw)
+        return meaning.judge(place, edit, MODEL, "one")
+
+    found = judged("Sure! " + answer(4))
+    assert found["row"] == 4 and found["rule"] == "condition"
     for raw in (
         answer(2),
         answer(0),
@@ -104,41 +209,124 @@ def test_an_answer_needs_a_cut_line_as_proof():
         answer(True),
         answer("4"),
     ):
-        assert meaning.read_answer(raw, place) is None
+        assert judged(raw) is None
     for raw in ("", "no", "{}", "[1]"):
         with pytest.raises(LLMError):
-            meaning.read_answer(raw, place)
+            judged(raw)
 
 
-def test_the_button_keeps_the_missing_sentence(monkeypatch):
-    monkeypatch.setattr(meaning, "chat", lambda *args, **kwargs: answer(4))
-    proposal = cut(2, 5)
-    meaning.check(TIMELINE, LINES, proposal, MODEL)
+def test_a_warning_must_be_heard_and_not_be_meant(fake_model):
+    edit = edit_of(0, 1, 4, 5, 6, lines=LINES)
+    [place] = meaning.places(edit)
+    log = []
+    assert meaning.judge(place, edit, MODEL, "confirm", log)["row"] == 4
+    assert len(fake_model.asked) == len(log) == 3
+    fake_model.meant = True
+    assert meaning.judge(place, edit, MODEL, "confirm") is None
+    fake_model.heard = fake_model.meant = False
+    assert meaning.judge(place, edit, MODEL, "confirm") is None
+
+
+def test_the_claims_way_reads_the_edit_first(monkeypatch):
+    edit = edit_of(0, 1, 4, 5, 6, lines=LINES)
+    [place] = meaning.places(edit)
+    seen = []
+
+    def reply(system, text, **options):
+        seen.append(text)
+        if system == meaning.CLAIMS_PROMPT:
+            return json.dumps({"claims": ["You should quit.", "Her sister quit."]})
+        result = {"claim": 1, "speaker_means_it": False, "lost_line": 4, "rule": "condition"}
+        return json.dumps({"results": [{**result, "lost_line": 2}, "x", result]})
+
+    monkeypatch.setattr(meaning, "chat", reply)
+    found = meaning.judge(place, edit, MODEL, "claims")
+    assert found["row"] == 4 and found["believes"] == "You should quit."
+    assert "savings" not in seen[0] and "4 CUT But only" in seen[1] and "2 Her sister" in seen[1]
+
+
+def test_the_button_keeps_the_missing_sentence(fake_model):
+    proposal, known = cut(2, 5), {}
+    meaning.check(TIMELINE, LINES, proposal, MODEL, known)
     [change] = proposal["changes"]
     [finding] = change["meaning"]
     assert (finding["line"], finding["start"], finding["end"]) == (3, 2, 0)
-    assert proposal["meaning"] == {"model": "small", "checked": 1, "note": ""}
+    assert proposal["meaning"] == {"model": "small", "checked": 1, "waiting": 0, "note": ""}
     move_edges(TIMELINE, LINES, proposal, 1, finding["start"], finding["end"])
-    assert change["removed"] == [4, 5] and "meaning" not in change
+    assert change["removed"] == [4, 5]
+    # The edge moved, so this place is new. Without a question it waits, and it says so.
+    meaning.check(TIMELINE, LINES, proposal, MODEL, known, ask=0)
+    assert "meaning" not in change and proposal["meaning"]["waiting"] == 1
+    meaning.check(TIMELINE, LINES, proposal, MODEL, known)
+    assert "meaning" not in change and proposal["meaning"]["checked"] == 1
+    # Moving back needs no new question.
+    questions = len(fake_model.asked)
+    move_edges(TIMELINE, LINES, proposal, 1, -2, 0)
+    meaning.check(TIMELINE, LINES, proposal, MODEL, known, ask=0)
+    assert change["meaning"][0]["line"] == 3 and len(fake_model.asked) == questions
 
 
-def test_a_clip_can_get_longer_to_keep_a_sentence(monkeypatch):
-    asked = []
-
-    def reply(rules, text, **options):
-        asked.append(text)
-        number = next((n for n, row in enumerate(text.splitlines(), 1) if "CUT But only" in row), 0)
-        return answer(number, changed=bool(number))
-
-    monkeypatch.setattr(meaning, "chat", reply)
-    proposal = make_clip_proposal(TIMELINE, 0, LINES, [(0, 3.9), (10, 13.9)], "Clip")
-    meaning.check(TIMELINE, LINES, proposal, MODEL)
-    assert len(asked) == 1
+def test_a_clip_can_get_longer_to_keep_a_sentence(fake_model):
+    proposal, known = make_clip_proposal(TIMELINE, 0, LINES, [(0, 3.9), (10, 13.9)], "Clip"), {}
+    meaning.check(TIMELINE, LINES, proposal, MODEL, known)
+    assert proposal["meaning"]["checked"] == 1
     first, second = proposal["changes"]
     assert (first["meaning"][0]["start"], first["meaning"][0]["end"]) == (0, 2)
     assert "meaning" not in second
+    # Without the first passage, nobody hears the advice, so there is nothing to warn about.
+    first["accepted"] = False
+    meaning.check(TIMELINE, LINES, proposal, MODEL, known)
+    assert not any("meaning" in change for change in proposal["changes"])
+    first["accepted"] = True
     move_edges(TIMELINE, LINES, proposal, 1, 0, 2)
     assert first["added"] == [0, 1, 2, 3]
+
+
+def test_an_edit_by_hand_is_checked_and_old_answers_are_used_again(fake_model):
+    timeline, known = {**TIMELINE, "clips": [{"id": 1, "in": 0, "out": 97}]}, {}
+    state = meaning.check_edit(timeline, LINES, MODEL, known)
+    assert (state["checked"], state["waiting"], state["found"]) == (0, 1, [])
+    state = meaning.check_edit(timeline, LINES, MODEL, known, ask=9)
+    [found] = state["found"]
+    assert found["line"] == 3 and found["believes"] == "Everybody should quit."
+    questions = len(fake_model.asked)
+    assert meaning.check_edit(timeline, LINES, MODEL, known)["found"] == [found]
+    assert len(fake_model.asked) == questions
+    # Another model has to answer for itself.
+    other = MODEL._replace(model="other")
+    assert meaning.check_edit(timeline, LINES, other, known)["waiting"] == 1
+
+
+def test_the_rest_of_a_sentence_after_a_cut_is_shown():
+    lines = make_lines(
+        "It is dead.",
+        "You should have a box where you hide your phone.",
+        "Out of sight, out of mind.",
+        "And this is, listen, I'm not saying all the time.",
+        "I run a business.",
+        "People seem less trustworthy, less",
+        "intelligent, all of these things.",
+        "Thank you.",
+    )
+    timeline = new_timeline(Fraction(25), 16)
+
+    def suggest(first, last):
+        op = {"type": "remove", "in": first * 50, "out": last * 50 + 47}
+        label = f"Cut lines {first + 1} to {last + 1}"
+        return make_proposal(timeline, 0, lines, [{"op": op, "label": label}], "x")
+
+    proposal = suggest(1, 2)
+    [item] = proposal["changes"][0]["leftovers"]
+    assert (item["line"], item["why"], item["start"], item["end"]) == (3, "goes on", 0, 1)
+    move_edges(timeline, lines, proposal, 1, 0, 1)
+    mark_leftovers(timeline, lines, proposal)
+    assert proposal["changes"][0]["leftovers"] == []
+    [half] = suggest(4, 5)["changes"][0]["leftovers"]
+    assert (half["line"], half["why"]) == (6, "half")
+    [end] = suggest(6, 7)["changes"][0]["leftovers"]
+    assert (end["line"], end["why"], end["start"]) == (5, "no end", -1)
+    clip = make_clip_proposal(timeline, 0, lines, [(6, 9.9)], "Clip")
+    assert clip["changes"][0]["leftovers"][0]["start"] == -1
 
 
 def test_a_failure_does_not_stop_the_suggestion(monkeypatch):
@@ -149,6 +337,7 @@ def test_a_failure_does_not_stop_the_suggestion(monkeypatch):
     proposal = cut(2, 5)
     meaning.check(TIMELINE, LINES, proposal, MODEL)
     assert proposal["changes"][0]["accepted"] and "rate limit" in proposal["meaning"]["note"]
+    assert proposal["meaning"]["waiting"] == 1 and proposal["meaning"]["checked"] == 0
 
 
 def test_the_check_is_off_until_a_model_is_chosen(monkeypatch):
@@ -157,9 +346,11 @@ def test_the_check_is_off_until_a_model_is_chosen(monkeypatch):
     monkeypatch.setenv("MEANING_MODEL", "openai/gpt-oss-120b")
     monkeypatch.setenv("MEANING_API_KEY", "k")
     monkeypatch.delenv("MEANING_BASE_URL", raising=False)
-    assert meaning.service() == Service(
-        "https://api.groq.com/openai/v1", "k", "openai/gpt-oss-120b"
-    )
+    assert meaning.service() == Service("http://localhost:11434/v1", "k", "openai/gpt-oss-120b")
+    monkeypatch.setenv("MEANING_THINK", "true")
+    assert meaning.service().think
+    monkeypatch.setenv("MEANING_MODE", "nonsense")
+    assert meaning.mode() == "confirm"
 
 
 def test_another_service_needs_https_and_a_key():
@@ -178,6 +369,8 @@ def test_groq_qwen_hides_its_thoughts():
         "extra_body": {"reasoning_format": "hidden"},
     }
     assert _service_options("qwen3.5:4b", MODEL, "medium") == {"reasoning_effort": "none"}
+    thinks = MODEL._replace(think=True)
+    assert _service_options("qwen3.5:4b", thinks, "medium") == {"reasoning_effort": "medium"}
     # gpt-oss does not know this option.
     assert _service_options("openai/gpt-oss-120b", groq, "medium") == {"reasoning_effort": "medium"}
 

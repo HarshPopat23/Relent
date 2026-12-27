@@ -9,6 +9,7 @@ import { deleteJson, getJson, patchJson, postJson } from './api';
 import { editFrameToSource, parseRate, totalFrames } from './timelineMath';
 import { uploadVideo } from './upload';
 
+const AUTO_CHECKS = 12;
 const ACTIVE_STATUSES = new Set(['waiting', 'running', 'cancelling']);
 
 function readProjectParam() {
@@ -60,6 +61,9 @@ export default function App() {
   const unmounted = useRef(false);
   const listenEnd = useRef(null);
   const [versions, setVersions] = useState([]);
+  const [meaningJob, setMeaningJob] = useState(null);
+  const [meaningNote, setMeaningNote] = useState('');
+  const [renderBlocked, setRenderBlocked] = useState(false);
 
   resultRef.current = result;
 
@@ -92,6 +96,7 @@ export default function App() {
         undo_label: state.undo_label,
         seconds: state.seconds,
         heard: state.heard,
+        meaning: state.meaning,
       };
     });
     if (state.timeline?.clips?.length) {
@@ -262,7 +267,8 @@ export default function App() {
             if (job.kind === 'edit' && !job.result?.proposal_id && job.result?.reply) {
               setEditMessage(job.result.reply);
             }
-            if (job.kind === 'render' && latestClip) {
+            setRenderBlocked(job.kind === 'render' && Boolean(job.result?.meaning));
+            if (job.kind === 'render' && latestClip && !job.result?.meaning) {
               video.current?.pause();
               setView('clip');
             }
@@ -592,13 +598,73 @@ export default function App() {
     }
   };
 
-  const renderVideo = async () => {
+  const checkMeaning = useCallback(async () => {
+    const id = resultRef.current?.id;
+    if (!id) return;
+    const here = () => !unmounted.current && resultRef.current?.id === id;
+    setMeaningNote('');
+    setMeaningJob({ status: 'waiting' });
+    // The server checks some places in each job, so a video or another edit can go in between.
+    const runOnce = async () => {
+      const { job_id: jobId } = await postJson(`/api/projects/${encodeURIComponent(id)}/meaning`, {});
+      let job;
+      do {
+        await new Promise((resolve) => { setTimeout(resolve, 1000); });
+        job = await getJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+        if (!here()) return 0;
+        setMeaningJob(job);
+      } while (ACTIVE_STATUSES.has(job.status));
+      const data = await getJson(`/api/projects/${encodeURIComponent(id)}`);
+      if (!here()) return 0;
+      // Take only what the check changed. The user may have edited in the meantime.
+      setResult((prev) => (prev ? {
+        ...prev,
+        segments: data.segments,
+        meaning: data.revision === prev.revision ? data.meaning : prev.meaning,
+        proposal: prev.proposal && data.proposal?.id === prev.proposal.id ? data.proposal : prev.proposal,
+      } : prev));
+      const note = job.error || job.result?.note || '';
+      setMeaningNote(note);
+      if (note || job.status !== 'done') return 0;
+      return (data.proposal ? data.proposal.meaning : data.meaning)?.waiting ?? 0;
+    };
+    try {
+      let waiting = Infinity;
+      for (let left = await runOnce(); left > 0 && left < waiting; left = await runOnce()) waiting = left;
+    } catch (problem) {
+      if (here()) setMeaningNote(problem.message);
+    } finally {
+      if (!unmounted.current) setMeaningJob(null);
+    }
+  }, []);
+
+  const meaningWaiting = result?.proposal ? result.proposal.meaning?.waiting ?? 0 : result?.meaning?.waiting ?? 0;
+  const proposalId = result?.proposal?.id;
+  useEffect(() => { setMeaningNote(''); }, [result?.id, result?.revision, proposalId]);
+  useEffect(() => { setRenderBlocked(false); }, [result?.id, result?.revision]);
+  // Check again by itself soon after a change. Many cuts take minutes, so then the user starts it.
+  useEffect(() => {
+    if (!meaningWaiting || meaningWaiting > AUTO_CHECKS || meaningJob || meaningNote || clip.busy) return undefined;
+    const timer = setTimeout(checkMeaning, 2000);
+    return () => clearTimeout(timer);
+  }, [meaningWaiting, meaningJob, meaningNote, clip.busy, result?.revision, result?.proposal, checkMeaning]);
+
+  const markFine = (key, fine) => enqueueEdit((current) =>
+    fetch(`/api/projects/${encodeURIComponent(current.id)}/meaning/fine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, fine }),
+    }),
+  );
+
+  const renderVideo = async (anyway = false) => {
     if (!result?.id) return;
+    setRenderBlocked(false);
     setErrorTab('clip');
     setClip((old) => ({ ...old, busy: true, error: '' }));
     setAppliedBanner(false);
     try {
-      const data = await postJson(`/api/projects/${encodeURIComponent(result.id)}/render`, {});
+      const data = await postJson(`/api/projects/${encodeURIComponent(result.id)}/render`, { anyway: anyway === true });
       if (!data.job_id) throw new Error('Could not start render job.');
       setClipJob({ id: data.job_id, kind: 'render', status: 'waiting', stage: '', progress: 0 });
       pollJob(data.job_id, 'clip');
@@ -625,6 +691,18 @@ export default function App() {
   };
 
   const working = uploading || Boolean(processJob);
+  const meaningProps = {
+    state: result?.meaning,
+    busy: clip.busy || editBusy,
+    progress: meaningJob ? meaningJob.stage || 'Checking the meaning' : '',
+    note: meaningNote,
+    blocked: renderBlocked,
+    onCheck: checkMeaning,
+    onKeepLine: (line) => sendLineEdit({ action: 'add', first: line, last: line }),
+    onCutLine: (line) => sendLineEdit({ action: 'remove', first: line, last: line }),
+    onFine: markFine,
+    onAnyway: () => renderVideo(true),
+  };
   const heardSet = useMemo(() => new Set(result?.heard ?? []), [result?.heard]);
 
   return (
@@ -709,6 +787,7 @@ export default function App() {
                 revision: result.revision,
                 hasTimeline: Boolean(result.timeline),
                 proposal: result.proposal,
+                meaning: meaningProps,
                 timeline: result.timeline,
                 segments: result.segments ?? [],
                 proposalSeconds,
@@ -732,6 +811,7 @@ export default function App() {
                 job: clipJob,
                 message: editMessage,
                 proposal: result.proposal,
+                meaning: meaningProps,
                 timeline: result.timeline,
                 segments: result.segments ?? [],
                 revision: result.revision,

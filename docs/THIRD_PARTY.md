@@ -278,3 +278,13 @@ UNISAL:
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+---
+
+voice_campplus.onnx: CAM++ speaker verification (speech_campplus_sv_zh_en_16k-common_advanced), changed to ONNX for Relent.
+https://github.com/modelscope/3D-Speaker
+SHA-256: 185673d8396415bb312ed2f08293284762342a51b9accfc0e62549ca0038174d
+
+Copyright 3D-Speaker (https://github.com/alibaba-damo-academy/3D-Speaker). All Rights Reserved.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Changes: the weights were converted to ONNX and stored as 16-bit numbers.

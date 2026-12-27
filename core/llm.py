@@ -46,6 +46,8 @@ class Service(NamedTuple):
     base_url: str
     api_key: str
     model: str
+    # Let a local model think before it answers. Better, but many times slower.
+    think: bool = False
 
 
 def _is_local(service: Service | None = None) -> bool:
@@ -125,7 +127,7 @@ def _service_options(model: str, service: Service | None = None, effort: str = "
         options["reasoning_effort"] = effort
     elif "qwen3" in model and _is_local(service):
         # Local Qwen3 thinking models can spend the whole budget on reasoning and return empty content.
-        options["reasoning_effort"] = "none"
+        options["reasoning_effort"] = "medium" if service and service.think else "none"
     elif "qwen3" in model and service and urlsplit(service.base_url).hostname == "api.groq.com":
         options["reasoning_effort"] = effort
         # Its thoughts must not come between the words of the JSON answer.

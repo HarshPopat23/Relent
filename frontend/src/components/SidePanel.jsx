@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Download, Send } from 'lucide-react';
 import ExportDialog from './ExportDialog';
 import Markdown from './Markdown';
+import MeaningPanel from './MeaningPanel';
 import ReviewPanel from './ReviewPanel';
 
 const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minutes', '3 minute']];
@@ -32,6 +33,7 @@ function ClipTab({
   onApplyProposal,
   onDiscardProposal,
   onAskAgain,
+  meaning,
   projectId,
 }) {
   const [topic, setTopic] = useState('');
@@ -67,6 +69,9 @@ function ClipTab({
         onApply={onApplyProposal}
         onDiscard={onDiscardProposal}
         onAskAgain={onAskAgain}
+        onCheckMeaning={meaning.onCheck}
+        checking={meaning.progress}
+        checkNote={meaning.note}
       />
     );
   }
@@ -110,10 +115,12 @@ function ClipTab({
           open={exportOpen}
           projectId={projectId}
           timeline={timeline}
+          meaning={meaning.state}
           onClose={() => setExportOpen(false)}
           returnFocusRef={exportBtnRef}
         />
       )}
+      {hasTimeline && <MeaningPanel {...meaning} segments={segments} onListen={onListen} />}
       <div aria-live="polite">
         {busy && (
           <div className="stack">
@@ -264,6 +271,7 @@ function EditTab({
   onApplyProposal,
   onDiscardProposal,
   onAskAgain,
+  meaning,
 }) {
   const [request, setRequest] = useState('');
   const submit = (event) => {
@@ -289,6 +297,9 @@ function EditTab({
         onApply={onApplyProposal}
         onDiscard={onDiscardProposal}
         onAskAgain={onAskAgain}
+        onCheckMeaning={meaning.onCheck}
+        checking={meaning.progress}
+        checkNote={meaning.note}
       />
     );
   }
@@ -331,6 +342,7 @@ function EditTab({
       )}
       {message && <p className="hint" role="status">{message}</p>}
       {error && <p className="problem" role="alert">{error}</p>}
+      {hasTimeline && <MeaningPanel {...meaning} segments={segments} onListen={onListen} />}
       {history?.length > 0 && (
         <div className="edit-history">
           <h3>Past requests</h3>

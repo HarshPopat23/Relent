@@ -1,0 +1,100 @@
+import { AlertTriangle, Play } from 'lucide-react';
+import { leftoverText } from '../leftovers';
+import MeaningStatus from './MeaningStatus';
+
+/** What the meaning check says about the edit as it is now, also after changes by hand. */
+export default function MeaningPanel({
+  state, segments, busy, progress, note, blocked,
+  onCheck, onKeepLine, onCutLine, onListen, onFine, onAnyway,
+}) {
+  if (!state) return null;
+  const found = state.found || [];
+  const leftovers = state.leftovers || [];
+  const open = [...found, ...leftovers].filter((item) => !item.fine);
+  const fine = found.length + leftovers.length - open.length;
+  if (!open.length && !fine && !state.checked && !state.waiting) return null;
+
+  const listen = (line) => {
+    const words = segments[line];
+    if (words) onListen(Math.max(0, words.start - 6), words.end + 6);
+  };
+
+  return (
+    <section className="meaning-panel" aria-label="Meaning check">
+      <h3>Meaning check</h3>
+      {blocked && open.length > 0 && (
+        <div className="problem review-stale" role="alert">
+          <p>The video is not made yet. Look at these places first.</p>
+          <button type="button" className="button quiet tl-btn" disabled={busy} onClick={onAnyway}>
+            Make the video anyway
+          </button>
+        </div>
+      )}
+      {state.on && (
+        <MeaningStatus
+          checked={state.checked}
+          waiting={state.waiting}
+          model={state.model}
+          note={note}
+          progress={progress}
+          onCheck={onCheck}
+        />
+      )}
+      {state.on && !open.length && !state.waiting && state.checked > 0 && (
+        <p className="hint">No changed meaning was found. This check can miss a problem, so listen before you post.</p>
+      )}
+      {open.map((item) => {
+        const isLeftover = Boolean(item.why);
+        const missing = item.why === 'no end' ? item.line + 1 : item.line - 1;
+        return (
+          <div key={item.key} className="review-warning">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <div>
+              {isLeftover ? (
+                <p><strong>{leftoverText(item)}</strong> “{item.text}”</p>
+              ) : (
+                <>
+                  <p><strong>This may change the meaning.</strong> A listener may think: “{item.believes}”</p>
+                  <p>Cut sentence: “{segments[item.line]?.text}”</p>
+                </>
+              )}
+              <div className="review-card-actions">
+                {isLeftover && (
+                  <button type="button" className="button quiet tl-btn" disabled={busy} onClick={() => onCutLine(item.line)}>
+                    Cut this sentence too
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="button quiet tl-btn"
+                  disabled={busy}
+                  onClick={() => onKeepLine(isLeftover ? missing : item.line)}
+                >
+                  {isLeftover ? 'Bring the missing part back' : 'Bring this sentence back'}
+                </button>
+                <button type="button" className="button quiet tl-btn" onClick={() => listen(item.line)}>
+                  <Play size={14} aria-hidden="true" /> Listen
+                </button>
+                <button type="button" className="button quiet tl-btn" disabled={busy} onClick={() => onFine(item.key, true)}>
+                  It is fine
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+      {fine > 0 && (
+        <p className="hint">
+          You said that {fine} {fine === 1 ? 'place is' : 'places are'} fine.{' '}
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => [...found, ...leftovers].filter((item) => item.fine).forEach((item) => onFine(item.key, false))}
+          >
+            Show again
+          </button>
+        </p>
+      )}
+    </section>
+  );
+}

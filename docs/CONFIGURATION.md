@@ -6,7 +6,7 @@ This document details hardware acceleration, model selection, and performance op
 
 ## 1. AI Service & Model Configuration
 
-Relent AI works with any OpenAI-compatible chat completions API. **Video and audio always stay on this computer.** Only transcript text is sent to the configured AI service; using local Ollama keeps transcript text on this computer too. Shot descriptions (`Look at the picture` with `describe=true`) require explicit permission before sending any frame to a non-local `LLM_BASE_URL`. Face detection (YuNet), speaker detection (LR-ASD) and attention detection (UNISAL) always stay on this computer.
+Relent AI works with any OpenAI-compatible chat completions API. **Video and audio always stay on this computer.** Only transcript text is sent to the configured AI service; using local Ollama keeps transcript text on this computer too. Shot descriptions (`Look at the picture` with `describe=true`) require explicit permission before sending any frame to a non-local `LLM_BASE_URL`. Face detection (YuNet), speaker detection (LR-ASD), voice comparison (CAM++) and attention detection (UNISAL) always stay on this computer.
 
 | Setup | LLM_BASE_URL | LLM_MODEL | Key |
 |---|---|---|---|
@@ -26,7 +26,11 @@ LLM_FALLBACK_MODEL=
 
 ### Meaning check (optional)
 
-Set `MEANING_MODEL` to let a second model compare every suggested cut with the original words. It can use another service than `LLM_MODEL` (`MEANING_BASE_URL`, `MEANING_API_KEY`). With an online service, the lines around each cut are sent there. The rules are in `core/meaning_rules.md`. The check can miss a problem, so it only warns. Test a model with `scripts/check_meaning.py` before you rely on it.
+Set `MEANING_MODEL` to let a model compare every cut with the original words: suggestions, edits by hand and the finished video. Without `MEANING_BASE_URL` it uses Ollama on this computer. With an online service (`MEANING_BASE_URL`, `MEANING_API_KEY`), the lines around each cut are sent there. The same model as `LLM_MODEL` is the fastest choice for a small GPU, because Ollama does not have to change models.
+
+`MEANING_MODE` is `one` (one question for each cut), `confirm` (default, two short questions more before a warning) or `claims` (first reads the edit without knowing what is missing, then compares). `MEANING_THINK=true` lets a local model think first; set `OLLAMA_CONTEXT_LENGTH=8192` for it. The rules are in `core/meaning_rules.md`. The check can miss a problem, so it only warns. Test a model with `scripts/check_meaning.py` before you rely on it. `scripts/make_real_cuts.py` makes test cuts from your own projects.
+
+Relent also finds out who says each line, so the model can tell a question of the host from the answer of the guest. This voice model (CAM++) always runs on this computer and knows no names.
 
 For local Ollama, set `LLM_BASE_URL=http://localhost:11434/v1`, leave `LLM_API_KEY` empty, and set `LLM_MODEL` to a model you pulled locally (for example `qwen2.5:3b-instruct`, `llama3.2:3b`, `llama3.1:8b`, or `mistral:7b`).
 
