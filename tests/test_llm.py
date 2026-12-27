@@ -116,7 +116,7 @@ def test_reel_selection_requires_json_and_returns_the_chosen_segments(fake_opena
 
 def test_a_local_model_gets_a_limit_and_a_clear_error(fake_openai, monkeypatch, capsys):
     fake_openai.replies["primary"] = fake_openai.replies["backup"] = 500
-    monkeypatch.setattr("core.llm._is_local", lambda: True)
+    monkeypatch.setattr("core.llm._is_local", lambda service=None: True)
     monkeypatch.setattr("openai._base_client.BaseClient._calculate_retry_timeout", lambda *a: 0)
     with pytest.raises(LLMError, match="free memory"):
         chat("a", "b", local_limit=300)

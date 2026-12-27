@@ -3,6 +3,7 @@
 import base64
 import os
 import sys
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 # Ensure UTF-8 output
@@ -39,13 +40,32 @@ class LLMError(Exception):
     """A model failure with a message that is safe to show the user."""
 
 
-def _is_local() -> bool:
-    return urlsplit(LLM_BASE_URL).hostname in {"localhost", "127.0.0.1", "::1", "ollama"}
+class Service(NamedTuple):
+    """Another model than the one in LLM_MODEL, for one kind of request."""
+
+    base_url: str
+    api_key: str
+    model: str
 
 
-def check_llm() -> None:
+def _is_local(service: Service | None = None) -> bool:
+    return urlsplit(service.base_url if service else LLM_BASE_URL).hostname in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "ollama",
+    }
+
+
+def check_llm(service: Service | None = None) -> None:
     """Fail before slow work starts when the AI service is not set up."""
-    if _is_local():
+    if _is_local(service):
+        return
+    if service:
+        if not service.base_url.startswith("https://"):
+            raise LLMError("The address of the AI service must start with https://.")
+        if not service.api_key:
+            raise LLMError(f"Set the key for {service.model} in .env and restart Relent.")
         return
     if not LLM_BASE_URL.startswith("https://"):
         raise LLMError("LLM_BASE_URL must start with https:// so your key stays private.")
@@ -56,13 +76,14 @@ def check_llm() -> None:
         )
 
 
-def _explain(exc: Exception, model: str) -> str:
+def _explain(exc: Exception, model: str, service: Service | None = None) -> str:
     import openai
 
     if isinstance(exc, openai.APITimeoutError):
         return "The AI model took too long to answer. Try again."
     if isinstance(exc, openai.APIConnectionError):
-        return f"Could not reach the AI service at {LLM_BASE_URL}. Check that it is available."
+        address = service.base_url if service else LLM_BASE_URL
+        return f"Could not reach the AI service at {address}. Check that it is available."
     if isinstance(exc, openai.APIStatusError):
         reasons = {
             401: "The AI service rejected your key. Check LLM_API_KEY in .env.",
@@ -73,7 +94,7 @@ def _explain(exc: Exception, model: str) -> str:
             429: "The AI service rate limit was reached. Wait a minute and try again.",
         }
         fallback = f"The AI service returned an error (HTTP {exc.status_code})."
-        if exc.status_code >= 500 and _is_local():
+        if exc.status_code >= 500 and _is_local(service):
             # Only for the log on this computer: Ollama says what went wrong here.
             safe_print(f"⚠️ Ollama: {str(exc)[:500]}")
             return (
@@ -84,28 +105,32 @@ def _explain(exc: Exception, model: str) -> str:
     return "The AI service returned an unreadable answer."
 
 
-def _client():
+def _client(service: Service | None = None):
     from openai import OpenAI
 
     # A local Ollama ignores the key, but the SDK requires one.
     # The SDK retries rate limits, timeouts and server errors itself.
     return OpenAI(
-        base_url=LLM_BASE_URL,
-        api_key=LLM_API_KEY or "local",
-        timeout=600 if _is_local() else 120,
+        base_url=service.base_url if service else LLM_BASE_URL,
+        api_key=(service.api_key if service else LLM_API_KEY) or "local",
+        timeout=600 if _is_local(service) else 120,
         max_retries=3,
     )
 
 
-def _service_options(model: str) -> dict:
+def _service_options(model: str, service: Service | None = None, effort: str = "low") -> dict:
     options = {}
     if "gpt-oss" in model:
         # These tasks need little reasoning, and reasoning tokens cost money.
-        options["reasoning_effort"] = "low"
-    elif "qwen3" in model and _is_local():
+        options["reasoning_effort"] = effort
+    elif "qwen3" in model and _is_local(service):
         # Local Qwen3 thinking models can spend the whole budget on reasoning and return empty content.
         options["reasoning_effort"] = "none"
-    if urlsplit(LLM_BASE_URL).hostname == "openrouter.ai":
+    elif "qwen3" in model and service and urlsplit(service.base_url).hostname == "api.groq.com":
+        options["reasoning_effort"] = effort
+        # Its thoughts must not come between the words of the JSON answer.
+        options["extra_body"] = {"reasoning_format": "hidden"}
+    if urlsplit(service.base_url if service else LLM_BASE_URL).hostname == "openrouter.ai":
         # Use only providers that do not keep prompts and that support every option we send.
         options["extra_body"] = {
             "provider": {"data_collection": "deny", "require_parameters": True}
@@ -121,15 +146,18 @@ def chat(
     json_schema: dict | None = None,
     image: bytes | None = None,
     local_limit: int | None = None,
+    service: Service | None = None,
+    effort: str = "low",
 ) -> str:
     """Send one system and one user message, and return the model's text.
 
     Pass json_schema to require JSON of that shape, and a JPEG as image to show it to the model.
     local_limit stops a small local model that repeats itself, after that many tokens.
+    service uses another model for this request. effort is for models that think first.
     """
     import openai
 
-    check_llm()
+    check_llm(service)
     options = {}
     if json_schema is not None:
         options["response_format"] = {
@@ -137,7 +165,7 @@ def chat(
             "json_schema": {"name": "answer", "strict": True, "schema": json_schema},
         }
 
-    if local_limit and _is_local():
+    if local_limit and _is_local(service):
         options["max_tokens"] = local_limit
 
     content = user
@@ -149,8 +177,9 @@ def chat(
         ]
 
     first_error = None
-    with _client() as client:
-        for model in dict.fromkeys(filter(None, (LLM_MODEL, LLM_FALLBACK_MODEL))):
+    models = (service.model,) if service else (LLM_MODEL, LLM_FALLBACK_MODEL)
+    with _client(service) as client:
+        for model in dict.fromkeys(filter(None, models)):
             try:
                 response = client.chat.completions.create(
                     model=model,
@@ -160,14 +189,14 @@ def chat(
                     ],
                     temperature=temperature,
                     **options,
-                    **_service_options(model),
+                    **_service_options(model, service, effort),
                 )
                 text = response.choices[0].message.content if response.choices else None
                 if text and text.strip():
                     return text.strip()
                 error = LLMError("The AI model returned an empty answer. Try again.")
             except openai.OpenAIError as exc:
-                error = LLMError(_explain(exc, model))
+                error = LLMError(_explain(exc, model, service))
                 error.__cause__ = exc
             safe_print(f"⚠️ {model}: {error}")
             first_error = first_error or error

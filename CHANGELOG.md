@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Vertical and square videos follow the person who speaks (LR-ASD), and shots without a face follow what catches the eye (UNISAL). Both models run on this computer.
+- Optional meaning check: a model compares each suggested cut with the original words and offers to keep the missing sentence.
+- Word checks also find lost questions, jokes and quotes, and give fewer false warnings.
 - "Remove pauses and ums" in the Edit tab. Pauses are found in the sound, without an AI model.
 - `scripts/record_chat_edits.py` saves the raw answers of the model for chat edits.
 - Standardized open-source packaging with PEP 518/621 `pyproject.toml`.

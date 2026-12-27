@@ -233,6 +233,12 @@ def fake_openai(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_meaning_model(monkeypatch):
+    """The .env of the user can turn this check on. A test must never call that model."""
+    monkeypatch.delenv("MEANING_MODEL", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def no_search_model_for_ranking(monkeypatch):
     """Ranking works without the search model. Tests that need it put their own in place."""
     from core import script_generator

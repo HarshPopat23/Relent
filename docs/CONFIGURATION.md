@@ -24,6 +24,10 @@ LLM_MODEL=openai/gpt-oss-20b
 LLM_FALLBACK_MODEL=
 ```
 
+### Meaning check (optional)
+
+Set `MEANING_MODEL` to let a second model compare every suggested cut with the original words. It can use another service than `LLM_MODEL` (`MEANING_BASE_URL`, `MEANING_API_KEY`). With an online service, the lines around each cut are sent there. The rules are in `core/meaning_rules.md`. The check can miss a problem, so it only warns. Test a model with `scripts/check_meaning.py` before you rely on it.
+
 For local Ollama, set `LLM_BASE_URL=http://localhost:11434/v1`, leave `LLM_API_KEY` empty, and set `LLM_MODEL` to a model you pulled locally (for example `qwen2.5:3b-instruct`, `llama3.2:3b`, `llama3.1:8b`, or `mistral:7b`).
 
 | Local Ollama Model | Size | Recommended RAM/VRAM | Strengths | Speed |

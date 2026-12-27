@@ -6,10 +6,38 @@ from uuid import uuid4
 from core.passages import _LEADS_ON, _LOST_START
 from core.timeline import EditError, apply_op, frame, spoken_lines, total_frames
 
-# Leaving out a line with one of these words can turn the meaning around.
-_TURNS_MEANING = re.compile(
-    r"\b(?:not|never|no|but|unless|except|only|if|however|although|without|\w+n[\u2019']t)\b", re.I
+# A cut sentence that limits, corrects or takes back what was said just before it.
+_LIMITS = re.compile(
+    r"^(?:well,?\s+|and\s+|so\s+)?(?:but\b|(?:only\s+)?(?:if|when)\s.*,\s*(?:i\s+mean|of\s+course)\W*$|"
+    r"only\s+(?:if|when|for)\b|unless\b|except\b|although\b|however\b|"
+    r"as\s+long\s+as\b|provided\b|if\s+(?:he|she|they|it|you|we)\s.*\bfirst\W*$|"
+    r"(?:it|that|this)\s+only\b)",
+    re.IGNORECASE,
 )
+_TAKES_BACK = re.compile(
+    r"\b(?:kidding|joking|(?:a|the)\s+joke|sarcas\w+|never\s+happened|correct\s+(?:that|this|myself)|"
+    r"(?:that|this|it)(?:\s+(?:is|was)|[\u2019']s)\s+(?:not\s+(?:true|right|what)|wrong|false|a\s+lie|"
+    r"exactly\s+what\s+you\s+should)|"
+    r"(?:is|was)n[\u2019']t\s+(?:true|right)|(?:i|we)\s+(?:was|were)\s+(?:completely\s+|totally\s+)?wrong|"
+    r"sorry,?\s+(?:not|no|i\s+mean)|no,?\s+seriously|(?:do\s+not|don[\u2019']t)\s+do\s+(?:this|that))\b",
+    re.IGNORECASE,
+)
+# "Never." means nothing without the question before it.
+_SHORT_ANSWER = re.compile(
+    r"^(?:yes|yeah|yep|no|nope|never|not|absolutely|definitely|of\s+course|exactly|sure|maybe|"
+    r"probably|certainly)\b",
+    re.IGNORECASE,
+)
+SHORT_ANSWER_WORDS = 7
+# "My father always told me." The next sentence is not the opinion of the speaker.
+_OTHER_VOICE = re.compile(
+    r"^(?!.*\bI\s+(?:say|said|tell|told|think|wrote)\b).*\b(?:says?|said|saying|tells?|told|telling|"
+    r"claims?|claimed|thinks?|wrote|his\s+words|her\s+words|their\s+words)"
+    r"(?:\s+(?!not\b)[\w\u2019']+){0,4}\s*[.:,]?$",
+    re.IGNORECASE,
+)
+# How far behind the end of a kept part a correction can be.
+CORRECTION_LINES = 3
 PAD_SECONDS = 0.15
 
 
@@ -33,6 +61,17 @@ def heard(timeline: dict, lines: list[dict]) -> list[int]:
     return [entry["line"] for entry in spoken_lines(timeline, lines)]
 
 
+def _correction(left: int, kept: set[int], lines: list[dict]) -> list[str]:
+    """The cut sentence soon after this line that limits it or takes it back."""
+    for number in range(left + 1, min(len(lines), left + 1 + CORRECTION_LINES)):
+        if number in kept:
+            break
+        text = lines[number]["text"].strip()
+        if (number == left + 1 and _LIMITS.search(text)) or _TAKES_BACK.search(text):
+            return [f"A cut sentence may change the meaning: “{text}”"]
+    return []
+
+
 def warnings(
     before: list[int], after: list[int], lines: list[dict], also_kept: set[int] | None = None
 ) -> list[str]:
@@ -51,24 +90,25 @@ def warnings(
             continue
         if right and right - 1 not in kept and _LOST_START.search(lines[right]["text"].strip()):
             found.append(f"Starts in the middle of a thought: “{lines[right]['text'].strip()}”")
+        if right and right - 1 not in kept:
+            lost, now = lines[right - 1]["text"].strip(), lines[right]["text"].strip()
+            answer = _SHORT_ANSWER.search(now) and len(now.split()) <= SHORT_ANSWER_WORDS
+            if lost.endswith("?") and answer:
+                found.append(f"This answer lost its question: “{lost}”")
+            elif _OTHER_VOICE.search(lost):
+                found.append(f"This may be the opinion of somebody else: “{lost}”")
         if left is None:
             continue
         if _LEADS_ON.search(lines[left]["text"].strip()):
             found.append(f"Stops before the point is made: “{lines[left]['text'].strip()}”")
-        dropped = left + 1
-        if dropped < len(lines) and dropped not in kept:
-            text = lines[dropped]["text"].strip()
-            if _TURNS_MEANING.search(text):
-                found.append(f"The next sentence may change the meaning: “{text}”")
+        found += _correction(left, kept, lines)
     if (
         after
         and after[-1] + 1 < len(lines)
         and after[-1] + 1 not in kept
         and after[-1] != (before[-1] if before else None)
     ):
-        text = lines[after[-1] + 1]["text"].strip()
-        if _TURNS_MEANING.search(text):
-            found.append(f"The next sentence may change the meaning: “{text}”")
+        found += _correction(after[-1], kept, lines)
     return found
 
 
@@ -203,6 +243,8 @@ def move_edges(
     names = f"line {first + 1}" if first == last else f"lines {first + 1} to {last + 1}"
     label = re.sub(r"\blines? \d+(?: to \d+)?", names, change["label"])
     change.update(details, op=new, label=label)
+    # The answer was about the old edges.
+    change.pop("meaning", None)
 
 
 def apply_accepted(timeline: dict, proposal: dict) -> tuple[dict, list[str]]:

@@ -84,7 +84,8 @@ export default function ReviewPanel({
   const keptCount = changes.filter((c) => c.accepted).length;
   const isClip = changes.every((c) => c.op?.type === 'keep_part');
   const stale = proposal.revision !== revision;
-  const anyWarning = changes.some((c) => (c.warnings || []).length > 0);
+  const anyWarning = changes.some((c) => (c.warnings || []).length > 0 || (c.meaning || []).length > 0);
+  const checked = proposal.meaning;
   const displaySeconds =
     typeof seconds === 'number'
       ? Math.round(seconds)
@@ -144,7 +145,13 @@ export default function ReviewPanel({
 
       {anyWarning && (
         <p className="hint">
-          These are word checks. They can miss a problem, so listen before you post.
+          These checks can miss a problem, so listen before you post.
+        </p>
+      )}
+      {checked && (
+        <p className="hint">
+          {checked.checked > 0 && `Meaning checked in ${checked.checked} ${checked.checked === 1 ? 'place' : 'places'} by ${checked.model}. `}
+          {checked.note}
         </p>
       )}
 
@@ -211,6 +218,25 @@ export default function ReviewPanel({
                 )}
               </div>}
 
+              {(change.meaning || []).map((finding) => (
+                <div key={finding.line} className="review-warning">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <div>
+                    <p><strong>This may change the meaning.</strong> A listener may think: “{finding.believes}”</p>
+                    <p>Cut sentence: “{segments[finding.line]?.text}”</p>
+                    {typeof finding.start === 'number' && (
+                      <button
+                        type="button"
+                        className="button quiet tl-btn"
+                        disabled={busy}
+                        onClick={() => onMoveEdge(change.id, finding.start, finding.end)}
+                      >
+                        Keep this sentence too
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
               {(change.warnings || []).map((warning, wIdx) => (
                 <p key={wIdx} className="review-warning">
                   <AlertTriangle size={16} aria-hidden="true" />

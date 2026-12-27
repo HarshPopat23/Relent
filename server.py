@@ -39,7 +39,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import cleanup, vector_store, vision
+from core import cleanup, meaning, vector_store, vision
 from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
 from core.projects import JobRunner, StaleEdit, Store, now
@@ -1407,6 +1407,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             user_request,
             reasons=reasons,
         )
+        check_meaning(project["timeline"], segments, proposal, report)
         store.set_proposal(project_id, proposal)
         return {"project_id": project_id, "proposal_id": proposal["id"]}
 
@@ -1431,6 +1432,12 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         report("Saving video", 0.9)
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
         return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
+
+    def check_meaning(timeline: dict, segments: list[dict], proposal: dict, report) -> None:
+        model = meaning.service()
+        if model:
+            report("Checking the meaning", 0.9)
+            meaning.check(timeline, segments, proposal, model)
 
     def handle_edit(job: dict, report) -> dict:
         project_id = job.get("project_id")
@@ -1490,6 +1497,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
                 "reply": message,
                 "problems": proposal["problems"],
             }
+        check_meaning(project["timeline"], segments, proposal, report)
         store.set_proposal(project_id, proposal)
         return {"project_id": project_id, "proposal_id": proposal["id"], "reply": reply}
 
