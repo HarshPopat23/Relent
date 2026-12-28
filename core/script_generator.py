@@ -3,9 +3,10 @@ import math
 import re
 import sys
 from collections import Counter
+from collections.abc import Callable
 
 from core.embeddings import EmbeddingError, embed_documents, embed_query
-from core.llm import chat
+from core.llm import LLMError, chat
 from core.passages import (
     TOP_SCORE,
     choose_passages,
@@ -13,6 +14,7 @@ from core.passages import (
     worth_from_marks,
     worth_from_scores,
 )
+from core.topic import NO_TOPIC, keep_to_topic, stem
 
 # Ensure UTF-8 output
 if hasattr(sys.stdout, "reconfigure"):
@@ -337,37 +339,23 @@ def _rank(texts: list[str], user_request: str, video_title: str = "") -> list[in
 
 
 _TERM = re.compile(r"[a-z]+(?:'[a-z]+)?")
-# Words of the request that say nothing about its topic.
-_NO_TOPIC = set(
-    "a an the and or of to in on at for with about from by as is are was were be been it its this"
-    " that these those i you he she we they me my your his her our their not no do does did why how"
-    " what when where who which should can could will would second seconds minute minutes min sec"
-    " clip reel video short part section story stories make create show please want".split()
-)
-
-
-def _stem(word: str) -> str:
-    """giving, gives, given and give are one word here. This is only used to compare."""
-    if word in _NO_TOPIC:
-        return word
-    return re.sub(r"(?<=\w{3})(?:ing|ed|es|en|s|e)$", "", word)[:7]
 
 
 def _topic_words(text: str) -> list[str]:
     """Words and pairs of words. A pair such as "give up" says more than its two words."""
     # "Give me a clip" is a command, but "give up" is a topic.
     plain = re.sub(r"\bgive me\b", " ", text.lower().replace("\u2019", "'"))
-    words = [_stem(word) for word in _TERM.findall(plain)]
+    words = [stem(word) for word in _TERM.findall(plain)]
     pairs = [f"{a} {b}" for a, b in zip(words, words[1:], strict=False)]
-    return [word for word in words if word not in _NO_TOPIC] + [
-        pair for pair in pairs if not set(pair.split()) <= _NO_TOPIC
+    return [word for word in words if word not in NO_TOPIC] + [
+        pair for pair in pairs if not set(pair.split()) <= NO_TOPIC
     ]
 
 
 def _says_it(texts: list[str], request: str) -> int | None:
     """The passage that uses the same expression as the request most often, such as "give up"."""
     wanted = {
-        pair for pair in _topic_words(request) if " " in pair and not set(pair.split()) & _NO_TOPIC
+        pair for pair in _topic_words(request) if " " in pair and not set(pair.split()) & NO_TOPIC
     }
     hits = [sum(word in wanted for word in _topic_words(text)) for text in texts]
     # An expression that is everywhere says nothing about where to look.
@@ -406,6 +394,26 @@ def _same_meaning_order(texts: list[str], request: str) -> list[int]:
 
     points = [likeness(vector) for vector in found]
     return sorted(range(len(texts)), key=lambda i: -points[i])
+
+
+def _both_prefer(
+    segments: list[dict], user_request: str, video_title: str
+) -> Callable[[list[int], range], bool]:
+    """Do the search by meaning and the model both take the other place for this request?"""
+
+    def prefers(chosen: list[int], place: range) -> bool:
+        both = sorted((list(chosen), list(place)))
+        new = both.index(list(place))
+        texts = [" ".join(segments[n]["text"].strip() for n in lines) for lines in both]
+        # The search is fast, so the model is asked only when it can still decide something.
+        if _same_meaning_order(texts, user_request)[:1] != [new]:
+            return False
+        try:
+            return _rank(texts, user_request, video_title)[:1] == [new]
+        except LLMError:
+            return False
+
+    return prefers
 
 
 def _agreed_order(orders: list[list[int]], count: int) -> list[int]:
@@ -641,6 +649,8 @@ def _topic_lines(
 
 def describe_range(start: float, end: float, segments: list[dict], info: dict) -> str:
     """Return a factual reason for one kept range based only on real selector output."""
+    if info.get("topic"):
+        return "The words of your request are said here"
     parts = info.get("parts") or []
     scores = info.get("scores") or {}
     if not scores or not parts:
@@ -662,7 +672,29 @@ def describe_range(start: float, end: float, segments: list[dict], info: dict) -
 def select_segments_with_info(
     segments: list[dict], user_request: str, video_title: str = ""
 ) -> tuple[list[dict], dict]:
-    """Same selection as select_segments_for_request, plus passage scores for factual reasons."""
+    """Same selection as select_segments_for_request, plus passage scores for factual reasons.
+
+    info["model_lines"] are the lines before the check of the topic, and info["topic"] says why
+    that check moved the clip: "words", "late", "agreed" or "" when it did not.
+    """
+    picked, info = _select_by_scores(segments, user_request, video_title)
+    lines = [line["line"] for line in picked]
+    kept, reason = keep_to_topic(
+        segments,
+        lines,
+        user_request,
+        _parse_target_seconds(user_request),
+        _both_prefer(segments, user_request, video_title),
+    )
+    if reason:
+        safe_print(f"Moved to the lines about the request ({reason}): {kept[0]} to {kept[-1]}")
+        picked = [{**segments[number], "line": number} for number in kept]
+    return picked, {**info, "model_lines": lines, "topic": reason}
+
+
+def _select_by_scores(
+    segments: list[dict], user_request: str, video_title: str
+) -> tuple[list[dict], dict]:
     if not segments:
         return [], {"parts": [], "scores": {}}
     # The cutter needs these numbers: a pause between lines that follow each other stays in.

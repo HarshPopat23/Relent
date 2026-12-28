@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A clip moves to the place where the words of the request are said, when the model chose another place. When the words are not clear, the model and the search by meaning must both agree.
+- `scripts/topic_test.py` tests if clips are about the request, without labels.
 - Clearer rules for the judge: four checks for every cut.
 - Long videos: the notes are combined in groups, so they fit in the memory of a small local model.
 - A clip keeps the start of a broken sentence and the exception to a claim, and no word of a line that is left out.

@@ -95,8 +95,10 @@ def line_range(timeline: dict, lines: list[dict], first: int, last: int) -> dict
 
 
 def is_question(text: str) -> bool:
-    """A question that needs an answer. "It is easy, right?" does not."""
+    """A question that needs an answer. "It is easy, right?" and "You know what?" do not."""
     text = text.strip()
+    if re.fullmatch(r"(?:(?:and|but|so|oh|well),?\s+)*(?:you\s+know|guess)\s+what\?", text, re.I):
+        return False
     tag = re.search(r"[\s,](?:right|okay|ok|you\s+know|yeah|huh)\?$", text, re.IGNORECASE)
     return text.endswith("?") and not tag and len(text.split()) >= QUESTION_WORDS
 

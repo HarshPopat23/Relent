@@ -55,7 +55,7 @@ def make(store: Store, wish: dict) -> dict:
         raise SystemExit(f"There is no project with a video: {wish['project']}")
     result = project["result"]
     lines, began = result["segments"], time.time()
-    chosen, _ = select_segments_with_info(
+    chosen, info = select_segments_with_info(
         lines, wish["request"], about(project["name"], result.get("summary", ""))
     )
     if not chosen:
@@ -64,6 +64,7 @@ def make(store: Store, wish: dict) -> dict:
     before = [numbers[line["start"]] for line in chosen]
     after, added = whole_thoughts(lines, before)
     clip = {**wish, "name": html.unescape(project["name"]), "added": added, "places": {}}
+    clip["topic"] = info["topic"]
     for name, kept in (("before", before), ("after", after)):
         edit, seconds = version(project["timeline"], lines, kept)
         found = judge.by_id(edit)

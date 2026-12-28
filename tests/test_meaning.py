@@ -460,3 +460,10 @@ def test_the_check_uses_its_own_model(fake_openai, monkeypatch):
     assert json.loads(raw)["lost_line"] == 4
     [request] = fake_openai.requests
     assert request["model"] == "other" and request["max_tokens"] == 300
+
+
+def test_a_phrase_that_looks_like_a_question_needs_no_answer():
+    from core.review import is_question
+
+    assert not is_question("You know what?") and not is_question("And guess what?")
+    assert is_question("Do you know what a tide is?")
