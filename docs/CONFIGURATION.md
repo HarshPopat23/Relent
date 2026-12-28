@@ -81,7 +81,7 @@ If an NVIDIA GPU is present, Relent AI automatically detects CUDA and assigns:
 - **Ollama**: Automatically offloads 100% of LLM transformer layers to GPU VRAM.
 
 ### Long Videos & Context Length
-Long videos produce larger prompts for summary and reel selection. If your memory allows, set `OLLAMA_CONTEXT_LENGTH=32768` before starting Ollama.
+Long videos produce larger prompts for summary and reel selection. The notes are made in small groups, so 4,096 tokens should be enough for them. `OLLAMA_CONTEXT_LENGTH=8192` is safer. If your memory allows, set `OLLAMA_CONTEXT_LENGTH=32768` before starting Ollama.
 
 ### CPU Fallback & Low-Memory Environments
 If running on systems with shared GPU memory or limited VRAM, choose a smaller quantized model in `.env` (for example `OLLAMA_MODEL=qwen2.5:1.5b` or `qwen2.5:3b-instruct`).

@@ -239,3 +239,17 @@ def test_a_video_that_cannot_be_read_is_read_another_way(tmp_path, monkeypatch):
     monkeypatch.setattr(ffmpeg, "_way_that_works", {})
     with pytest.raises(ffmpeg.MediaError, match="1080p MP4 with H.264"):
         _cut_clip(video, 0.5, 1.5, out, video_clipper.CPU_ENCODER, Fraction(25))
+
+
+def test_padding_stops_at_a_line_that_is_left_out():
+    from core.video_clipper import kept_ranges
+
+    lines = [
+        {"start": 0.0, "end": 2.0, "text": "Before."},
+        {"start": 2.05, "end": 4.0, "text": "Kept."},
+        {"start": 4.0, "end": 6.0, "text": "With FreshBox."},
+        {"start": 9.0, "end": 10.0, "text": "Also kept."},
+    ]
+    kept = [{**lines[n], "line": n} for n in (1, 3)]
+    assert kept_ranges(kept, lines) == [(2.0, 4.0), (8.85, 10.15)]
+    assert kept_ranges(kept)[0][1] > 4.0

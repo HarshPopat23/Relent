@@ -8,6 +8,11 @@ from utils.text import split_text
 
 MAP_PROMPT = "You are an expert video summarizer. Summarize the following section of the video into concise bullet points while preserving important decisions, action items, and discussions."
 
+MAP_WORDS = 130
+# About 2,000 tokens. Ollama often has room for only 4,096, and the answer needs room too.
+REDUCE_CHARACTERS = 8000
+GROUP_PROMPT = "You are an expert video summarizer. Combine these notes about one part of a video into concise bullet points. Keep important decisions, action items, names and numbers."
+
 REDUCE_PROMPT = """You are an expert video summarizer. This video is NOT necessarily a meeting —
 it could be a tutorial, a case study, a review, a talk, a vlog, a news breakdown, or anything else.
 
@@ -45,6 +50,11 @@ def split_transcript(transcript: str) -> list[str]:
     return split_text(transcript, size=3000, overlap=200)
 
 
+def _in_twos(parts: list[str]) -> list[str]:
+    """Join neighbours, so that every round has fewer parts."""
+    return ["\n\n".join(parts[n : n + 2]) for n in range(0, len(parts), 2)]
+
+
 def summarize(transcript: str) -> str:
     """Summarize each part, then combine the parts into one summary."""
     if not transcript or not transcript.strip():
@@ -52,7 +62,15 @@ def summarize(transcript: str) -> str:
     parts = split_transcript(transcript)
     # A short transcript fits in one call, so summarizing it twice only adds time and mistakes.
     if len(parts) > 1:
-        parts = [chat(MAP_PROMPT, part) for part in parts]
+        short = f" Use at most {MAP_WORDS} words."
+        parts = [chat(MAP_PROMPT + short, part) for part in parts]
+        # The notes of a long video do not fit in one request, so they are combined in groups.
+        while len(parts) > 1 and sum(map(len, parts)) > REDUCE_CHARACTERS:
+            groups = split_text("\n\n".join(parts), size=REDUCE_CHARACTERS, overlap=0)
+            # Stop when the model does not make the notes shorter.
+            if len(groups) >= len(parts):
+                groups = _in_twos(parts)
+            parts = [chat(GROUP_PROMPT + short, group) for group in groups]
     limit = min(500, max(40, len(transcript.split()) // 3))
     length_rule = f"- Use at most {limit} words. Skip a section rather than pad it.\n"
     return chat(REDUCE_PROMPT + length_rule, "\n\n".join(parts))

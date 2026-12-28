@@ -1,5 +1,7 @@
 """Unit tests for core/summarizer.py."""
 
+import pytest
+
 from core import summarizer
 from core.summarizer import (
     about,
@@ -48,3 +50,19 @@ def test_the_ai_gets_the_name_and_the_start_of_the_summary():
     assert text == "Back to school. The president speaks to students. One point"
     assert about("Talk", "") == "Talk"
     assert len(about("Talk", "word " * 500)) < 420
+
+
+@pytest.mark.parametrize("size", [1200, 5000])
+def test_the_notes_of_a_long_video_fit_in_one_request(monkeypatch, size):
+    asked = []
+
+    def chat(system, text):
+        asked.append((system, len(text)))
+        return "final" if system.startswith(summarizer.REDUCE_PROMPT) else "word " * (size // 5)
+
+    monkeypatch.setattr(summarizer, "chat", chat)
+    assert summarizer.summarize("This is one sentence of a long talk. " * 1500) == "final"
+    assert sum(system.startswith(summarizer.REDUCE_PROMPT) for system, _ in asked) == 1
+    assert max(length for _, length in asked) <= 2 * size + summarizer.REDUCE_CHARACTERS
+    if size == 1200:
+        assert max(length for _, length in asked) <= summarizer.REDUCE_CHARACTERS

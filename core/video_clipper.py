@@ -63,13 +63,21 @@ def _continues(before: dict, after: dict) -> bool:
     return after["start"] - before["end"] <= MAX_KEPT_PAUSE_SECONDS
 
 
-def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
+def _merge_padded_ranges(
+    segments: list[dict], lines: list[dict] | None = None
+) -> list[tuple[float, float]]:
     """Pad each segment, then join ranges that touch or continue the same speech."""
     ranges: list[tuple[float, float]] = []
     previous = None
     for segment in sorted(segments, key=lambda item: item["start"]):
         start = max(0.0, segment["start"] - PAD_SECONDS)
         end = segment["end"] + PAD_SECONDS
+        number = segment.get("line")
+        if lines and number is not None:
+            if number:
+                start = max(start, min(segment["start"], lines[number - 1]["end"]))
+            if number + 1 < len(lines):
+                end = min(end, max(segment["end"], lines[number + 1]["start"]))
         if ranges and (start <= ranges[-1][1] or _continues(previous, segment)):
             ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
         else:
@@ -78,9 +86,13 @@ def _merge_padded_ranges(segments: list[dict]) -> list[tuple[float, float]]:
     return ranges
 
 
-def kept_ranges(segments: list[dict]) -> list[tuple[float, float]]:
-    """The parts of the source, in seconds, that a selection of lines keeps."""
-    return _merge_padded_ranges(segments)
+def kept_ranges(segments: list[dict], lines: list[dict] | None = None) -> list[tuple[float, float]]:
+    """The parts of the source, in seconds, that a selection of lines keeps.
+
+    With all lines of the video, the padding stops where a line begins that is left out. Else the
+    first word of that line, for example of an advert, can still be heard.
+    """
+    return _merge_padded_ranges(segments, lines)
 
 
 def reel_seconds(segments: list[dict]) -> float:

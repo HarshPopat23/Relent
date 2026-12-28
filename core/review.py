@@ -45,7 +45,7 @@ SHORT_ANSWER = re.compile(
 ANSWER_WORDS = 7
 # "My father always told me." The next sentence is not the opinion of the speaker.
 OTHER_VOICE = re.compile(
-    r"^(?!.*\bI(?:[\u2019']m)?\s+(?:say|said|saying|tell|told|telling|think|wrote)\b)(?!.*\b(?:think|tell|talk)s?\s+(?:about|of)\b).*\b(?:says?|said|saying|tells?|told|telling|"
+    r"^(?!.*\bI(?:[\u2019']m)?\s+(?:(?:always|also|often|usually|just|sometimes|never)\s+)?(?:say|said|saying|tell|told|telling|think|wrote)\b)(?!.*\b(?:think|tell|talk)s?\s+(?:about|of)\b).*\b(?:says?|said|saying|tells?|told|telling|"
     r"claims?|claimed|thinks?|wrote|his\s+words|her\s+words|their\s+words)"
     r"(?:\s+(?!not\b)[\w\u2019']+){0,4}\s*[.:,]?$",
     re.IGNORECASE,
@@ -377,7 +377,7 @@ def repair_clip(
     now = sorted((was | back) - cut)
     if not now:
         raise EditError("This would leave no speech in the clip.")
-    parts = kept_ranges([{**lines[number], "line": number} for number in now])
+    parts = kept_ranges([{**lines[number], "line": number} for number in now], lines)
     reasons = []
     for start, end in parts:
         inside = {n for n in now if start <= (lines[n]["start"] + lines[n]["end"]) / 2 <= end}

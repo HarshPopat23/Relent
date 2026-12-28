@@ -196,3 +196,11 @@ def test_a_repair_cannot_empty_the_clip(table):
     done = client.post(f"{url}/review-repair", json={})
     assert done.status_code == 422 and "no speech" in done.json()["error"]
     assert client.post(f"{url}/review-repair", json={"key": 3}).status_code == 422
+
+
+def test_the_task_has_all_checks_and_the_same_answer_format():
+    from core.judge import TASK
+
+    assert all(
+        word in TASK for word in ("1. JOIN", "2. START", "3. END", "4. JOKE", '"bring_back"')
+    )

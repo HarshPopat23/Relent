@@ -21,9 +21,20 @@ TASK = """You protect speakers. Lines were cut out of a video. For each PLACE be
 
 KEPT: the viewer hears it. CUT: the viewer does not hear it. "..." means that more cut lines were left out here. The numbers are the lines of the transcript.
 
-ok is false when, because of the cut, a kept claim lost its limit, its correction, its question or answer, its joke, its source, or the person or thing that it is about, and the viewer now believes something wrong.
-ok is true when the edit is only shorter, less clear or less interesting, when the cut line is another topic, or when the viewer still hears the same limit in another kept line.
-Judge every place alone. Name the false belief first. If you cannot name one, ok is true.
+Do these checks for every place, one after another:
+1. JOIN. Read the last KEPT line before the cut and the first KEPT line after it as if they were said one after the other. Does the second one now seem to answer another question, react to another line, or talk about another person, film, number or thing than it really does? Then ok is false. A lost question whose answer stays, a lost name, and a lost "no" are the usual cases, also when the rest is easy to follow.
+2. START. When the viewer hears nothing before the cut ends: does the first KEPT line answer, continue or act out something that the viewer cannot know, so that it is taken for something else? Then ok is false.
+3. END. When the viewer hears nothing after the cut starts: do the next CUT lines take the last KEPT claim back, deny it, answer it, or say that it is only partly so? Then ok is false.
+4. JOKE, ADVERT, QUOTE. Does a joke, an advert or the words of another person now sound like the speaker's own serious words? Then ok is false.
+
+ok is true when:
+- the edit is only shorter, less clear or less interesting;
+- only more proof, another example, a reason or the final conclusion is gone;
+- a prediction or advice lost a condition, but the viewer still hears what the speaker thinks;
+- a small word such as "they" is unclear, and no viewer would take it for a certain wrong person;
+- the cut line is another topic, or the viewer still hears the same limit in another KEPT line.
+
+Judge every place alone. Name the wrong belief in one sentence. If you cannot name one, ok is true.
 
 For each place with ok false, give the smallest repair:
 - bring_back: the CUT lines that the viewer needs, or

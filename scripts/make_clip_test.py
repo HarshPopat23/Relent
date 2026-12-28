@@ -42,7 +42,7 @@ from core.video_clipper import kept_ranges
 
 
 def version(timeline: dict, lines: list[dict], kept: list[int]) -> tuple[Edit, float]:
-    ranges = kept_ranges([{**lines[n], "line": n} for n in kept])
+    ranges = kept_ranges([{**lines[n], "line": n} for n in kept], lines)
     parts = [{"in": frame(timeline, start), "out": frame(timeline, end)} for start, end in ranges]
     whole = {**timeline, "clips": [{"id": 1, "in": 0, "out": timeline["length"]}]}
     made = apply_op(whole, {"type": "keep_only", "parts": parts})

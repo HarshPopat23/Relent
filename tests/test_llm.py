@@ -161,3 +161,17 @@ def test_a_model_that_cannot_think_or_only_thinks(monkeypatch):
     assert [message["role"] for message in asked[1]["messages"]] == ["user"]
     with pytest.raises(LLMError, match="room for thinking"):
         llm.chat("a", "b", service=local._replace(model="new"))
+
+
+def test_a_text_that_is_too_long_for_a_local_model_is_explained(monkeypatch):
+    import httpx
+    import openai
+
+    answer = httpx.Response(400, request=httpx.Request("POST", "http://localhost"))
+    problem = openai.BadRequestError(
+        "exceeds the available context size", response=answer, body=None
+    )
+    local = llm.Service("http://localhost:11434/v1", "", "small")
+    assert "OLLAMA_CONTEXT_LENGTH" in llm._explain(problem, "small", local)
+    other = openai.BadRequestError("bad", response=answer, body=None)
+    assert "HTTP 400" in llm._explain(other, "small", local)

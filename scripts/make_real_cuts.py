@@ -68,7 +68,10 @@ button.on{background:#1d2529;color:#fff}textarea{width:100%;font:inherit;margin-
 <h1>Did the meaning change?</h1>
 <p>The red lines are cut out. Read only the other lines, as if you never heard the red ones.
 <b>Would you now believe something that the speaker did not say or did not mean?</b></p>
-<p>Shorter, less clear or less interesting is not a changed meaning.</p>
+<p>Yes: a line now sounds like the answer to another question, or like it is about another person, film or thing.
+Or a claim lost its "no". Or a joke or an advert now sounds serious.</p>
+<p>No: it is only shorter, less clear or less interesting, or only more proof or one more reason is missing.
+If you press 1, please write why.</p>
 <p id="where"></p><div id="lines"></div>
 <div id="answers">
 <button data-a="changed">1 Yes, the meaning changed</button>

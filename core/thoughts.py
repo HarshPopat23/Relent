@@ -135,6 +135,23 @@ _CONCLUDES = re.compile(
     re.IGNORECASE,
 )
 
+# "Likely at the base of the spine." What happens there? This is only the end of a sentence.
+_NO_VERB = re.compile(
+    r"^(?:(?:likely|probably|possibly|maybe|perhaps|mostly|usually|especially)\s+)"
+    r"(?:at|in|on|from|by|for|with|to|around|near|because|after|before)\b|"
+    r"^(?:at|in|on|from|by|for|near|around|into)\s+(?:(?!(?:i|you|we|he|she|they|it|there|this|that|"
+    r"is|are|was|were|will|would|can|could|has|have|had|do|does|did)\b)[\w\u2019'-]+\s*){1,7}[.!]$",
+    re.IGNORECASE,
+)
+# "We did not work together." ... "Aside from one big scene." The second one limits the first.
+_DENIES = re.compile(r"\b(?:not|never|no|nobody|nothing|none)\b|n[\u2019']t\b", re.IGNORECASE)
+_APART = re.compile(
+    r"\b(?:aside\s+from|apart\s+from|other\s+than|except\s+(?:for|that|when)|"
+    r"(?:we|i|they|he|she|it)\s+(?:really\s+)?only\s+(?:had|did|was|were|got))\b",
+    re.IGNORECASE,
+)
+APART_LINES = 3
+
 QUESTION = "the question before it"
 CONDITION = "the condition before it"
 SENTENCE = "the rest of the sentence"
@@ -143,6 +160,7 @@ VOICE = "who said it"
 ANSWER = "the answer"
 REPLY = "the reply to it"
 LIMIT = "the sentence that limits it"
+EXCEPTION = "the exception to it"
 POINT = "the point it leads to"
 CONCLUSION = "the conclusion"
 GAP = "the few words between"
@@ -257,7 +275,7 @@ def _before(all_: _Lines, line: int) -> tuple[int, str] | None:
         if _PLAYED.search(now) and _PLAYS.search(all_.texts[number]):
             return all_.first(number), VOICE
     whole = all_.sentence(line)
-    if _HALF_SAID.search(whole) or _WHEN_ONLY.search(whole):
+    if _HALF_SAID.search(whole) or _WHEN_ONLY.search(whole) or _NO_VERB.search(whole):
         return all_.first(previous), SENTENCE
     if _FRAGMENT.search(whole) and not whole.endswith("?"):
         return all_.first(previous), SENTENCE
@@ -302,6 +320,13 @@ def _after(all_: _Lines, line: int) -> tuple[int, str] | None:
         near = all_.real(line + 1, 1) == number and _TURNS.search(text)
         if near or TAKES_BACK.search(text) or NOT_SAYING.search(text):
             return all_.last(number), LIMIT
+    if _DENIES.search(all_.texts[line]):
+        who = all_.lines[line].get("speaker")
+        for number in range(line + 1, min(len(all_.texts), line + 1 + APART_LINES)):
+            if all_.lines[number].get("speaker") != who:
+                break
+            if _APART.search(all_.texts[number]):
+                return all_.last(number), EXCEPTION
     if _CONCLUDES.search(all_.texts[line + 1]):
         return all_.last(line + 1), CONCLUSION
     return None
@@ -346,6 +371,10 @@ def whole_thoughts(lines: list[dict], kept: list[int]) -> tuple[list[int], dict[
         new = [n for n in new if n not in inside]
         cost = spoken(new)
         if cost > room or edge.used + cost > EDGE_SECONDS:
+            start = all_.first(edge.line)
+            # "We never met." The exception is too long to add, so the clip stops one sentence before.
+            if reason == EXCEPTION and start - 1 in inside and start - 2 in inside:
+                inside.difference_update(range(start, edge.line + 1))
             return
         edge.used, room = edge.used + cost, room - cost
         inside.update(new)

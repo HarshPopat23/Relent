@@ -52,6 +52,9 @@ AFTER = ["Thank you for coming.", "The next guest is here."]
         (["The farmers had a good rule.", "900 years before the first book."], [1], [0, 1]),
         # He plays another person.
         (["My uncle went, oh, lovely to meet you.", "I would love a tiny sandwich."], [1], [0, 1]),
+        # This is only the end of a sentence.
+        (["The rope breaks in two.", "Probably near the middle."], [1], [0, 1]),
+        (["We never sang together.", "Aside from one evening in Rome."], [0], [0, 1]),
         # Nothing is missing here.
         (["I moved to Berlin.", "I found a job in a bakery."], [1], [1]),
         (["I moved to Berlin.", "I found a job in a bakery."], [0], [0]),
@@ -150,3 +153,16 @@ def test_a_cut_of_a_few_words_is_not_made():
     video = lines("I moved to Berlin.", "Snow was falling.", "I found a job in a bakery.", *AFTER)
     kept, why = whole_thoughts(video, [0, 2])
     assert kept == [0, 1, 2] and why == {1: "the few words between"}
+
+
+def test_a_claim_with_a_long_exception_is_left_out():
+    said = ["Anna was kind to me.", "Anna taught me a song.", "We never met again."]
+    video = lines(*FILL, *said, "Aside from a whole summer in Rome.")
+    assert whole_thoughts(video, [2, 3, 4])[0] == [2, 3, 4, 5]
+    video[5]["end"] += 60
+    assert whole_thoughts(video, [2, 3, 4])[0] == [2, 3]
+
+
+def test_what_the_speaker_says_himself_is_no_quote():
+    video = lines(*FILL, "And I always say they were tired.", "Anna Berg and Tom Berg.", *AFTER)
+    assert whole_thoughts(video, [3])[0][0] == 3

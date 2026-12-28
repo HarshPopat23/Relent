@@ -1641,7 +1641,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         # A clip must not start behind the question or the "if" that it needs.
         numbers = {line["start"]: number for number, line in enumerate(segments)}
         kept, added = whole_thoughts(segments, [numbers[line["start"]] for line in selected])
-        parts = kept_ranges([{**segments[number], "line": number} for number in kept])
+        parts = kept_ranges([{**segments[number], "line": number} for number in kept], segments)
         reasons = [
             describe_range(start, end, segments, info) + also_kept(start, end, segments, added)
             for start, end in parts

@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Clearer rules for the judge: four checks for every cut.
+- Long videos: the notes are combined in groups, so they fit in the memory of a small local model.
+- A clip keeps the start of a broken sentence and the exception to a claim, and no word of a line that is left out.
 - Claude can judge a clip before "Apply", and "Repair all" does every repair in one step.
 - A clip leaves out adverts, keeps the answer to a doubted claim, and is one piece of the video when that is almost as good.
 - `scripts/score_clip_test.py` scores a blind clip test, for any judge.

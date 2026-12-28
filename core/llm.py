@@ -96,6 +96,14 @@ def _explain(exc: Exception, model: str, service: Service | None = None) -> str:
             429: "The AI service rate limit was reached. Wait a minute and try again.",
         }
         fallback = f"The AI service returned an error (HTTP {exc.status_code})."
+        if exc.status_code == 400 and _is_local(service):
+            # Only for the log on this computer: Ollama says what went wrong here.
+            safe_print(f"⚠️ Ollama: {str(exc)[:500]}")
+            if "context" in str(exc).lower():
+                return (
+                    "This text is too long for the local AI model. Set OLLAMA_CONTEXT_LENGTH=8192, "
+                    "restart Ollama and try again."
+                )
         if exc.status_code >= 500 and _is_local(service):
             # Only for the log on this computer: Ollama says what went wrong here.
             safe_print(f"⚠️ Ollama: {str(exc)[:500]}")
