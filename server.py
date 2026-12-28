@@ -39,7 +39,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import cleanup, meaning, vector_store, vision, voices
+from core import cleanup, judge, meaning, vector_store, vision, voices
 from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
 from core.projects import JobCancelled, JobRunner, StaleEdit, Store, now
@@ -64,6 +64,7 @@ from core.script_generator import (
 )
 from core.speaker import read_sound
 from core.summarizer import about
+from core.thoughts import also_kept, whole_thoughts
 from core.timeline import (
     EditError,
     apply_op,
@@ -235,9 +236,14 @@ def _serialize_job(job: dict) -> dict:
 
 
 def _saved_answers(project: dict) -> dict:
-    """{"known": answers of the meaning check, "fine": the findings that the user accepted}."""
+    """{"known": answers of the meaning check, "fine": the findings that the user accepted,
+    "judge": answers that the user pasted}."""
     saved = (project.get("result") or {}).get("meaning") or {}
-    return {"known": dict(saved.get("known") or {}), "fine": list(saved.get("fine") or [])}
+    return {
+        "known": dict(saved.get("known") or {}),
+        "fine": list(saved.get("fine") or []),
+        "judge": dict(saved.get("judge") or {}),
+    }
 
 
 def _meaning_state(project: dict) -> dict:
@@ -253,6 +259,7 @@ def _meaning_state(project: dict) -> dict:
             "note": "",
             "leftovers": [],
             "words": [],
+            "judge": {"places": 0, "judged": 0, "found": []},
         }
     model, now_heard = meaning.service(), heard(timeline, lines)
     state = {"on": bool(model), "model": model.model if model else ""}
@@ -266,20 +273,25 @@ def _meaning_state(project: dict) -> dict:
     else:
         state |= {"found": [], "checked": 0, "waiting": 0, "note": ""}
     # The word checks also look at cuts by hand. What the model already says is not shown twice.
-    said = {item["line"] for item in state["found"]}
+    review = judge.state(meaning.Edit(timeline, lines), _saved_answers(project)["judge"])
+    # The review by hand knows more than the small model and the word checks.
+    covered = review.pop("covered")
+    state["judge"] = review
+    state["found"] = [item for item in state["found"] if item["line"] not in covered]
+    said = {item["line"] for item in state["found"]} | covered
     state["words"] = [
         {"key": f"word:{line}:{text[:12]}", "line": line, "text": text}
         for line, text in word_checks(list(range(len(lines))), now_heard, lines)
         if line not in said
     ]
     fine = set(_saved_answers(project)["fine"])
-    for item in [*state["found"], *state["leftovers"], *state["words"]]:
+    for item in [*state["found"], *state["leftovers"], *state["words"], *review["found"]]:
         item["fine"] = item["key"] in fine
     return state
 
 
 def _open_findings(state: dict) -> list[dict]:
-    return [item for item in state["found"] if not item["fine"]]
+    return [item for item in [*state["found"], *state["judge"]["found"]] if not item["fine"]]
 
 
 def _timeline_state(store: Store, project: dict) -> dict:
@@ -847,6 +859,49 @@ async def api_project_meaning_fine(request: Request):
         saved = result.setdefault("meaning", {})
         keys = [item for item in saved.get("fine") or [] if item != key]
         saved["fine"] = ([*keys, key] if fine else keys)[-MAX_FINE_KEYS:]
+
+    store.change_result(project["id"], change)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+async def api_project_review_sheet(request: Request):
+    """The words around every cut, to paste in a chat with Claude. Nothing is sent anywhere."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    lines = (project.get("result") or {}).get("segments", [])
+    if not lines:
+        return JSONResponse({"error": "This project has no transcript."}, status_code=409)
+    edit = meaning.Edit(project["timeline"], lines)
+    done = set(_saved_answers(project)["judge"])
+    text, count = judge.sheet(edit, project["name"], done)
+    if not count:
+        # Everything has an answer already, so the user wants a second opinion.
+        text, count = judge.sheet(edit, project["name"])
+    return JSONResponse({"text": text, "places": count})
+
+
+async def api_project_review_answer(request: Request):
+    """Save the answer that the user pasted."""
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        text = (await request.json()).get("text")
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not isinstance(text, str) or not text.strip():
+        return JSONResponse({"error": "Paste the answer first."}, status_code=422)
+    lines = (project.get("result") or {}).get("segments", [])
+    try:
+        answers = judge.read_answer(text, meaning.Edit(project["timeline"], lines))
+    except judge.AnswerError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+
+    def change(result: dict) -> None:
+        saved = result.setdefault("meaning", {})
+        merged = {**(saved.get("judge") or {}), **answers}
+        saved["judge"] = dict(list(merged.items())[-judge.SAVED :])
 
     store.change_result(project["id"], change)
     return JSONResponse(_timeline_state(store, store.project(project["id"])))
@@ -1513,8 +1568,14 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         if not selected:
             raise RuntimeError("No matching content was found in the transcript for that request.")
         report("Checking cuts", 0.8)
-        parts = kept_ranges(selected)
-        reasons = [describe_range(start, end, segments, info) for start, end in parts]
+        # A clip must not start behind the question or the "if" that it needs.
+        numbers = {line["start"]: number for number, line in enumerate(segments)}
+        kept, added = whole_thoughts(segments, [numbers[line["start"]] for line in selected])
+        parts = kept_ranges([{**segments[number], "line": number} for number in kept])
+        reasons = [
+            describe_range(start, end, segments, info) + also_kept(start, end, segments, added)
+            for start, end in parts
+        ]
         proposal = make_clip_proposal(
             project["timeline"],
             project["revision"],
@@ -1550,6 +1611,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             finally:
                 save_answers(project_id, known)
             project = store.project(project_id)
+        if not job["payload"].get("anyway"):
             found = _open_findings(_meaning_state({**project, "timeline": timeline}))
             if found:
                 # The user sees them first and decides. Nothing is rendered yet.
@@ -1848,6 +1910,8 @@ def create_app(
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
         Route("/api/projects/{id}/meaning", api_project_meaning, methods=["POST"]),
         Route("/api/projects/{id}/meaning/fine", api_project_meaning_fine, methods=["POST"]),
+        Route("/api/projects/{id}/review-sheet", api_project_review_sheet, methods=["GET"]),
+        Route("/api/projects/{id}/review-answer", api_project_review_answer, methods=["POST"]),
         Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
         Route("/api/projects/{id}/export/timeline.xml", api_export_xml, methods=["GET"]),
         Route("/api/projects/{id}/export/timeline.fcpxml", api_export_xml, methods=["GET"]),

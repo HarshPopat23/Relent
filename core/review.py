@@ -44,9 +44,19 @@ SHORT_ANSWER = re.compile(
 ANSWER_WORDS = 7
 # "My father always told me." The next sentence is not the opinion of the speaker.
 OTHER_VOICE = re.compile(
-    r"^(?!.*\bI\s+(?:say|said|tell|told|think|wrote)\b)(?!.*\b(?:think|tell|talk)s?\s+(?:about|of)\b).*\b(?:says?|said|saying|tells?|told|telling|"
+    r"^(?!.*\bI(?:[\u2019']m)?\s+(?:say|said|saying|tell|told|telling|think|wrote)\b)(?!.*\b(?:think|tell|talk)s?\s+(?:about|of)\b).*\b(?:says?|said|saying|tells?|told|telling|"
     r"claims?|claimed|thinks?|wrote|his\s+words|her\s+words|their\s+words)"
     r"(?:\s+(?!not\b)[\w\u2019']+){0,4}\s*[.:,]?$",
+    re.IGNORECASE,
+)
+# The sentence "if I can be smart about it" waits for "I'll make the difference".
+OPEN_CONDITION = re.compile(
+    r"\b(?:if|when|whenever|unless|once|as\s+long\s+as|until)\s+(?:[^\s,]+\s+){1,24}[^\s,]+\W*$",
+    re.IGNORECASE,
+)
+RESULT = re.compile(
+    r"^(?:then\s+)?(?:i|you|we|they|he|she|it|that)(?:[\u2019']ll|[\u2019']d|\s+will|\s+would|"
+    r"\s+can|\s+won[\u2019']t|\s+should)\b",
     re.IGNORECASE,
 )
 # "And this is, I'm not saying all the time" goes on with the sentence that was cut before it.
@@ -93,6 +103,14 @@ def is_question(text: str) -> bool:
 def heard(timeline: dict, lines: list[dict]) -> list[int]:
     """The lines that are mostly heard in the edit, in the order of the edit."""
     return [entry["line"] for entry in spoken_lines(timeline, lines)]
+
+
+def _sentence(lines: list[dict], last: int) -> str:
+    """The words of the sentence that ends with this line. It can be spread over some lines."""
+    first = last
+    while first and last - first < 5 and not _FINISHED.search(lines[first - 1]["text"].strip()):
+        first -= 1
+    return " ".join(line["text"].strip() for line in lines[first : last + 1])
 
 
 def _correction(left: int, kept: set[int], lines: list[dict]) -> list[tuple[int, str]]:
@@ -143,6 +161,8 @@ def word_checks(
                 found.append((right - 1, f"This answer lost its question: “{lost}”"))
             elif OTHER_VOICE.search(lost):
                 found.append((right - 1, f"This may be the opinion of somebody else: “{lost}”"))
+            elif RESULT.search(now) and OPEN_CONDITION.search(_sentence(lines, right - 1)):
+                found.append((right - 1, f"A cut sentence may change the meaning: “{lost}”"))
         if left is None:
             continue
         if right and left + 1 not in kept and is_question(lines[left]["text"]):

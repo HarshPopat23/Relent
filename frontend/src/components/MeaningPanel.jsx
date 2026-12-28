@@ -1,17 +1,21 @@
 import { AlertTriangle, Play } from 'lucide-react';
 import { leftoverText } from '../leftovers';
 import CutTour from './CutTour';
+import JudgeBox from './JudgeBox';
+import JudgeFinding from './JudgeFinding';
 import MeaningStatus from './MeaningStatus';
 
 /** What the meaning check says about the edit as it is now, also after changes by hand. */
 export default function MeaningPanel({
   state, segments, busy, progress, note, blocked,
   onCheck, onKeepLine, onCutLine, onListen, onFine, onAnyway, tour,
+  onKeepLines, onCutLines, onSheet, onAnswer,
 }) {
   if (!state) return null;
   const found = state.found || [];
   const leftovers = state.leftovers || [];
-  const all = [...found, ...leftovers, ...(state.words || [])];
+  const judge = state.judge || { places: 0, judged: 0, found: [] };
+  const all = [...judge.found, ...found, ...leftovers, ...(state.words || [])];
   const open = all.filter((item) => !item.fine);
   const fine = all.length - open.length;
   if (!open.length && !fine && !state.checked && !state.waiting && !tour?.cuts.length) return null;
@@ -46,7 +50,24 @@ export default function MeaningPanel({
         <p className="hint">No warning. The check still misses many changed meanings, so listen to every cut before you post.</p>
       )}
       {tour && <CutTour {...tour} segments={segments} />}
+      {tour && (
+        <JudgeBox places={judge.places} judged={judge.judged} busy={busy} onSheet={onSheet} onAnswer={onAnswer} />
+      )}
       {open.map((item) => {
+        if (item.bring_back) {
+          return (
+            <JudgeFinding
+              key={item.key}
+              item={item}
+              segments={segments}
+              busy={busy}
+              onKeepLines={onKeepLines}
+              onCutLines={onCutLines}
+              onListen={listen}
+              onFine={onFine}
+            />
+          );
+        }
         const isLeftover = Boolean(item.why);
         const isWord = !isLeftover && Boolean(item.text);
         const missing = item.why === 'no end' ? item.line + 1 : item.line - 1;

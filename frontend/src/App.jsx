@@ -710,6 +710,13 @@ export default function App() {
     }),
   );
 
+  const saveAnswer = async (text) => {
+    const id = resultRef.current?.id;
+    const data = await postJson(`/api/projects/${encodeURIComponent(id)}/review-answer`, { text });
+    setRenderBlocked(false);
+    setResult((prev) => (prev?.id === id && prev.revision === data.revision ? { ...prev, meaning: data.meaning } : prev));
+  };
+
   const renderVideo = async (anyway = false) => {
     if (!result?.id) return;
     setRenderBlocked(false);
@@ -755,6 +762,10 @@ export default function App() {
     onCheck: checkMeaning,
     onKeepLine: (line) => sendLineEdit({ action: 'add', first: line, last: line }),
     onCutLine: (line) => sendLineEdit({ action: 'remove', first: line, last: line }),
+    onKeepLines: (first, last) => sendLineEdit({ action: 'add', first, last }),
+    onCutLines: (first, last) => sendLineEdit({ action: 'remove', first, last }),
+    onSheet: () => getJson(`/api/projects/${encodeURIComponent(result.id)}/review-sheet`),
+    onAnswer: saveAnswer,
     onFine: markFine,
     onAnyway: () => renderVideo(true),
     tour: result?.proposal

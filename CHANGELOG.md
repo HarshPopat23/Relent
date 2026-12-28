@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional meaning check: a model compares each suggested cut with the original words and offers to keep the missing sentence.
 - The meaning check now covers every edit: moved edges, changed choices, cuts by hand and the finished video. Known answers are used again, so only new places need the model. "Make video" shows open warnings first.
 - The meaning check asks if the speaker would agree with what a listener now believes, to give fewer false warnings.
+- Clips keep whole thoughts: the question, the condition, the name or the "but" next to a passage is added by itself, and the passage says why it is longer.
+- "Copy for Claude": copy the words around every cut, ask Claude in a chat, and paste the answer. Relent then shows what is missing, with a button to bring it back. Relent sends nothing by itself.
+- `scripts/make_clip_test.py` makes real clips and a blind test of their cuts.
 - "Listen to every cut" plays a few seconds around each cut and shows the words that are missing.
 - `MEANING_MODE=guided`: the model gets a question about each risky line, such as a lost question, answer, limit or quote.
 - `MEANING_SECOND_MODEL`: another model can answer the last question of the meaning check.

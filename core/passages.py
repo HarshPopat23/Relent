@@ -39,8 +39,12 @@ _LEADS_ON = re.compile(
 _WEAK_START = re.compile(r"^(?:and|so|this|that|these|those|it|it's|they|he|she)\b", re.IGNORECASE)
 
 
+def sentence_end(text: str) -> bool:
+    return bool(_FINISHED.search(text.strip()))
+
+
 def _finished(segment: dict) -> bool:
-    return bool(_FINISHED.search(segment["text"].strip()))
+    return sentence_end(segment["text"])
 
 
 def split_passages(segments: list[dict]) -> list[range]:

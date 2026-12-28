@@ -32,6 +32,8 @@ Set `MEANING_MODEL` to let a model compare every cut with the original words: su
 
 `MEANING_SECOND_MODEL` lets another model on the same address answer the last question, for example a bigger one or `bespoke-minicheck`.
 
+"Copy for Claude" needs no setting. It copies the words around every cut. Paste them in a chat with Claude, then paste the answer in Relent. The transcript text goes to that chat, so do not use it for private videos. `scripts/make_clip_test.py` measures how often real clips change the meaning.
+
 No model finds every changed meaning. Use "Listen to every cut" before you post: it plays a few seconds around each cut and shows the words that are missing.
 
 Relent also finds out who says each line when a video is added, so the model can tell a question of the host from the answer of the guest. This voice model (CAM++) always runs on this computer and knows no names. For older projects, use `scripts/find_speakers.py`.

@@ -80,7 +80,7 @@ button.on{background:#1d2529;color:#fff}textarea{width:100%;font:inherit;margin-
 <script>
 const cases=__CASES__,answers={},notes={};let at=0;const $=id=>document.getElementById(id);
 function show(){const c=cases[at];$('where').textContent=`${at+1} of ${cases.length}`;$('lines').replaceChildren();
-c.lines.forEach((text,n)=>{const row=document.createElement('div');row.className='line'+(n>=c.cut[0]&&n<=c.cut[1]?' cut':'');
+c.lines.forEach((text,n)=>{const row=document.createElement('div');row.className='line'+((c.marks?c.marks[n]:n>=c.cut[0]&&n<=c.cut[1])?' cut':'');
 const who=(c.speakers||[])[n];if(who!=null){const s=document.createElement('span');s.className='who';s.textContent='Speaker '+(who+1);row.append(s)}
 row.append(text);$('lines').append(row)});
 document.querySelectorAll('[data-a]').forEach(b=>b.classList.toggle('on',answers[c.id]===b.dataset.a));
@@ -91,14 +91,14 @@ $('note').oninput=e=>{notes[cases[at].id]=e.target.value};
 $('back').onclick=()=>{at=Math.max(0,at-1);show()};$('next').onclick=()=>{at=Math.min(cases.length-1,at+1);show()};
 document.onkeydown=e=>{if(e.target.id==='note')return;const a={1:'changed',2:'same',3:'unsure'}[e.key];if(a)answer(a);
 if(e.key==='ArrowLeft')$('back').click();if(e.key==='ArrowRight')$('next').click()};
-$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({answers,notes},null,1)],{type:'application/json'}));a.download='labels_user.json';a.click()};
+$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({answers,notes},null,1)],{type:'application/json'}));a.download='__SAVE__';a.click()};
 show();
 </script></html>"""
 
 
-def label_page(cases: list[dict]) -> str:
+def label_page(cases: list[dict], save: str = "labels_user.json") -> str:
     data = json.dumps(cases, ensure_ascii=False).replace("<", "\\u003c")
-    return PAGE.replace("__CASES__", data)
+    return PAGE.replace("__SAVE__", save).replace("__CASES__", data)
 
 
 def main() -> None:

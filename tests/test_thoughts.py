@@ -1,0 +1,84 @@
+"""A clip keeps the words that its sentences need."""
+
+import pytest
+
+from core.review import word_checks
+from core.thoughts import also_kept, whole_thoughts
+
+
+def lines(*texts, seconds=2.0):
+    return [
+        {"start": n * (seconds + 0.2), "end": n * (seconds + 0.2) + seconds, "text": text}
+        for n, text in enumerate(texts)
+    ]
+
+
+FILL = ["We talked about the weather.", "I had some coffee."]
+AFTER = ["Thank you for coming.", "The next guest is here."]
+
+
+@pytest.mark.parametrize(
+    ("said", "kept", "wanted"),
+    [
+        # The condition. This is the clip that Relent really made in Prompt 49.
+        (
+            [
+                "And I really fundamentally believe that: is that",
+                "if I can be really smart about",
+                "which problems I choose to focus on.",
+                "I'll make the difference.",
+            ],
+            [3],
+            [0, 1, 2, 3],
+        ),
+        (["Are you happy with it?", "Well", "not at all."], [2], [0, 1, 2]),
+        (["Who won the race?", "Anna won it by a second."], [0], [0, 1]),
+        (["Quit your job today.", "But only with two years of savings."], [0], [0, 1]),
+        (["Talent always wins.", "Sometimes it does not."], [0], [0, 1]),
+        (["Meet Doctor Blake.", "He went to prison."], [1], [0, 1]),
+        (["My boss used to tell me this.", "Women cannot lead."], [1], [0, 1]),
+        (["I pay no taxes.", "Of course I am joking."], [0], [0, 1]),
+        (["The second way is", "to outwork everybody."], [1], [0, 1]),
+        (["Some people think that it is easy.", "You will need ten years."], [0], [0, 1]),
+        # Nothing is missing here.
+        (["I moved to Berlin.", "I found a job in a bakery."], [1], [1]),
+        (["I moved to Berlin.", "I found a job in a bakery."], [0], [0]),
+    ],
+)
+def test_the_needed_line_is_added(said, kept, wanted):
+    video = lines(*FILL, *said, *AFTER)
+    new, added = whole_thoughts(video, [n + 2 for n in kept])
+    assert [n - 2 for n in new] == wanted
+    assert set(added) == set(new) - {n + 2 for n in kept}
+
+
+def test_a_story_that_is_too_long_is_not_announced():
+    story = ["I ran for the plane again and again that year in Europe."] * 12
+    video = lines(
+        *story, "And I'm telling you that story.", "Hard work alone wins nothing.", "Rest matters."
+    )
+    for number, line in enumerate(video):
+        line["start"], line["end"] = number * 9.0, number * 9.0 + 8
+    new, _ = whole_thoughts(video, [12, 13, 14])
+    assert new == [13, 14]
+
+
+def test_a_clip_does_not_grow_without_a_limit():
+    video = lines(*["He said it again and nobody knew why."] * 60, seconds=6.0)
+    kept = [30, 31, 32]
+    new, _ = whole_thoughts(video, kept)
+    assert set(kept) <= set(new) and len(new) - len(kept) <= 3
+    assert whole_thoughts(video, []) == ([], {})
+
+
+def test_the_user_reads_why_a_passage_is_longer():
+    video = lines("Who won?", "Anna won it by a second.", "Good night.")
+    text = also_kept(0, 4.5, video, {0: "the question before it"})
+    assert text == ". Made longer to keep the question before it"
+    assert also_kept(4.3, 7, video, {0: "the question before it"}) == ""
+
+
+def test_a_lost_condition_is_also_found_in_edits_by_hand():
+    video = lines("Listen to me.", "If I can be smart about it.", "I'll make the difference.")
+    [(line, text)] = word_checks([0, 1, 2], [0, 2], video)
+    assert line == 1 and "smart about it" in text
