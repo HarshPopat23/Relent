@@ -160,10 +160,13 @@ VOICE = "who said it"
 ANSWER = "the answer"
 REPLY = "the reply to it"
 LIMIT = "the sentence that limits it"
+TAKEN_BACK = "the sentence that takes it back"
 EXCEPTION = "the exception to it"
 POINT = "the point it leads to"
 CONCLUSION = "the conclusion"
 GAP = "the few words between"
+# What changes the meaning when it is missing.
+PROTECTS = frozenset({SENTENCE, TAKEN_BACK, EXCEPTION})
 # "He said it. He did it." This can go back for minutes, so it stops after a few sentences.
 MOST = {NAME: 3, REPLY: 1, CONCLUSION: 1}
 
@@ -318,7 +321,9 @@ def _after(all_: _Lines, line: int) -> tuple[int, str] | None:
     for number in range(line + 1, min(len(all_.texts), line + 1 + CORRECTION_LINES)):
         text = all_.texts[number]
         near = all_.real(line + 1, 1) == number and _TURNS.search(text)
-        if near or TAKES_BACK.search(text) or NOT_SAYING.search(text):
+        if TAKES_BACK.search(text):
+            return all_.last(number), TAKEN_BACK
+        if near or NOT_SAYING.search(text):
             return all_.last(number), LIMIT
     if _DENIES.search(all_.texts[line]):
         who = all_.lines[line].get("speaker")
@@ -332,11 +337,15 @@ def _after(all_: _Lines, line: int) -> tuple[int, str] | None:
     return None
 
 
-def whole_thoughts(lines: list[dict], kept: list[int]) -> tuple[list[int], dict[int, str]]:
+def whole_thoughts(
+    lines: list[dict], kept: list[int], only: frozenset[str] | None = None
+) -> tuple[list[int], dict[int, str]]:
     """(the kept lines with what they need, {added line: why}). kept: line numbers in order.
 
     Lines of an advert are left out, unless the clip is about the advert. So is a first sentence
     like "I tell you that story", whose story is too long to add.
+    only: the reasons that count. After core/edges.py has chosen the start and the stop, the other
+    reasons would only move them again.
     """
     if not kept:
         return [], {}
@@ -362,6 +371,8 @@ def whole_thoughts(lines: list[dict], kept: list[int]) -> tuple[list[int], dict[
         if found is None:
             return
         target, reason = found
+        if only is not None and reason not in only:
+            return
         edge.steps[reason] = edge.steps.get(reason, 0) + 1
         if edge.steps[reason] > MOST.get(reason, STEPS):
             return
@@ -400,7 +411,7 @@ def whole_thoughts(lines: list[dict], kept: list[int]) -> tuple[list[int], dict[
             and _before(all_, later) is None
         )
         # A whole story is too long to add, so its last words would only confuse.
-        if can_start_later and _STORY.search(all_.sentence(first)):
+        if only is None and can_start_later and _STORY.search(all_.sentence(first)):
             inside.difference_update(range(first, later))
             first = later
         edges += [_Edge(last, False), _Edge(first, True)]

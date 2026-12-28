@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A clip starts where its thought starts and stops after its point: a local model reads the lines around the clip and chooses both, and simple rules keep it safe. `EDGE_MODEL` and `EDGE_MODE` choose how.
+- A clip about one topic is one piece of the video, and stays close to the length that was asked.
+- Before "nothing found", the model reads the closest passages again.
+- Claude can also repair a clumsy start or end of a clip.
+- `scripts/edges_test.py` tests the start and the stop of clips, without labels.
 - A clip moves to the place where the words of the request are said, when the model chose another place. When the words are not clear, the model and the search by meaning must both agree.
 - `scripts/topic_test.py` tests if clips are about the request, without labels.
 - Clearer rules for the judge: four checks for every cut.

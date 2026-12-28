@@ -125,7 +125,7 @@ def clip(client, url, app_lines=(1, 2, 5)):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(server, "select_segments_with_info", select)
-        patch.setattr(server, "whole_thoughts", lambda lines, kept: (kept, {}))
+        patch.setattr(server, "finish_clip", lambda lines, kept, *_: (kept, {}))
         job = client.post(f"{url}/reel", json={"request": "a clip"}).json()["job_id"]
         assert wait_for_job(client, job)["status"] == "done"
     return client.get(url).json()["proposal"]

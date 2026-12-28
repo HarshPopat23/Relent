@@ -152,6 +152,9 @@ NAMED_GAP = 3
 MAX_NAMED_LINES = 2
 RARE_WORD_SHARE = 0.05
 MAX_CONTENDERS = 40
+# How many passages the model reads again when it found nothing, and the score that is a yes.
+SECOND_LOOK = 4
+CLEAR_YES = 7
 
 # How much over the requested duration we allow before we stop adding segments.
 DURATION_TOLERANCE = 0.15
@@ -522,6 +525,26 @@ def _score_passages(
     return scores
 
 
+def _second_look(
+    segments: list[dict], parts: list[range], user_request: str, video_title: str
+) -> dict[int, int]:
+    """Scores after a low score for the whole video, or {} when the topic is not there.
+
+    Among many passages a small model can overlook one. So it reads the few passages again that
+    are closest to the request in words and in meaning. Only a clear yes counts.
+    """
+    texts = [" ".join(segments[i]["text"].strip() for i in part) for part in parts]
+    orders = [_same_words_order(texts, user_request), _same_meaning_order(texts, user_request)]
+    few = sorted(_agreed_order(orders, len(texts))[:SECOND_LOOK])
+    if not few:
+        return {}
+    answer = _score_batch([texts[number] for number in few], user_request, video_title)
+    if max(answer.values(), default=0) < CLEAR_YES:
+        return {}
+    safe_print(f"Second look: { {few[n]: score for n, score in answer.items()} }")
+    return dict.fromkeys(range(len(parts)), 0) | {few[n]: score for n, score in answer.items()}
+
+
 def _mark_lines(
     segments: list[dict], lines: list[int], user_request: str, target_seconds: float | None
 ) -> tuple[set[int], set[int]]:
@@ -718,7 +741,10 @@ def _select_by_scores(
     safe_print(f"Passage scores: {[scores.get(number, 0) for number in range(len(parts))]}")
     top = max(scores.values())
     if top <= 2:
-        return [], {"parts": parts, "scores": scores}
+        scores = _second_look(segments, parts, user_request, video_title)
+        if not scores:
+            return [], {"parts": parts, "scores": {}}
+        top = max(scores.values())
 
     likely = [
         i

@@ -49,7 +49,7 @@ def test_suggestion_leaves_timeline_unchanged_and_apply_is_one_undo_step(tmp_pat
         ),
     )
     # tests/test_thoughts.py checks that a clip keeps the "But". Here it must be missing.
-    monkeypatch.setattr(server, "whole_thoughts", lambda lines, kept: (kept, {}))
+    monkeypatch.setattr(server, "finish_clip", lambda lines, kept, *_: (kept, {}))
 
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         jid = client.post(f"/api/projects/{pid}/reel", json={"request": "diet tips"}).json()[

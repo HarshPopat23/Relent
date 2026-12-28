@@ -40,6 +40,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from core import cleanup, judge, meaning, vector_store, vision, voices
+from core.edges import finish_clip
 from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
 from core.projects import JobCancelled, JobRunner, StaleEdit, Store, now
@@ -60,13 +61,14 @@ from core.review import (
 )
 from core.script_generator import (
     ReelSelectionError,
+    _parse_target_seconds,
     build_script_text,
     describe_range,
     select_segments_with_info,
 )
 from core.speaker import read_sound
 from core.summarizer import about
-from core.thoughts import also_kept, whole_thoughts
+from core.thoughts import also_kept
 from core.timeline import (
     EditError,
     apply_op,
@@ -316,7 +318,8 @@ def _shown_proposal(project: dict) -> dict | None:
 
 
 def _open_findings(state: dict) -> list[dict]:
-    return [item for item in [*state["found"], *state["judge"]["found"]] if not item["fine"]]
+    found = [item for item in state["judge"]["found"] if not item.get("clumsy")]
+    return [item for item in [*state["found"], *found] if not item["fine"]]
 
 
 def _timeline_state(store: Store, project: dict) -> dict:
@@ -1637,10 +1640,16 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             raise RuntimeError(str(exc)) from exc
         if not selected:
             raise RuntimeError("No matching content was found in the transcript for that request.")
-        report("Checking cuts", 0.8)
-        # A clip must not start behind the question or the "if" that it needs.
+        report("Finding a good start and stop", 0.7)
+        # A clip must start where its thought starts, and stop after its point.
         numbers = {line["start"]: number for number, line in enumerate(segments)}
-        kept, added = whole_thoughts(segments, [numbers[line["start"]] for line in selected])
+        kept, added = finish_clip(
+            segments,
+            [numbers[line["start"]] for line in selected],
+            user_request,
+            _parse_target_seconds(user_request),
+            project["name"],
+        )
         parts = kept_ranges([{**segments[number], "line": number} for number in kept], segments)
         reasons = [
             describe_range(start, end, segments, info) + also_kept(start, end, segments, added)

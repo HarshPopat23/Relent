@@ -11,7 +11,9 @@ export default function JudgeFinding({ item, segments, busy, onKeepLines, onCutL
     <div className="review-warning">
       <AlertTriangle size={16} aria-hidden="true" />
       <div>
-        <p><strong>Claude: the meaning changes.</strong>{item.believes && <> A viewer may think: “{item.believes}”</>}</p>
+        {item.clumsy
+          ? <p><strong>Claude: a clumsy start or end.</strong> {item.clumsy}</p>
+          : <p><strong>Claude: the meaning changes.</strong>{item.believes && <> A viewer may think: “{item.believes}”</>}</p>}
         {item.meant && <p>Really: “{item.meant}”</p>}
         {item.bring_back.map((range) => (
           <div key={`back${range[0]}`}>

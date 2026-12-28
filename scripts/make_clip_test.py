@@ -4,7 +4,7 @@ python scripts/make_clip_test.py OUTPUT_FOLDER PLAN.json
 
 PLAN.json: [{"project": "PROJECT_ID", "request": "why hard work is a myth, 1 minute"}, ...]
 For each request the clip maker chooses its lines once. Then there are two versions: "before" (only
-these lines) and "after" (with the lines that whole_thoughts() adds). Every cut of both versions is
+these lines) and "after" (with the start and the stop of finish_clip()). Every cut of both versions is
 in the test, mixed, without saying which version it comes from. Writes:
   clips.json    everything, for the score
   judge.txt     to paste in a chat with Claude, without any answer
@@ -30,12 +30,16 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 from make_real_cuts import label_page
 
 from core import judge
+from core.edges import finish_clip
 from core.llm import LLMError
 from core.meaning import Edit
 from core.projects import Store
-from core.script_generator import ReelSelectionError, select_segments_with_info
+from core.script_generator import (
+    ReelSelectionError,
+    _parse_target_seconds,
+    select_segments_with_info,
+)
 from core.summarizer import about
-from core.thoughts import whole_thoughts
 from core.timeline import EditError, apply_op, frame, total_frames
 from core.timeline import seconds as timeline_seconds
 from core.video_clipper import kept_ranges
@@ -62,7 +66,8 @@ def make(store: Store, wish: dict) -> dict:
         raise RuntimeError("No matching content was found.")
     numbers = {line["start"]: n for n, line in enumerate(lines)}
     before = [numbers[line["start"]] for line in chosen]
-    after, added = whole_thoughts(lines, before)
+    seconds = _parse_target_seconds(wish["request"])
+    after, added = finish_clip(lines, before, wish["request"], seconds, project["name"])
     clip = {**wish, "name": html.unescape(project["name"]), "added": added, "places": {}}
     clip["topic"] = info["topic"]
     for name, kept in (("before", before), ("after", after)):
