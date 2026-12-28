@@ -129,3 +129,25 @@ def test_a_reel_that_is_far_too_short_may_use_more_cuts():
     short = chosen(segments, best)
     assert set(short) >= {10, 11, 12}
     assert set(chosen(segments, best, limit=34.5, target=30)) >= {10, 11, 12, 20, 30}
+
+
+def test_one_piece_is_taken_when_it_is_almost_as_good():
+    segments = [
+        {"start": n * 5.0, "end": n * 5.0 + 4.8, "text": f"This is sentence number {n}."}
+        for n in range(20)
+    ]
+    worth = [-0.6] * 20
+    worth[4:9] = [3.0] * 5
+    worth[9:12] = [1.0] * 3
+    worth[16:19] = [2.0] * 3
+    picked = [
+        n for n, line in enumerate(segments) if line in choose_passages(segments, worth, 46, 40)
+    ]
+    assert picked == list(range(picked[0], picked[-1] + 1)) and set(range(4, 9)) <= set(picked)
+    # The second part is much better now, so the cut is worth it.
+    worth[9:12] = [-1.0] * 3
+    worth[16:19] = [3.0] * 3
+    picked = [
+        n for n, line in enumerate(segments) if line in choose_passages(segments, worth, 46, 40)
+    ]
+    assert 17 in picked and 10 not in picked

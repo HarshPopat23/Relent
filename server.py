@@ -47,12 +47,14 @@ from core.rag_engine import TranscriptChat, ask_question
 from core.review import (
     apply_accepted,
     heard,
+    is_clip,
     leftovers,
     line_range,
     make_clip_proposal,
     make_proposal,
     mark_leftovers,
     move_edges,
+    repair_clip,
     warnings,
     word_checks,
 )
@@ -290,6 +292,29 @@ def _meaning_state(project: dict) -> dict:
     return state
 
 
+def _judged_edit(project: dict) -> meaning.Edit:
+    """What Claude judges: the clip that waits for "Apply", or the edit as it is now."""
+    timeline, proposal = project["timeline"], project.get("proposal")
+    if is_clip(proposal) and any(change["accepted"] for change in proposal["changes"]):
+        timeline, _ = apply_accepted(timeline, proposal)
+    return meaning.Edit(timeline, (project.get("result") or {}).get("segments", []))
+
+
+def _shown_proposal(project: dict) -> dict | None:
+    """The suggestion for the app. A clip also gets what Claude says about it."""
+    proposal = project.get("proposal")
+    if not is_clip(proposal) or not project.get("timeline"):
+        return proposal
+    if not any(change["accepted"] for change in proposal["changes"]):
+        return {**proposal, "judge": {"places": 0, "judged": 0, "found": []}}
+    saved = _saved_answers(project)
+    review = judge.state(_judged_edit(project), saved["judge"])
+    review.pop("covered")
+    for item in review["found"]:
+        item["fine"] = item["key"] in saved["fine"]
+    return {**proposal, "judge": review}
+
+
 def _open_findings(state: dict) -> list[dict]:
     return [item for item in [*state["found"], *state["judge"]["found"]] if not item["fine"]]
 
@@ -311,6 +336,7 @@ def _timeline_state(store: Store, project: dict) -> dict:
         "seconds": timeline_seconds(timeline, total_frames(timeline)) if timeline else 0.0,
         "heard": heard(timeline, lines) if timeline else [],
         "meaning": _meaning_state(project),
+        "proposal": _shown_proposal(project),
     }
 
 
@@ -371,7 +397,7 @@ def _serialize_project(project: dict, store: Store | None = None) -> dict:
         "llm_host": urlsplit(LLM_BASE_URL).hostname or "",
         "clips": clips,
         "media": result.get("media"),
-        "proposal": project.get("proposal"),
+        "proposal": _shown_proposal(project),
     }
     if store is not None:
         payload.update(_timeline_state(store, project))
@@ -872,7 +898,7 @@ async def api_project_review_sheet(request: Request):
     lines = (project.get("result") or {}).get("segments", [])
     if not lines:
         return JSONResponse({"error": "This project has no transcript."}, status_code=409)
-    edit = meaning.Edit(project["timeline"], lines)
+    edit = _judged_edit(project)
     done = set(_saved_answers(project)["judge"])
     text, count = judge.sheet(edit, project["name"], done)
     if not count:
@@ -892,9 +918,8 @@ async def api_project_review_answer(request: Request):
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
     if not isinstance(text, str) or not text.strip():
         return JSONResponse({"error": "Paste the answer first."}, status_code=422)
-    lines = (project.get("result") or {}).get("segments", [])
     try:
-        answers = judge.read_answer(text, meaning.Edit(project["timeline"], lines))
+        answers = judge.read_answer(text, _judged_edit(project))
     except judge.AnswerError as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
 
@@ -904,6 +929,51 @@ async def api_project_review_answer(request: Request):
         saved["judge"] = dict(list(merged.items())[-judge.SAVED :])
 
     store.change_result(project["id"], change)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+async def api_project_review_repair(request: Request):
+    """Do the repairs of the pasted answer: {"key": "judge:..."} for one place, or {} for all.
+
+    In a clip that waits for "Apply" this changes the suggestion. Else it is one step to undo.
+    """
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        key = (await request.json()).get("key")
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if key is not None and not isinstance(key, str):
+        return JSONResponse({"error": "Provide the key of one place."}, status_code=422)
+    timeline, proposal = project["timeline"], project.get("proposal")
+    lines = (project.get("result") or {}).get("segments", [])
+    clip = is_clip(proposal)
+    review = _shown_proposal(project)["judge"] if clip else _meaning_state(project)["judge"]
+    back, cut = judge.repairs(review, key)
+    if not back and not cut:
+        return JSONResponse({"error": "There is nothing to repair here."}, status_code=422)
+    try:
+        if clip:
+            made = repair_clip(timeline, lines, proposal, back, cut)
+            model = meaning.service()
+            if model:
+                known = _saved_answers(project)["known"]
+                meaning.check(timeline, lines, made, model, known, ask=0)
+            store.set_proposal(project["id"], made)
+        else:
+            for action, numbers in (("add", back), ("remove", cut)):
+                for first, last in judge.groups(sorted(numbers)):
+                    op = {"type": action, **line_range(timeline, lines, first, last)}
+                    timeline = apply_op(timeline, op)
+            if not heard(timeline, lines):
+                raise EditError("This would leave no speech in the edit.")
+            label = "Repairs of the review"
+            store.commit(project["id"], project["revision"], timeline, label, "you")
+    except EditError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    except StaleEdit as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse(_timeline_state(store, store.project(project["id"])))
 
 
@@ -966,7 +1036,7 @@ async def api_project_patch_proposal(request: Request):
     store.set_proposal(project["id"], proposal)
     return JSONResponse(
         {
-            "proposal": proposal,
+            "proposal": _shown_proposal({**project, "proposal": proposal}),
             "seconds": new_seconds,
             "warnings": warn_list,
             "stale": proposal.get("revision") != project["revision"],
@@ -1912,6 +1982,7 @@ def create_app(
         Route("/api/projects/{id}/meaning/fine", api_project_meaning_fine, methods=["POST"]),
         Route("/api/projects/{id}/review-sheet", api_project_review_sheet, methods=["GET"]),
         Route("/api/projects/{id}/review-answer", api_project_review_answer, methods=["POST"]),
+        Route("/api/projects/{id}/review-repair", api_project_review_repair, methods=["POST"]),
         Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
         Route("/api/projects/{id}/export/timeline.xml", api_export_xml, methods=["GET"]),
         Route("/api/projects/{id}/export/timeline.fcpxml", api_export_xml, methods=["GET"]),

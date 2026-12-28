@@ -72,6 +72,7 @@ function ClipTab({
         onCheckMeaning={meaning.onCheck}
         checking={meaning.progress}
         checkNote={meaning.note}
+        judging={meaning}
       />
     );
   }
@@ -300,6 +301,7 @@ function EditTab({
         onCheckMeaning={meaning.onCheck}
         checking={meaning.progress}
         checkNote={meaning.note}
+        judging={meaning}
       />
     );
   }

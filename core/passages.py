@@ -21,6 +21,10 @@ EXTRA_SECOND_COST = 2.0
 # Lines further apart than this do not belong to the same sentence.
 MAX_SENTENCE_PAUSE_SECONDS = 4.0
 MAX_TIME_STEPS = 400
+# One piece of the video cannot join two thoughts that do not belong together. So one piece is
+# taken when it is worth at least this share of the best choice with cuts, and is long enough.
+ONE_PIECE_SHARE = 0.7
+ONE_PIECE_LENGTH = 0.7
 
 _FINISHED = re.compile(r"[.?!][\"'\u2019\u201d)\]]*$")
 # A passage that opens like this has lost what it refers to.
@@ -125,7 +129,55 @@ def choose_passages(
         picked = _best_passages(segments, worth, limit_seconds, target_seconds, cut_cost)
         if target_seconds is None or reel_seconds(picked) >= target_seconds * 0.75:
             break
-    return picked
+    return _one_piece(segments, worth, limit_seconds, target_seconds, picked) or picked
+
+
+def _one_piece(
+    segments: list[dict],
+    worth: list[float],
+    limit_seconds: float | None,
+    target_seconds: float | None,
+    picked: list[dict],
+) -> list[dict]:
+    """One piece without a cut that is almost as good as the picked passages, or []."""
+    where = {id(line): number for number, line in enumerate(segments)}
+    chosen = [where[id(line)] for line in picked]
+    joins = sum(b != a + 1 for a, b in zip(chosen, chosen[1:], strict=False))
+    if not joins or limit_seconds is None or target_seconds is None:
+        return []
+    punctuated = sum(map(_finished, segments)) >= len(segments) * 0.3
+    # The line that is worth most must stay in.
+    needed = max(chosen, key=lambda number: worth[number])
+
+    def value(first: int, last: int) -> float:
+        lines = range(first, last + 1)
+        return sum(worth[n] * (segments[n]["end"] - segments[n]["start"]) for n in lines)
+
+    def whole(first: int, last: int) -> bool:
+        """It starts and ends with a sentence, and does not open in the middle of a thought."""
+        starts = first == 0 or (
+            (not punctuated or _finished(segments[first - 1]))
+            and not _LOST_START.search(segments[first]["text"].strip())
+        )
+        return starts and (not punctuated or _finished(segments[last]))
+
+    best, best_value = [], 0.0
+    enough = ONE_PIECE_SHARE * sum(
+        worth[n] * (segments[n]["end"] - segments[n]["start"]) for n in chosen
+    )
+    for first in range(needed, -1, -1):
+        if segments[needed]["end"] - segments[first]["start"] > limit_seconds:
+            break
+        for last in range(needed, len(segments)):
+            length = segments[last]["end"] - segments[first]["start"]
+            if length > limit_seconds:
+                break
+            if length < target_seconds * ONE_PIECE_LENGTH or not whole(first, last):
+                continue
+            found = value(first, last)
+            if found >= enough and found > best_value:
+                best, best_value = segments[first : last + 1], found
+    return best
 
 
 def _best_passages(

@@ -93,6 +93,11 @@ def test_download_uses_a_configured_certificate(downloader, monkeypatch):
         ({"content": b"\n<!DOCTYPE HTML><title>Blocked</title>"}, "web page"),
         ({"content": None}, "did not return"),
         ({"error": yt_dlp.utils.DownloadError("private")}, "download failed"),
+        (
+            {"error": yt_dlp.utils.DownloadError("Sign in to confirm you\u2019re not a bot")},
+            "Use the video file instead",
+        ),
+        ({"error": yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests")}, "blocking"),
     ],
 )
 def test_download_failures_are_explained(downloader, tmp_path, change, message):

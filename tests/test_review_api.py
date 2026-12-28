@@ -170,6 +170,9 @@ def test_a_natural_pause_does_not_split_a_clip(tmp_path, monkeypatch):
         {"start": 1.0 + 4 * i, "end": 4.0 + 4 * i, "text": f"Sentence number {i}."}
         for i in range(6)
     ]
+    # Shorter cuts are not made at all.
+    segments[4] |= {"end": 27.0}
+    segments[5] |= {"start": 27.5, "end": 29.5}
     result = {"title": "x", "summary": "# Overview\nA coach talks.", "segments": segments}
     pid = app.state.store.create_project("My talk", "v.mp4", result, new_timeline(Fraction(25), 30))
     asked = []

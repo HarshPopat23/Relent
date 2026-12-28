@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import wave
 
@@ -28,6 +29,10 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 # Extensions that have no video track — reels can't be cut from these.
 AUDIO_ONLY_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac"}
+
+
+# YouTube asks some connections to prove that they are not a robot. A new try does not help then.
+_BLOCKED = re.compile(r"not\s+a\s+bot|HTTP\s+Error\s+429|Too\s+Many\s+Requests", re.IGNORECASE)
 
 
 class VideoDownloadError(Exception):
@@ -87,6 +92,12 @@ def download_youtube_video(url: str, details: dict | None = None) -> str:
             if info and details is not None:
                 details["title"] = str(info.get("title") or "").strip()
     except yt_dlp.utils.DownloadError as exc:
+        if _BLOCKED.search(str(exc)):
+            raise VideoDownloadError(
+                "YouTube is blocking downloads from this internet connection right now. This is "
+                "not a problem of your video. Use the video file instead: drop it on this page. "
+                "Or try the link again in some hours."
+            ) from exc
         raise VideoDownloadError(
             "YouTube download failed. Check that the video is public, then update yt-dlp."
         ) from exc

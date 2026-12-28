@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from core.passages import _FINISHED, _LEADS_ON, _LOST_START
 from core.timeline import EditError, apply_op, frame, spoken_lines, total_frames
+from core.video_clipper import kept_ranges
 
 # A cut sentence that limits, corrects or takes back what was said just before it.
 LIMITS = re.compile(
@@ -359,6 +360,43 @@ def make_clip_proposal(
     proposal["frames_after"] = total_frames(apply_accepted(timeline, proposal)[0])
     mark_leftovers(timeline, lines, proposal)
     return proposal
+
+
+def is_clip(proposal: dict | None) -> bool:
+    """A suggestion for a clip: passages of the video that are kept, and nothing else."""
+    changes = (proposal or {}).get("changes") or []
+    return bool(changes) and all(change["op"]["type"] == "keep_part" for change in changes)
+
+
+def repair_clip(
+    timeline: dict, lines: list[dict], proposal: dict, back: set[int], cut: set[int]
+) -> dict:
+    """The same clip suggestion with these lines too, and without those lines."""
+    chosen = [change for change in proposal["changes"] if change["accepted"]]
+    was = {line for change in chosen for line in change["added"]}
+    now = sorted((was | back) - cut)
+    if not now:
+        raise EditError("This would leave no speech in the clip.")
+    parts = kept_ranges([{**lines[number], "line": number} for number in now])
+    reasons = []
+    for start, end in parts:
+        inside = {n for n in now if start <= (lines[n]["start"] + lines[n]["end"]) / 2 <= end}
+        old = next((c["reason"] for c in chosen if inside.intersection(c["added"])), "")
+        same = any(inside == set(change["added"]) for change in chosen)
+        reasons.append(old if same or not old else f"{old}. Repaired after the review")
+    made = make_clip_proposal(
+        timeline, proposal["revision"], lines, parts, proposal["title"], reasons
+    )
+    # A passage that the user left out can still be chosen later.
+    left_out = [
+        change
+        for change in proposal["changes"]
+        if not change["accepted"] and not set(now).intersection(change["added"])
+    ]
+    changes = sorted([*made["changes"], *left_out], key=lambda change: change["op"]["in"])
+    for number, change in enumerate(changes, 1):
+        change |= {"id": number, "label": f"Keep passage {number}"}
+    return {**made, "id": proposal["id"], "reply": proposal["reply"], "changes": changes}
 
 
 def move_edges(

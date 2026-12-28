@@ -22,16 +22,21 @@ from core.review import (
     TAKES_BACK,
     is_question,
 )
+from core.sponsors import advert_lines
 
 # One edge may grow by this much, and all edges together by this share of the clip.
-EDGE_SECONDS = 20.0
+EDGE_SECONDS = 25.0
 EXTRA_SHARE = 0.4
 MIN_EXTRA_SECONDS = 15.0
 STEPS = 8
 # "So hygiene, right?" does not answer a question yet.
 ANSWER_ENOUGH = 5
+# When another person answers, "Well, no" is not the whole answer.
+OTHER_ANSWER_ENOUGH = 8
 # Below this, a passage is too short to lose its first sentence.
 MIN_LEFT_SECONDS = 5.0
+# A cut that only saves this much is not worth the risk.
+SHORT_GAP_SECONDS = 8.0
 
 _THING = (
     r"(?:story|stories|reason|example|idea|question|person|people|man|woman|guy|kid|point|test|"
@@ -77,12 +82,56 @@ _TURNS = re.compile(
 )
 # The transcript sometimes puts a full stop in the middle: "I give it up." "To look somewhere else."
 _FRAGMENT = re.compile(
-    r"^(?:with\b|to\s+(?!be\s+(?:honest|clear|fair)\b)|of\s+(?!course\b)|who\b|whose\b|than\b|would\s+be\b|is\b|was\b)",
+    r"^(?:with\b|that\s+(?:if|when|even)\b|to\s+(?!be\s+(?:honest|clear|fair)\b)|of\s+(?!course\b)|who\b|whose\b|than\b|would\s+be\b|is\b|was\b)",
     re.IGNORECASE,
 )
 _FILLER = re.compile(
     r"^(?:(?:well|um|uh|and|but|so|okay|ok|right|yeah|yes|no|like|you\s+know|i\s+mean|exactly|"
     r"wow|really|true|mm|hmm)[\s,.?!]*)+$",
+    re.IGNORECASE,
+)
+
+# "And I never have." Have what? Only the sentence before says it.
+_HALF_SAID = re.compile(
+    r"^(?:(?:and|but|so|because|well|yeah|no|yes)[\s,]+)*(?:"
+    r"(?:i|we|you|he|she|they|it)\s+(?:(?:still|never|always|really|also|just)\s+)*"
+    r"(?:have|has|had|did|do|does|was|were|am|are|is|would|could|can|will|should)"
+    r"(?:n[\u2019']t|\s+not)?(?:\s+(?:too|either|again|since|now))?|"
+    r"(?:so|neither|nor)\s+(?:do|does|did|have|has|am|are|is|was|were|would|can|will)\s+\w+|"
+    r"me\s+(?:too|neither)|same\s+here|not\s+(?:any\s?more|really|yet))[.!]*$",
+    re.IGNORECASE,
+)
+# "4,000 years before Columbus." What happened then?
+_WHEN_ONLY = re.compile(
+    r"^(?:about\s+|almost\s+|over\s+)?\d[\d,.]*\s+(?:years?|months?|weeks?|days?|hours?|minutes?)\s+"
+    r"(?:before|after|later|ago|earlier)\b[^,]{0,25}$",
+    re.IGNORECASE,
+)
+# "If the idea was good, it worked." "Customers would call us." The second one is only true if ...
+_IF = re.compile(r"\b(?:if|whenever|unless)\b", re.IGNORECASE)
+_WOULD = re.compile(
+    r"^(?:then\s+)?(?:[\w\u2019']+\s+){1,3}?would\b|^(?:i|you|we|they|he|she|it)[\u2019']d\s",
+    re.IGNORECASE,
+)
+# "He was like, thank you very much. I would love one." He still plays another person.
+_PLAYS = re.compile(
+    r"\b(?:(?:was|(?<!you\s)were|is|am|be|i[\u2019']m|he[\u2019']s|she[\u2019']s|something)\s+like|"
+    r"(?!it\b)\w+\s+(?:went|goes)),\s+\w",
+    re.IGNORECASE,
+)
+_PLAYED = re.compile(r"^(?:i|you|we|oh|yes|no|thank|please)\b", re.IGNORECASE)
+PLAYED_LINES = 2
+# "True or not true?" asks if the thing that was just said is right.
+_DOUBT = re.compile(
+    r"^(?:(?:so|and|now|but|is\s+it|okay)[\s,]+)*(?:true\s+or\s+(?:not|false)|fact\s+or\s+fiction|"
+    r"(?:is|was)\s+(?:that|this|it|any\s+of\s+(?:that|this|it))\s+(?:\w+\s+)?(?:true|right|correct|real|accurate)|"
+    r"did\s+(?:that|this|it)\s+(?:really\s+|actually\s+)?happen|true|myth\s+or\s+\w+)\b.*\?$",
+    re.IGNORECASE,
+)
+OWN_QUESTION_LINES = 3
+_CONCLUDES = re.compile(
+    r"^(?:and\s+)?(?:that[\u2019']?s\s+(?:why|how)|that\s+is\s+(?:why|how)|which\s+means|"
+    r"(?:that|this)\s+means|in\s+other\s+words|(?:so\s+)?the\s+point\s+is|therefore)\b",
     re.IGNORECASE,
 )
 
@@ -95,8 +144,10 @@ ANSWER = "the answer"
 REPLY = "the reply to it"
 LIMIT = "the sentence that limits it"
 POINT = "the point it leads to"
+CONCLUSION = "the conclusion"
+GAP = "the few words between"
 # "He said it. He did it." This can go back for minutes, so it stops after a few sentences.
-MOST = {NAME: 3, REPLY: 1}
+MOST = {NAME: 3, REPLY: 1, CONCLUSION: 1}
 
 
 class _Lines:
@@ -136,14 +187,39 @@ class _Lines:
                 return number
         return None
 
+    def own_question(self, line: int) -> int | None:
+        """The question that this line only prepares.
+
+        "Somebody wrote that you hit him. Is it true?" Without the question it sounds like a fact.
+        """
+        who = self.lines[line].get("speaker")
+        for number in range(line + 1, min(len(self.lines) - 1, line + 1 + OWN_QUESTION_LINES)):
+            text = self.texts[number]
+            if _DOUBT.search(text):
+                return number
+            # The same person goes on, and then somebody else answers.
+            if who is None or self.lines[number].get("speaker") not in (who, None):
+                return None
+            answers = {line.get("speaker") for line in self.lines[number + 1 : number + 5]}
+            if is_question(text) and answers - {who, None}:
+                return number
+        return None
+
     def answer(self, line: int) -> int:
         """The end of the answer that starts here. Other questions and "Okay." are no answer."""
+        asker = self.lines[line - 1].get("speaker") if line else None
+        near = range(line, min(len(self.lines), line + STEPS))
+        # In an interview, the person who asks may go on for some sentences before the answer.
+        others = [n for n in near if self.lines[n].get("speaker") not in (asker, None)]
+        first, enough = line, ANSWER_ENOUGH
+        if asker is not None and others:
+            first, enough = others[0], OTHER_ANSWER_ENOUGH
         said, last = 0, line
-        for number in range(line, min(len(self.lines), line + STEPS)):
+        for number in range(first, min(len(self.lines), first + STEPS)):
             last = number
             if not self.texts[number].endswith("?") and not _FILLER.search(self.texts[number]):
                 said += len(self.texts[number].split())
-            if said >= ANSWER_ENOUGH and not self.together(number + 1):
+            if said >= enough and not self.together(number + 1):
                 break
         return self.last(last)
 
@@ -173,9 +249,16 @@ def _before(all_: _Lines, line: int) -> tuple[int, str] | None:
     said = all_.sentence(previous)
     if OPEN_CONDITION.search(said) and RESULT.search(now):
         return all_.first(previous), CONDITION
+    if _IF.search(said) and _WOULD.search(now) and not now.endswith("?"):
+        return all_.first(previous), CONDITION
     if OTHER_VOICE.search(all_.texts[previous]):
         return all_.first(previous), VOICE
+    for number in range(previous, max(-1, previous - PLAYED_LINES), -1):
+        if _PLAYED.search(now) and _PLAYS.search(all_.texts[number]):
+            return all_.first(number), VOICE
     whole = all_.sentence(line)
+    if _HALF_SAID.search(whole) or _WHEN_ONLY.search(whole):
+        return all_.first(previous), SENTENCE
     if _FRAGMENT.search(whole) and not whole.endswith("?"):
         return all_.first(previous), SENTENCE
     if (
@@ -203,6 +286,9 @@ def _after(all_: _Lines, line: int) -> tuple[int, str] | None:
         return None
     if is_question(all_.texts[line]):
         return all_.answer(line + 1), ANSWER
+    asked = all_.own_question(line)
+    if asked is not None:
+        return all_.answer(asked + 1), ANSWER
     title = _TITLE.search(all_.texts[line]) and len(all_.texts[line].split()) <= TITLE_WORDS
     if title or _LEADS_ON.search(all_.texts[line]):
         return all_.last(line + 1), POINT
@@ -216,24 +302,32 @@ def _after(all_: _Lines, line: int) -> tuple[int, str] | None:
         near = all_.real(line + 1, 1) == number and _TURNS.search(text)
         if near or TAKES_BACK.search(text) or NOT_SAYING.search(text):
             return all_.last(number), LIMIT
+    if _CONCLUDES.search(all_.texts[line + 1]):
+        return all_.last(line + 1), CONCLUSION
     return None
 
 
 def whole_thoughts(lines: list[dict], kept: list[int]) -> tuple[list[int], dict[int, str]]:
     """(the kept lines with what they need, {added line: why}). kept: line numbers in order.
 
-    A first sentence like "I tell you that story", whose story is too long to add, is left out.
+    Lines of an advert are left out, unless the clip is about the advert. So is a first sentence
+    like "I tell you that story", whose story is too long to add.
     """
     if not kept:
         return [], {}
     all_ = _Lines(lines)
-    inside, why = set(kept), {}
+    adverts = advert_lines(lines)
+    if len(adverts.intersection(kept)) * 2 > len(kept):
+        adverts = set()
+    inside, why = set(kept) - adverts, {}
 
     def seconds(first: int, last: int) -> float:
         return lines[last]["end"] - lines[first]["start"]
 
-    spoken = sum(lines[n]["end"] - lines[n]["start"] for n in inside)
-    room = max(MIN_EXTRA_SECONDS, spoken * EXTRA_SHARE)
+    def spoken(numbers) -> float:
+        return sum(lines[n]["end"] - lines[n]["start"] for n in numbers)
+
+    room = max(MIN_EXTRA_SECONDS, spoken(inside) * EXTRA_SHARE)
 
     def step(edge: _Edge) -> None:
         """Add what this edge needs next, and stop it when that is nothing or too much."""
@@ -247,8 +341,10 @@ def whole_thoughts(lines: list[dict], kept: list[int]) -> tuple[list[int], dict[
         if edge.steps[reason] > MOST.get(reason, STEPS):
             return
         new = range(target, edge.line) if edge.back else range(edge.line + 1, target + 1)
+        if adverts.intersection(new):
+            return
         new = [n for n in new if n not in inside]
-        cost = sum(lines[n]["end"] - lines[n]["start"] for n in new)
+        cost = spoken(new)
         if cost > room or edge.used + cost > EDGE_SECONDS:
             return
         edge.used, room = edge.used + cost, room - cost
@@ -284,6 +380,14 @@ def whole_thoughts(lines: list[dict], kept: list[int]) -> tuple[list[int], dict[
         for edge in edges:
             if edge.open:
                 step(edge)
+    # A cut of a few words saves nothing, and every cut can change the meaning.
+    joins = runs()
+    for (_, last), (first, _) in zip(joins, joins[1:], strict=False):
+        gap = range(last + 1, first)
+        if spoken(gap) <= min(SHORT_GAP_SECONDS, room) and not adverts.intersection(gap):
+            room -= spoken(gap)
+            inside.update(gap)
+            why.update(dict.fromkeys(gap, GAP))
     return sorted(inside), {n: reason for n, reason in why.items() if n in inside}
 
 

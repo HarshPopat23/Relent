@@ -71,7 +71,7 @@ def sheet(edit: Edit, title: str, skip: set[str] | None = None) -> tuple[str, in
     return "\n\n".join(parts), len(todo)
 
 
-def _json(text: str) -> dict:
+def read_json(text: str) -> dict:
     # A chat often puts the JSON between other words or in a code block.
     start, end = text.find("{"), text.rfind("}")
     try:
@@ -94,7 +94,7 @@ def read_answer(text: str, edit: Edit) -> dict[str, dict | None]:
     if len(text) > MAX_ANSWER:
         raise AnswerError("This answer is too long.")
     known, found = by_id(edit), {}
-    for item in _json(text)["places"]:
+    for item in read_json(text)["places"]:
         if not isinstance(item, dict) or item.get("id") not in known:
             continue
         key, place = item["id"], known[item["id"]]
@@ -114,7 +114,7 @@ def read_answer(text: str, edit: Edit) -> dict[str, dict | None]:
     return found
 
 
-def _groups(numbers: list[int]) -> list[list[int]]:
+def groups(numbers: list[int]) -> list[list[int]]:
     """[3, 4, 9] becomes [[3, 4], [9, 9]], so that one button can repair each part."""
     found: list[list[int]] = []
     for number in numbers:
@@ -123,6 +123,20 @@ def _groups(numbers: list[int]) -> list[list[int]]:
         else:
             found.append([number, number])
     return found
+
+
+def repairs(state: dict, key: str | None = None) -> tuple[set[int], set[int]]:
+    """(lines to bring back, lines to cut too) of one finding, or of all open findings.
+
+    One place can miss a line that another place would cut. Then the line stays.
+    """
+    back: set[int] = set()
+    cut: set[int] = set()
+    for item in state["found"]:
+        if item["key"] == key or (key is None and not item.get("fine")):
+            for name, lines in (("bring_back", back), ("cut_too", cut)):
+                lines.update(n for first, last in item[name] for n in range(first, last + 1))
+    return back, cut - back
 
 
 def state(edit: Edit, answers: dict[str, dict | None]) -> dict:
@@ -137,7 +151,7 @@ def state(edit: Edit, answers: dict[str, dict | None]) -> dict:
         if answer := answers[key]:
             first = next((line for line, kept in place if line >= 0 and not kept), place[0][0])
             lines = answer["bring_back"] or answer["cut_too"] or [first]
-            repair = {name: _groups(answer[name]) for name in ("bring_back", "cut_too")}
+            repair = {name: groups(answer[name]) for name in ("bring_back", "cut_too")}
             said = {"believes": answer["believes"], "meant": answer["meant"]}
             found.append({"key": f"judge:{key}", "line": lines[0], **said, **repair})
     covered = {line for place in judged.values() for line, _ in place}

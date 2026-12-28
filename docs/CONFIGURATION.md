@@ -32,7 +32,7 @@ Set `MEANING_MODEL` to let a model compare every cut with the original words: su
 
 `MEANING_SECOND_MODEL` lets another model on the same address answer the last question, for example a bigger one or `bespoke-minicheck`.
 
-"Copy for Claude" needs no setting. It copies the words around every cut. Paste them in a chat with Claude, then paste the answer in Relent. The transcript text goes to that chat, so do not use it for private videos. `scripts/make_clip_test.py` measures how often real clips change the meaning.
+"Copy for Claude" needs no setting. It copies the words around every cut. Paste them in a chat with Claude, then paste the answer in Relent. The transcript text goes to that chat, so do not use it for private videos. `scripts/make_clip_test.py` measures how often real clips change the meaning. `scripts/score_clip_test.py` gives the score, for Claude or for any other judge. You can ask Claude before "Apply" (then the repairs change the clip suggestion) or after it.
 
 No model finds every changed meaning. Use "Listen to every cut" before you post: it plays a few seconds around each cut and shows the words that are missing.
 

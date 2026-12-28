@@ -9,7 +9,7 @@ import MeaningStatus from './MeaningStatus';
 export default function MeaningPanel({
   state, segments, busy, progress, note, blocked,
   onCheck, onKeepLine, onCutLine, onListen, onFine, onAnyway, tour,
-  onKeepLines, onCutLines, onSheet, onAnswer,
+  onKeepLines, onCutLines, onSheet, onAnswer, onRepair,
 }) {
   if (!state) return null;
   const found = state.found || [];
@@ -51,7 +51,7 @@ export default function MeaningPanel({
       )}
       {tour && <CutTour {...tour} segments={segments} />}
       {tour && (
-        <JudgeBox places={judge.places} judged={judge.judged} busy={busy} onSheet={onSheet} onAnswer={onAnswer} />
+        <JudgeBox places={judge.places} judged={judge.judged} found={judge.found} busy={busy} onSheet={onSheet} onAnswer={onAnswer} onRepair={onRepair} />
       )}
       {open.map((item) => {
         if (item.bring_back) {

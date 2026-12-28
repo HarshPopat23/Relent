@@ -3,6 +3,8 @@ import { AlertTriangle, Play } from 'lucide-react';
 import { clock } from '../time';
 import { framesToSeconds, opRange } from '../timelineMath';
 import { leftoverText } from '../leftovers';
+import JudgeBox from './JudgeBox';
+import JudgeFinding from './JudgeFinding';
 import MeaningStatus from './MeaningStatus';
 
 function sentenceRange(change, segments, kept) {
@@ -75,6 +77,7 @@ export default function ReviewPanel({
   onCheckMeaning,
   checking,
   checkNote,
+  judging,
 }) {
   const [expanded, setExpanded] = useState({});
   const panelRef = useRef(null);
@@ -162,6 +165,31 @@ export default function ReviewPanel({
           progress={checking}
           onCheck={onCheckMeaning}
         />
+      )}
+
+      {isClip && !stale && proposal.judge?.places > 0 && (
+        <section className="review-judge" aria-label="Judge the cuts">
+          <JudgeBox
+            places={proposal.judge.places}
+            judged={proposal.judge.judged}
+            found={proposal.judge.found}
+            busy={busy}
+            onSheet={judging.onSheet}
+            onAnswer={judging.onAnswer}
+            onRepair={judging.onRepair}
+          />
+          {proposal.judge.found.filter((item) => !item.fine).map((item) => (
+            <JudgeFinding
+              key={item.key}
+              item={item}
+              segments={segments}
+              busy={busy}
+              onListen={(line) => segments[line] && onListen(Math.max(0, segments[line].start - 6), segments[line].end + 6)}
+              onFine={judging.onFine}
+              onRepair={judging.onRepair}
+            />
+          ))}
+        </section>
       )}
 
       <div className="review-bulk">

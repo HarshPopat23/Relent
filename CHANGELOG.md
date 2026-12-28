@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Claude can judge a clip before "Apply", and "Repair all" does every repair in one step.
+- A clip leaves out adverts, keeps the answer to a doubted claim, and is one piece of the video when that is almost as good.
+- `scripts/score_clip_test.py` scores a blind clip test, for any judge.
+- A clear message when YouTube blocks downloads: use the video file instead.
 - Vertical and square videos follow the person who speaks (LR-ASD), and shots without a face follow what catches the eye (UNISAL). Both models run on this computer.
 - Optional meaning check: a model compares each suggested cut with the original words and offers to keep the missing sentence.
 - The meaning check now covers every edit: moved edges, changed choices, cuts by hand and the finished video. Known answers are used again, so only new places need the model. "Make video" shows open warnings first.

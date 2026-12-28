@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ClipboardCopy } from 'lucide-react';
 
 /** The user asks Claude in a chat to judge the cuts: copy the words, then paste the answer. */
-export default function JudgeBox({ places, judged, busy, onSheet, onAnswer }) {
+export default function JudgeBox({ places, judged, found = [], busy, onSheet, onAnswer, onRepair }) {
   const [open, setOpen] = useState(false);
   const [sheet, setSheet] = useState(null);
   const [answer, setAnswer] = useState('');
@@ -12,6 +12,8 @@ export default function JudgeBox({ places, judged, busy, onSheet, onAnswer }) {
   const input = useRef(null);
   useEffect(() => { if (open) input.current?.focus(); }, [open]);
   if (!places) return null;
+  const toRepair = found.filter((item) => !item.fine && (item.bring_back.length > 0 || item.cut_too.length > 0));
+  const openCount = found.filter((item) => !item.fine).length;
 
   const run = async (work) => {
     setWorking(true);
@@ -52,6 +54,17 @@ export default function JudgeBox({ places, judged, busy, onSheet, onAnswer }) {
       <p className="hint">
         {judged > 0 ? `Judged by Claude: ${judged} of ${places} ${places === 1 ? 'place' : 'places'}.` : 'Claude can judge these cuts in a chat. Relent sends nothing by itself.'}
       </p>
+      {judged >= places && openCount === 0 && (
+        <p className="judge-done" role="status">Every cut is judged, and nothing is open.</p>
+      )}
+      {judged > 0 && judged < places && (
+        <p className="hint">{places - judged === 1 ? '1 new place has' : `${places - judged} new places have`} no answer yet. Copy again to check {places - judged === 1 ? 'it' : 'them'}.</p>
+      )}
+      {toRepair.length > 1 && (
+        <button type="button" className="button tl-btn" disabled={busy || working} onClick={() => run(() => onRepair())}>
+          Repair all {toRepair.length} places
+        </button>
+      )}
       <div className="review-card-actions">
         <button type="button" className="button quiet tl-btn" disabled={busy || working} onClick={copy}>
           <ClipboardCopy size={14} aria-hidden="true" /> {judged >= places ? 'Copy again for Claude' : 'Copy for Claude'}

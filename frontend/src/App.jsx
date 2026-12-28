@@ -103,6 +103,7 @@ export default function App() {
         seconds: state.seconds,
         heard: state.heard,
         meaning: state.meaning,
+        proposal: state.proposal === undefined ? prev.proposal : state.proposal,
       };
     });
     if (state.timeline?.clips?.length) {
@@ -714,7 +715,19 @@ export default function App() {
     const id = resultRef.current?.id;
     const data = await postJson(`/api/projects/${encodeURIComponent(id)}/review-answer`, { text });
     setRenderBlocked(false);
-    setResult((prev) => (prev?.id === id && prev.revision === data.revision ? { ...prev, meaning: data.meaning } : prev));
+    setResult((prev) => (prev?.id === id && prev.revision === data.revision ? { ...prev, meaning: data.meaning, proposal: data.proposal } : prev));
+  };
+
+  // Without a key: the repairs of all open places.
+  const repair = async (key) => {
+    setRenderBlocked(false);
+    await enqueueEdit((current) => fetch(`/api/projects/${encodeURIComponent(current.id)}/review-repair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(key ? { key } : {}),
+    }));
+    setProposalSeconds(null);
+    setPreviewTimeline(null);
   };
 
   const renderVideo = async (anyway = false) => {
@@ -766,6 +779,7 @@ export default function App() {
     onCutLines: (first, last) => sendLineEdit({ action: 'remove', first, last }),
     onSheet: () => getJson(`/api/projects/${encodeURIComponent(result.id)}/review-sheet`),
     onAnswer: saveAnswer,
+    onRepair: repair,
     onFine: markFine,
     onAnyway: () => renderVideo(true),
     tour: result?.proposal

@@ -149,6 +149,8 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 .meaning-panel .review-warning, .meaning-panel .problem { width: 100%; }
 .meaning-panel .review-card-actions { margin-top: .4rem; }
 .cut-tour { display: grid; gap: .4rem; width: 100%; padding: .6rem .7rem; border-radius: 6px; background: var(--raised); }
+.judge-done { font-weight: 600; }
+.review-judge { display: grid; gap: .6rem; }
 .judge-box { display: grid; gap: .4rem; width: 100%; justify-items: start; }
 .review-warning p + .tl-btn { margin: .3rem 0 .45rem; }
 .judge-text { width: 100%; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; font-size: .88rem; resize: vertical; }
