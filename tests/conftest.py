@@ -249,3 +249,11 @@ def no_search_model_for_ranking(monkeypatch):
 
     monkeypatch.setattr(script_generator, "embed_query", missing)
     monkeypatch.setattr(script_generator, "embed_documents", missing)
+
+
+@pytest.fixture(autouse=True)
+def no_second_reading(monkeypatch):
+    """It would ask the real model of the user. Tests that need it turn it on again."""
+    from core import finder
+
+    monkeypatch.setattr(finder, "SECOND_READING", False)

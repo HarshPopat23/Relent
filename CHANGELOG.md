@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Every clip says "Sure" or "Please check". The local models read the whole transcript a second time, and a clip is sure when one of them chooses exactly the same start and end. `SECOND_READING=false` turns it off.
+- The three versions of a clip can come from different places of the video, and a second reading can find a topic that the search missed.
+- Relent remembers which version you picked and which lines you moved, only on your computer. `SAVE_CHOICES=false` turns it off.
+- Tools to train your own clip model: `scripts/label_clips.py`, `scripts/make_training.py`, `training/train.py` and `scripts/add_model.py`. See `docs/TRAINING.md`.
+- `scripts/versions_test.py` tests the versions and the word "Sure", without labels.
+- The text for a model that reads the whole transcript has no example line numbers any more, because a small model copied them.
 - A clip shows up to three versions with another start or stop. One click takes another one, without a new question for the AI model.
 - "Find with Claude" in the Clip tab: copy the transcript and your request, paste them in a chat with Claude, and paste the answer back. Relent sends nothing by itself.
 - `scripts/find_test.py` tests a local model that reads the whole transcript, and `scripts/edge_label.py` makes a page where a person hears clips and judges their start and end.

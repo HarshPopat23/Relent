@@ -153,6 +153,9 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 .review-judge { display: grid; gap: .6rem; }
 .judge-box { display: grid; gap: .4rem; width: 100%; justify-items: start; }
 .review-warning p + .tl-btn { margin: .3rem 0 .45rem; }
+.clip-sign { display: flex; gap: .5rem; align-items: flex-start; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 6px; font-size: .9rem; }
+.clip-sign svg { flex: none; margin-top: .2rem; }
+.clip-sign.is-sure { border-color: var(--pencil); }
 .clip-versions { display: grid; gap: .5rem; }
 .clip-version { display: grid; gap: .35rem; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 6px; font-size: .9rem; }
 .clip-version.is-kept { border-color: var(--pencil); }

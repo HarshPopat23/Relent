@@ -3,6 +3,7 @@ import { AlertTriangle, Play } from 'lucide-react';
 import { clock } from '../time';
 import { framesToSeconds, opRange } from '../timelineMath';
 import { leftoverText } from '../leftovers';
+import ClipSign from './ClipSign';
 import JudgeBox from './JudgeBox';
 import JudgeFinding from './JudgeFinding';
 import MeaningStatus from './MeaningStatus';
@@ -152,6 +153,8 @@ export default function ReviewPanel({
           </button>
         </div>
       )}
+
+      {isClip && !stale && <ClipSign check={proposal.check} />}
 
       {isClip && !stale && onChooseVersion && proposal.versions?.length > 1 && (
         <VersionPicker

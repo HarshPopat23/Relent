@@ -396,7 +396,9 @@ def choose_version(timeline: dict, lines: list[dict], proposal: dict, number: in
         proposal["title"],
         version["reasons"],
     )
-    return {**made, "id": proposal.get("id", made["id"]), "versions": versions, "version": number}
+    made |= {"id": proposal.get("id", made["id"]), "versions": versions, "version": number}
+    # Only the first version was compared with the other readings.
+    return {**made, "check": version["check"]} if version.get("check") else made
 
 
 def is_clip(proposal: dict | None) -> bool:
@@ -436,7 +438,8 @@ def repair_clip(
     same = {
         name: proposal[name] for name in ("id", "reply", "versions", "version") if name in proposal
     }
-    return {**made, **same, "changes": changes}
+    # "check" was about the old start and end. "repaired": Claude moved lines, not the user.
+    return {**made, **same, "changes": changes, "repaired": True}
 
 
 def move_edges(
@@ -479,8 +482,9 @@ def move_edges(
     names = f"line {first + 1}" if first == last else f"lines {first + 1} to {last + 1}"
     label = re.sub(r"\blines? \d+(?: to \d+)?", names, change["label"])
     change.update(details, op=new, label=label)
-    # The answer was about the old edges.
+    # These answers were about the old edges.
     change.pop("meaning", None)
+    proposal.pop("check", None)
 
 
 def apply_accepted(timeline: dict, proposal: dict) -> tuple[dict, list[str]]:

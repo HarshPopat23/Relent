@@ -129,13 +129,50 @@ def test_finish_clip_does_both_steps(model):
 def test_other_versions_need_no_other_question(model):
     asked, answers = model
     answers.append({"point": "work", "first": 3, "last": 7})
-    versions = [lines for lines, _ in edges.clip_versions(VIDEO, [3, 4, 5], WISH, 25)]
+    versions = [version.lines for version in edges.clip_versions(VIDEO, [3, 4, 5], WISH, 25)]
     assert versions[0] == [2, 3, 4, 5, 6] and len(versions) == edges.VERSIONS and len(asked) == 1
     for number, lines in enumerate(versions):
         for other in versions[:number]:
             assert abs(lines[0] - other[0]) + abs(lines[-1] - other[-1]) >= edges.APART
     # A clip that keeps its cuts has only one version.
     assert len(edges.clip_versions(VIDEO, [2, 3], WISH, None)) == 1
+
+
+def test_a_second_reading_counts_and_adds_another_place(model):
+    _, answers = model
+    choice = edges.one_place(VIDEO, [3, 4, 5], WISH, 25)
+    assert choice.ranked(seen=(2, 6)).index((2, 6)) < choice.ranked().index((2, 6))
+    answers.append({"point": "work", "first": 3, "last": 7})
+    found = edges.clip_versions(VIDEO, [3, 4, 5], WISH, 25, "", ((2, 6), (7, 10)))
+    assert (found[0].lines[0], found[0].lines[-1]) == (2, 6) and not found[0].read
+    # The reading at the same lines is not shown two times. The other place is.
+    other = [version for version in found if version.read]
+    assert [version.lines[0] for version in other] == [7] and len(found) <= edges.VERSIONS
+
+
+def test_only_a_second_reading_found_the_topic(model):
+    asked, _ = model
+    found = edges.clip_versions(VIDEO, [], WISH, 25, "", ((2, 6), (3, 3)))
+    # One line of five seconds is too short to be a version.
+    assert [(v.lines[0], v.lines[-1], v.read) for v in found] == [(2, 6, True)] and not asked
+    assert edges.clip_versions(VIDEO, [], WISH, 25) == []
+
+
+def test_a_trained_model_gets_the_question_that_it_learned(model, monkeypatch):
+    asked, answers = model
+    monkeypatch.setattr(edges, "EDGE_MODE", "trained")
+    answers.append({"first": 3, "last": 7})
+    lines, _ = clean(VIDEO, [3, 4, 5], WISH, 25, "My phone")
+    assert lines == [2, 3, 4, 5, 6]
+    question, options = asked[0]
+    choice = edges.one_place(VIDEO, [3, 4, 5], WISH, 25)
+    assert question == edges.lines_question(choice, "My phone")
+    assert options["json_schema"]["required"] == ["first", "last"]
+
+
+def test_the_topic_is_the_same_in_every_way_to_ask():
+    for request in ("30 second clip about the gym", "the gym, 30 seconds", "Clip about the gym"):
+        assert edges.topic_of(request) == "the gym"
 
 
 def _edit() -> Edit:

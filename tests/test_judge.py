@@ -5,6 +5,7 @@ import json
 import pytest
 
 from core import judge
+from core.edges import Version
 from tests.test_meaning_api import cut, desk  # noqa: F401
 from tests.test_review_api import wait_for_job
 
@@ -125,7 +126,7 @@ def clip(client, url, app_lines=(1, 2, 5)):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(server, "select_segments_with_info", select)
-        patch.setattr(server, "clip_versions", lambda lines, kept, *_: [(kept, {})])
+        patch.setattr(server, "clip_versions", lambda lines, kept, *_: [Version(kept, {})])
         job = client.post(f"{url}/reel", json={"request": "a clip"}).json()["job_id"]
         assert wait_for_job(client, job)["status"] == "done"
     return client.get(url).json()["proposal"]

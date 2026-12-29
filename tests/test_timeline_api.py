@@ -7,6 +7,7 @@ import pytest
 from starlette.testclient import TestClient
 
 import server
+from core.edges import Version
 from core.timeline import new_timeline
 
 
@@ -175,7 +176,7 @@ def test_render_uses_saved_timeline_and_ai_clip_creates_proposal(tmp_path, monke
     monkeypatch.setattr(server, "REEL_DIR", str(reels))
     monkeypatch.setattr(server, "render_timeline", fake_render)
     # The start and the stop of a clip need a model, and no test may use a real one.
-    monkeypatch.setattr(server, "clip_versions", lambda lines, kept, *_: [(kept, {})])
+    monkeypatch.setattr(server, "clip_versions", lambda lines, kept, *_: [Version(kept, {})])
     monkeypatch.setattr(
         server,
         "select_segments_with_info",

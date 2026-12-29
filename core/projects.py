@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS jobs (
   status TEXT NOT NULL, stage TEXT NOT NULL DEFAULT '', progress REAL NOT NULL DEFAULT 0,
   result TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS choices (
+  number INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  request TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL
+);
 """
 MAX_HISTORY = 200
 
@@ -220,6 +225,17 @@ class Store:
             (version_id, project_id),
         )
         return json.loads(rows[0]["timeline"]) if rows else None
+
+    def save_choice(self, project_id: str, request: str, details: dict) -> None:
+        """What the user did with a clip. It stays on this computer, and goes with the project."""
+        self._write(
+            "INSERT INTO choices (project_id, request, details, created_at) VALUES (?, ?, ?, ?)",
+            (project_id, request, json.dumps(details), now()),
+        )
+
+    def choices(self) -> list[dict]:
+        rows = self._rows("SELECT * FROM choices ORDER BY number")
+        return [{**row, "details": json.loads(row["details"])} for row in rows]
 
     def set_proposal(self, project_id: str, proposal: dict | None) -> None:
         self._write(

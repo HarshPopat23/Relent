@@ -29,52 +29,22 @@ from core.llm import LLM_API_KEY, LLM_BASE_URL, LLMError, Service, chat
 from core.projects import Store
 from core.script_generator import _parse_target_seconds
 
-ROOM = 8192
-# The answer needs some room too.
-ANSWER_TOKENS = 300
 NOTHING = dict.fromkeys(("start", "stop", "both", "length", "topic"), False)
-
-
-def tokens(text: str) -> int:
-    """About how many tokens: one for a digit or a sign, and a little more than one for a word."""
-    signs = sum(not char.isspace() and not char.isalpha() for char in text)
-    return signs + round(
-        1.2 * sum(word.strip("[]()").isalpha() or len(word) > 5 for word in text.split())
-    )
-
-
-def schema(segments: list[dict], request: str) -> dict:
-    line = {"type": "integer"}
-    piece = {
-        "type": "object",
-        "properties": {"first": line, "last": line},
-        "required": ["first", "last"],
-        "additionalProperties": False,
-    }
-    return {
-        "type": "object",
-        "properties": {
-            "request": {"type": "string", "enum": [finder.request_id(segments, request)]},
-            "versions": {"type": "array", "items": piece, "maxItems": 3},
-        },
-        "required": ["request", "versions"],
-        "additionalProperties": False,
-    }
 
 
 def answer(segments: list[dict], request: str, title: str, model: str) -> dict:
     """{"versions": the pieces with lines from 1, "took": seconds}, or {"error": ...}."""
     seconds, began = _parse_target_seconds(request), time.time()
     text = finder.sheet(segments, request, seconds, title)
-    if tokens(text) + ANSWER_TOKENS > ROOM:
+    if finder.tokens(text) + finder.ANSWER_TOKENS > finder.ROOM:
         return {"error": "too long"}
     try:
         raw = chat(
             "",
             text,
             temperature=0,
-            json_schema=schema(segments, request),
-            local_limit=ANSWER_TOKENS,
+            json_schema=finder.schema(segments, request),
+            local_limit=finder.ANSWER_TOKENS,
             service=Service(LLM_BASE_URL, LLM_API_KEY, model),
         )
         found = finder.read_answer(raw, segments, request, seconds)

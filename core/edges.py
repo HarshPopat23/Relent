@@ -10,6 +10,7 @@ about the request begins and ends. Its answer counts more than the rules.
 import json
 import os
 import re
+from typing import NamedTuple
 
 from core.llm import LLM_API_KEY, LLM_BASE_URL, LLMError, Service, chat
 from core.passages import _LEADS_ON, _LOST_START
@@ -18,8 +19,9 @@ from core.thoughts import _DOUBT, _FILLER, PROTECTS, _before, _Lines, whole_thou
 from core.topic import MAX_SECONDS, Topic
 
 # "lines": one question about the first and the last line. "two": a question for each of them.
-# "clips": the model compares whole clips. "off": only the rules.
-MODES = ("lines", "two", "clips", "off")
+# "clips": the model compares whole clips. "trained": one short question for a model that was trained
+# with scripts/make_training.py. "off": only the rules.
+MODES = ("lines", "two", "clips", "trained", "off")
 EDGE_MODE = os.getenv("EDGE_MODE", "").strip().lower() or "lines"
 # Another model on the same address for this question. Empty: the model of LLM_MODEL.
 EDGE_MODEL = os.getenv("EDGE_MODEL", "").strip()
@@ -27,13 +29,17 @@ EDGE_MODEL = os.getenv("EDGE_MODEL", "").strip()
 # How many lines around the chosen ones can be in the clip.
 AROUND = 16
 SHORTEST, LONGEST = 0.5, 1.25
+# A second reading may be a little further from the asked length. The user sees its seconds.
+SHORTEST_READ, LONGEST_READ = 0.4, 1.5
 # Two passages stay when the request names two things, and together they say this much more of it.
 NEEDS_BOTH = 1.4
 # What the answer of the model is worth, next to the rules below.
 VOTE = 3.0
+# And what the first and the last line of a second reading are worth.
+SEEN = 1.5
 MAX_CLIPS = 5
-# The user can pick one of these. In a test with 120 clips the best one was good in 51%, and one of
-# three in 68%.
+# The user can pick one of these. With 118 saved requests the first one was good in 55%, and one of
+# three in 70%. Without a second reading: 49% and 65%.
 VERSIONS = 3
 # So many lines must another version be different, at the start and the stop together.
 APART = 3
@@ -72,6 +78,15 @@ First write "point": what the speaker says about the topic, in a few words. Then
 
 Respond with ONLY a JSON object of this exact shape, nothing else:
 {{"point": "he hid his phone and worked better", "first": 12, "last": 19}}
+"""
+TRAINED_PROMPT = f"""You choose where a short clip of a video starts and stops. You get numbered lines of the transcript with their time in seconds, and what the clip must be about.
+
+{RULES_TEXT}
+
+Give the number of the first and of the last line. Keep to the length that is asked.
+
+Respond with ONLY a JSON object of this exact shape, nothing else:
+{{"first": 12, "last": 19}}
 """
 CLIPS_PROMPT = f"""These are some versions of one short clip. They start and stop at different places. Choose the best one for a viewer who has not seen the rest of the video.
 
@@ -166,12 +181,17 @@ class Choice:
         last: int | None = None,
         piece: tuple[int, int] | None = None,
         vote: float = VOTE,
+        seen: tuple[int, int] | None = None,
     ) -> list[tuple[int, int]]:
-        """All pieces, the best first. first, last and piece are what the model said: they add points."""
+        """All pieces, the best first. first, last and piece are what the model said: they add points.
+
+        seen: what a second reading of the video chose.
+        """
 
         def points(edges: tuple[int, int]) -> float:
             votes = (edges[0] == first) + (edges[1] == last) + 2 * (edges == piece)
-            return self.pieces[edges] + vote * votes
+            again = (edges[0] == seen[0]) + (edges[1] == seen[1]) if seen else 0
+            return self.pieces[edges] + vote * votes + SEEN * again
 
         return sorted(self.pieces, key=points, reverse=True)
 
@@ -205,14 +225,33 @@ def _numbers(raw: str, *names: str) -> list[int | None]:
     return [data[name] if type(data.get(name)) is int else None for name in names]
 
 
+def lines_question(choice: Choice, title: str = "") -> str:
+    """The lines around the clip, for the question about its first and last line."""
+    segments = choice.segments
+    begin = segments[choice.low]["start"]
+    rows = "\n".join(
+        f"[{n + 1}] ({segments[n]['start'] - begin:.0f} s) {segments[n]['text'].strip()}"
+        for n in range(choice.low, choice.high + 1)
+    )
+    return f"{_head(choice, title)}{_length(choice)}\nLines:\n{rows}"
+
+
+def _head(choice: Choice, title: str) -> str:
+    head = f"The video: {title}\n" if title else ""
+    return head + f"The clip must be about: {topic_of(choice.request)}\n"
+
+
+def _length(choice: Choice) -> str:
+    return f"The clip should be about {choice.seconds:.0f} seconds long.\n"
+
+
 def ask(choice: Choice, title: str = "", mode: str = "", model: str = "") -> dict:
     """What the model says about this clip: {"first", "last"} or {"piece"}, or {} without an answer."""
     mode, service = mode or EDGE_MODE, _service(model or EDGE_MODEL)
     if mode == "off" or not choice.pieces:
         return {}
     segments = choice.segments
-    head = f"The video: {title}\n" if title else ""
-    head += f"The clip must be about: {without_length(choice.request)}\n"
+    head = _head(choice, title)
     if mode == "clips":
         versions = choice.versions()
         if len(versions) < 2:
@@ -237,32 +276,29 @@ def ask(choice: Choice, title: str = "", mode: str = "", model: str = "") -> dic
         best = _numbers(raw, "best")[0]
         return {"piece": versions[best - 1]} if best and best <= len(versions) else {}
 
-    begin = segments[choice.low]["start"]
-    rows = "\n".join(
-        f"[{n + 1}] ({segments[n]['start'] - begin:.0f} s) {segments[n]['text'].strip()}"
-        for n in range(choice.low, choice.high + 1)
-    )
     # The model can only answer with lines that the rules allow.
     starts = sorted({first for first, _ in choice.pieces})
     stops = sorted({last for _, last in choice.pieces})
-    length = f"The clip should be about {choice.seconds:.0f} seconds long.\n"
+    said = lines_question(choice, title)
+    # A trained model answers at once. The others first say what the clip is about.
+    point = {} if mode == "trained" else {"point": {"type": "string"}}
 
     def question(names: dict[str, list[int]], more: str) -> list[int | None]:
         schema = {
             "type": "object",
             "properties": {
-                "point": {"type": "string"},
+                **point,
                 **{
                     name: {**_LINE, "enum": [n + 1 for n in allowed]}
                     for name, allowed in names.items()
                 },
             },
-            "required": ["point", *names],
+            "required": [*point, *names],
             "additionalProperties": False,
         }
         raw = chat(
-            LINES_PROMPT,
-            f"{head}{length}{more}\nLines:\n{rows}",
+            LINES_PROMPT if point else TRAINED_PROMPT,
+            said.replace("\nLines:\n", f"{more}\nLines:\n", 1),
             temperature=0,
             json_schema=schema,
             service=service,
@@ -311,8 +347,23 @@ def one_place(
     return max(choices, key=lambda choice: max(choice.pieces.values()), default=None)
 
 
+class Version(NamedTuple):
+    """One clip that the user can pick."""
+
+    lines: list[int]
+    # {added line: why it is there}
+    added: dict[int, str]
+    # True when only a second reading of the video chose it.
+    read: bool = False
+
+
 def _pieces(
-    segments: list[dict], chosen: list[int], request: str, seconds: float | None, title: str
+    segments: list[dict],
+    chosen: list[int],
+    request: str,
+    seconds: float | None,
+    title: str,
+    seen: tuple[int, int] | None = None,
 ) -> list[tuple[int, int]]:
     """The best places to start and stop, clearly different ones, or [] when the cuts have to stay."""
     choice = one_place(segments, chosen, request, seconds)
@@ -322,36 +373,71 @@ def _pieces(
         said = ask(choice, title)
     except LLMError:
         said = {}
-    return different(choice.ranked(**said), APART)
+    return different(choice.ranked(**said, seen=seen), APART)
 
 
 def clip_versions(
-    segments: list[dict], chosen: list[int], request: str, seconds: float | None, title: str = ""
-) -> list[tuple[list[int], dict[int, str]]]:
-    """Up to three versions of the clip, the best first: (its lines, {added line: why}).
+    segments: list[dict],
+    chosen: list[int],
+    request: str,
+    seconds: float | None,
+    title: str = "",
+    readings: tuple[tuple[int, int], ...] = (),
+) -> list[Version]:
+    """Up to three versions of the clip, the best first.
 
     The last step before the user sees it. Only one question for the model, for all versions.
+    readings: the first and last line that other readings of the video chose, the best model first.
+    They can be at another place, so they come before the smaller changes of the first version.
     """
-    pieces = _pieces(segments, chosen, request, seconds, title)
-    if not pieces:
-        return [whole_thoughts(segments, chosen)]
-    found: list[tuple[list[int], dict[int, str]]] = []
-    for first, last in pieces:
-        made = whole_thoughts(segments, list(range(first, last + 1)), PROTECTS)
-        if all(made[0] != lines for lines, _ in found):
-            found.append(made)
+    # A reading that is too short still says something about the first or the last line.
+    pieces = _pieces(segments, chosen, request, seconds, title, readings[0] if readings else None)
+    made = [Version(*_kept(segments, piece)) for piece in pieces[:1]]
+    if not made and chosen:
+        made = [Version(*whole_thoughts(segments, chosen))]
+    made += [
+        Version(*_kept(segments, piece), read=True)
+        for piece in readings
+        if _fits(segments, piece, seconds)
+    ]
+    made += [Version(*_kept(segments, piece)) for piece in pieces[1:]]
+    found: list[Version] = []
+    for version in made:
+        edges = version.lines[0], version.lines[-1]
+        others = [(other.lines[0], other.lines[-1]) for other in found]
+        if len(different([*others, edges], APART)) > len(others):
+            found.append(version)
         if len(found) == VERSIONS:
             break
     return found
+
+
+def _kept(segments: list[dict], piece: tuple[int, int]) -> tuple[list[int], dict[int, str]]:
+    return whole_thoughts(segments, list(range(piece[0], piece[1] + 1)), PROTECTS)
+
+
+def _fits(segments: list[dict], piece: tuple[int, int], seconds: float | None) -> bool:
+    """A reading of one short line, or of half the video, is not a version to choose."""
+    if not seconds:
+        return True
+    length = segments[piece[1]]["end"] - segments[piece[0]]["start"]
+    return seconds * SHORTEST_READ <= length <= seconds * LONGEST_READ
 
 
 def finish_clip(
     segments: list[dict], chosen: list[int], request: str, seconds: float | None, title: str = ""
 ) -> tuple[list[int], dict[int, str]]:
     """(the final lines of the clip, {added line: why}), without the other versions."""
-    return clip_versions(segments, chosen, request, seconds, title)[0]
+    return clip_versions(segments, chosen, request, seconds, title)[0][:2]
 
 
 def without_length(request: str) -> str:
     """ "why hard work is a myth, 1 minute" without its length."""
     return re.sub(r",?\s*\b\d+[\s-]*(?:seconds?|secs?|minutes?|mins?|s)\b", "", request).strip()
+
+
+def topic_of(request: str) -> str:
+    """ "30 second clip about the gym" becomes "the gym"."""
+    words = without_length(request)
+    lower = words.lower()
+    return words[len("clip about ") :] if lower.startswith("clip about ") else words

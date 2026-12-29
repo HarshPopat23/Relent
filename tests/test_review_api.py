@@ -7,6 +7,7 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 import server
+from core.edges import Version
 from core.timeline import new_timeline
 
 
@@ -49,7 +50,7 @@ def test_suggestion_leaves_timeline_unchanged_and_apply_is_one_undo_step(tmp_pat
         ),
     )
     # tests/test_thoughts.py checks that a clip keeps the "But". Here it must be missing.
-    monkeypatch.setattr(server, "clip_versions", lambda lines, kept, *_: [(kept, {})])
+    monkeypatch.setattr(server, "clip_versions", lambda lines, kept, *_: [Version(kept, {})])
 
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         jid = client.post(f"/api/projects/{pid}/reel", json={"request": "diet tips"}).json()[

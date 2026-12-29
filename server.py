@@ -101,6 +101,8 @@ MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
 MAX_PROJECT_NAME = 120
 MAX_FINE_KEYS = 300
 MAX_CLIP_REQUEST = 500
+# What the user picks and moves in a clip is kept in the database of this computer.
+SAVE_CHOICES = os.getenv("SAVE_CHOICES", "").strip().lower() not in ("false", "0", "no", "off")
 # One run of the meaning check. The app starts the next one when more places are waiting, so
 # another job does not have to wait for all of them.
 MAX_QUESTIONS = 12
@@ -1021,7 +1023,7 @@ async def api_project_find_answer(request: Request):
         found = finder.read_answer(text, lines, wish, _parse_target_seconds(wish))
         if not found:
             raise finder.FindError("The answer says that the video does not talk about this.")
-        versions = [{"lines": kept, "reasons": ["Found in a chat"]} for kept in found]
+        versions = [{"lines": kept, "reasons": ["Found in a chat"], "by": "chat"} for kept in found]
         timeline = project["timeline"]
         proposal = clip_with_versions(timeline, project["revision"], lines, versions, wish)
     except (finder.FindError, EditError) as exc:
@@ -1156,6 +1158,33 @@ def _remember_request(store: Store, project_id: str, request: str, status: str, 
     )
 
 
+def _remember_choice(store: Store, project: dict, applied: bool) -> None:
+    """Keep what the user did with a clip: later a local model can learn from it.
+
+    It is saved only on this computer. scripts/make_training.py uses it, and nothing else.
+    """
+    proposal = project["proposal"]
+    versions = proposal.get("versions")
+    if not SAVE_CHOICES or not versions or not is_clip(proposal):
+        return
+    lines = {n for change in proposal["changes"] if change["accepted"] for n in change["added"]}
+    shown = [
+        {"first": version["lines"][0], "last": version["lines"][-1], "by": version.get("by", "")}
+        for version in versions
+    ]
+    number = proposal.get("version", 0)
+    details = {
+        "applied": applied,
+        "versions": shown,
+        "picked": number,
+        "lines": sorted(lines),
+        "moved": sorted(lines) != sorted(versions[number]["lines"]),
+        "repaired": bool(proposal.get("repaired")),
+        "sure": (versions[0].get("check") or {}).get("sure"),
+    }
+    store.save_choice(project["id"], proposal.get("title", ""), details)
+
+
 async def api_project_apply_proposal(request: Request):
     store, project, err = _load_editable_project(request)
     if err:
@@ -1195,6 +1224,7 @@ async def api_project_apply_proposal(request: Request):
         )
     except StaleEdit as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    _remember_choice(store, project, applied=True)
     store.set_proposal(project["id"], None)
     _remember_request(store, project["id"], proposal.get("title", ""), "applied")
     refreshed = store.project(project["id"])
@@ -1209,6 +1239,7 @@ async def api_project_delete_proposal(request: Request):
         return err
     proposal = project.get("proposal")
     if proposal:
+        _remember_choice(store, project, applied=False)
         _remember_request(store, project["id"], proposal.get("title", ""), "discarded")
     store.set_proposal(project["id"], None)
     return JSONResponse({"deleted": True, "proposal": None})
@@ -1721,26 +1752,37 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             )
         except ReelSelectionError as exc:
             raise RuntimeError(str(exc)) from exc
-        if not selected:
+        numbers = {line["start"]: number for number, line in enumerate(segments)}
+        chosen = [numbers[line["start"]] for line in selected]
+        seconds = _parse_target_seconds(user_request)
+        report("Reading the video a second time", 0.5)
+        readings = finder.second_readings(segments, user_request, seconds, project["name"], chosen)
+        places = [reading.piece for reading in readings if reading.piece]
+        if not chosen and not places:
             raise RuntimeError("No matching content was found in the transcript for that request.")
         report("Finding a good start and stop", 0.7)
         # A clip must start where its thought starts, and stop after its point.
-        numbers = {line["start"]: number for number, line in enumerate(segments)}
         found = clip_versions(
-            segments,
-            [numbers[line["start"]] for line in selected],
-            user_request,
-            _parse_target_seconds(user_request),
-            project["name"],
+            segments, chosen, user_request, seconds, project["name"], tuple(places)
         )
+        if not found:
+            raise RuntimeError("No matching content was found in the transcript for that request.")
         versions = []
-        for kept, added in found:
+        for version in found:
+            kept = version.lines
             parts = kept_ranges([{**segments[number], "line": number} for number in kept], segments)
             reasons = [
-                describe_range(start, end, segments, info) + also_kept(start, end, segments, added)
+                ("Found in a second reading" if version.read else "")
+                or describe_range(start, end, segments, info)
                 for start, end in parts
             ]
-            versions.append({"lines": kept, "reasons": reasons})
+            reasons = [
+                reason + also_kept(start, end, segments, version.added)
+                for reason, (start, end) in zip(reasons, parts, strict=True)
+            ]
+            by = "reading" if version.read else "search"
+            versions.append({"lines": kept, "reasons": reasons, "by": by})
+        versions[0]["check"] = finder.check(found[0], readings)
         proposal = clip_with_versions(
             project["timeline"], project["revision"], segments, versions, user_request
         )
