@@ -95,6 +95,52 @@ def test_what_makes_a_clip_sure(clip, readings, sure, why):
     assert finder.check(clip, []) is None
 
 
+def better(clips, *pieces, whole=True, seconds=30):
+    """better_first with these clips (first, last, from a reading), and these readings."""
+    versions = [Version(list(range(a, b + 1)), {}, read) for a, b, read in clips]
+    readings = [Reading(piece, whole) for piece in pieces]
+    found, moved = finder.better_first(LINES, versions, readings, WISH, seconds, "Talk")
+    return [(version.lines[0], version.lines[-1]) for version in found], moved
+
+
+def test_the_readings_move_a_clip_only_when_both_want_the_same_other_place(monkeypatch):
+    monkeypatch.setattr(edges, "EDGE_MODE", "off")
+    clips = [(2, 7, False), (20, 25, True), (9, 14, False)]
+    assert better(clips, (20, 25), (21, 26)) == ([(20, 25), (2, 7), (9, 14)], True)
+    same = [(2, 7), (20, 25), (9, 14)]
+    for pieces in (
+        [(20, 25)],  # One reading alone
+        [(20, 25), None],  # The other one found nothing
+        [(20, 25), (30, 35)],  # Two other places
+        [(20, 25), (4, 9)],  # One agrees with the clip
+    ):
+        assert better(clips, *pieces) == (same, False)
+    assert better(clips, (20, 25), (21, 26), whole=False) == (same, False)
+    assert better([(20, 25, True), (2, 7, True)], (2, 7), (2, 7))[1] is False
+    assert finder.better_first(LINES, [], [], WISH, 30) == ([], False)
+    # With this setting only the best model reads, and it decides alone.
+    monkeypatch.setattr(finder, "ONE_READING", True)
+    monkeypatch.setattr(finder, "READ_MODEL", "big")
+    assert better(clips, (20, 25))[1] is True
+    monkeypatch.setattr(finder, "READ_MODEL", "")
+    assert better(clips, (20, 25))[1] is False
+
+
+def test_a_reading_that_is_too_long_still_shows_the_place(monkeypatch):
+    monkeypatch.setattr(edges, "EDGE_MODE", "off")
+    found, moved = better([(2, 7, False), (9, 14, False)], (20, 31), (20, 32))
+    first, last = found[0]
+    assert moved and found[1:] == [(2, 7), (9, 14)] and 20 <= first < last <= 31
+    assert LINES[last]["end"] - LINES[first]["start"] <= 30 * edges.LONGEST
+
+
+def test_one_reading_is_only_of_the_best_model(models, monkeypatch):
+    answers, asked = models
+    answers |= {"big": (3, 8)}
+    monkeypatch.setattr(finder, "ONE_READING", True)
+    assert read() == [Reading((2, 7))] and [name for name, _ in asked] == ["big"]
+
+
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(meaning, "service", lambda: None)
@@ -148,8 +194,23 @@ def test_the_app_shows_the_sign_and_saves_the_choice(desk, models):
     assert saved["request"] == WISH and saved["details"]["applied"]
     assert saved["details"]["moved"] and saved["details"]["picked"] == 0
     assert saved["details"]["lines"] == [first[0] - 1, *first]
+    assert saved["details"]["undone"] is False
+    # A clip that the user takes back is not a good example, until he takes it again.
+    for step, undone in (("undo", True), ("redo", False), ("undo", True)):
+        client.post(f"{url}/{step}")
+        assert store.choices()[0]["details"]["undone"] is undone
     store.delete_project(saved["project_id"])
     assert store.choices() == []
+
+
+def test_the_app_shows_the_place_of_the_readings_first(desk, models):
+    client, url, store, make = desk
+    answers, _ = models
+    answers |= {"small": (20, 26), "big": (20, 25)}
+    _, proposal = make(client)
+    assert [version["by"] for version in proposal["versions"]][:2] == ["reading", "search"]
+    assert proposal["versions"][0]["lines"][0] == 19 and proposal["check"]["sure"] is False
+    assert "found a better one" in proposal["check"]["why"]
 
 
 def first_sign(lines: list[int], pieces: list[tuple[int, int]]) -> dict:

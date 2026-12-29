@@ -1,14 +1,22 @@
 """A page where you write down good clips, so that a local model can learn from them.
 
 python scripts/label_clips.py OUTPUT_FOLDER [PROJECT_ID ...]
+python scripts/label_clips.py OUTPUT_FOLDER --test
 
 Without a project id it takes every project that is not a test video. The local model suggests
 requests and a first guess, one video after another. You correct the first and the last line.
 Writes label_clips.html. The page saves labels_train.json for scripts/make_training.py.
+
+--test takes only the videos that scripts/add_videos.py added for the test. You mark every line where
+a good clip can start or end, and the page shows no guess, because that would help the model.
+It saves tests.json for scripts/topic_test.py and scripts/versions_test.py.
+
 A second run keeps the suggestions of the first one. Ollama must run.
 """
 
 import json
+import random
+import re
 import sys
 from pathlib import Path
 
@@ -20,17 +28,27 @@ from dotenv import load_dotenv
 # Before the other imports, because they read the models from it.
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from make_training import DATABASE, is_test_video, test_texts
+from make_training import DATABASE, is_test_video, saved_test_videos, test_texts
 
 from core.edges import EDGE_MODEL, RULES_TEXT
 from core.finder import ROOM, tokens
 from core.llm import LLM_API_KEY, LLM_BASE_URL, LLMError, Service, chat
 from core.projects import Store
 
-PER_PART = 6
+# {length of a clip: (one idea for so many seconds of the video, at least, at most)}
+IDEAS = {30: (90, 3, 8), 60: (180, 2, 4)}
 AROUND = 25
-SECONDS = 30
-PROMPT = f"""You get a part of the transcript of a video, with numbered lines. Think of {PER_PART} different short clips of about {SECONDS} seconds that people would like to share. Take them from different places.
+# Things that almost no video talks about. The right answer is no clip.
+ABSENT = (
+    ("how to cook pasta", "pasta cook"),
+    ("the price of bitcoin", "bitcoin crypto"),
+    ("how to repair a bicycle", "bicycle bike"),
+    ("planting tomatoes", "tomato tomatoes garden"),
+    ("training a puppy", "puppy dog"),
+    ("the best beaches in Spain", "beach beaches spain"),
+    ("learning to play the guitar", "guitar"),
+)
+PROMPT = f"""You get a part of the transcript of a video, with numbered lines. Think of COUNT different short clips of about SECONDS seconds that people would like to share. Take them from different places.
 
 For every clip write "request": what a user would type to get it, in 3 to 9 words and without its length. Use other words than the speaker in about half of them. Then give the number of its first and last line.
 
@@ -46,7 +64,7 @@ SCHEMA = {
     "properties": {
         "clips": {
             "type": "array",
-            "maxItems": PER_PART,
+            "maxItems": max(most for _, _, most in IDEAS.values()),
             "items": {
                 "type": "object",
                 "properties": {
@@ -84,11 +102,15 @@ def parts(lines: list[dict], room: int = ROOM - 1500) -> list[tuple[int, int]]:
     return [*found, (low, len(lines))] if lines else []
 
 
-def suggest(lines: list[dict], low: int, high: int, model: str) -> list[dict]:
+def suggest(lines: list[dict], low: int, high: int, model: str, seconds: int = 30) -> list[dict]:
+    every, least, most = IDEAS[seconds]
+    length = lines[high - 1]["end"] - lines[low]["start"]
+    count = min(most, max(least, round(length / every)))
     service = Service(LLM_BASE_URL, LLM_API_KEY, model) if model else None
     raw = chat(
         "",
-        PROMPT + rows(lines, low, high),
+        PROMPT.replace("COUNT", str(count)).replace("SECONDS", str(seconds))
+        + rows(lines, low, high),
         temperature=0.4,
         json_schema=SCHEMA,
         local_limit=700,
@@ -104,7 +126,8 @@ def suggest(lines: list[dict], low: int, high: int, model: str) -> list[dict]:
         if type(first) is not int or type(last) is not int or not isinstance(request, str):
             continue
         if low < first <= last <= high and request.strip():
-            found.append({"request": request.strip(), "first": first, "last": last})
+            wish = {"request": request.strip(), "first": first, "last": last}
+            found.append({**wish, "seconds": seconds})
     return found
 
 
@@ -119,6 +142,8 @@ def case(number: str, project: dict, clip: dict) -> dict:
         "request": clip["request"],
         "first": clip["first"],
         "last": clip["last"],
+        # Ideas of an older version have no length.
+        **({"seconds": clip["seconds"]} if clip.get("seconds") else {}),
         "lines": [
             [
                 n + 1,
@@ -178,44 +203,133 @@ at=Math.max(0,cases.findIndex(c=>!done[c.id]));if(cases.length)show();
 </script></html>"""
 
 
-def page(cases: list[dict], name: str) -> str:
-    def safe(value) -> str:
-        return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+GUESS = ("first", "last")
+TEST_SCRIPT = """
+const cases=__CASES__,absent=__ABSENT__,KEY='relent-test-'+__NAME__;const $=id=>document.getElementById(id);
+let done={},at=0,starts=new Set(),ends=new Set();
+try{done=JSON.parse(localStorage.getItem(KEY))||{}}catch{done={}}
+const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(done))}catch{/* The file can still be saved. */}};
+const line=n=>cases[at].lines.find(l=>l[0]===n),sorted=s=>[...s].sort((a,b)=>a-b);
+const fits=()=>{const w=+$('seconds').value;return [...starts].some(a=>[...ends].some(b=>{const s=b<a?0:line(b)[2]-line(a)[1];return s>=w/2&&s<=w*1.25}))};
+function mark(){document.querySelectorAll('.row').forEach(r=>{const n=+r.dataset.n;const[s,e]=r.querySelectorAll('button');
+s.setAttribute('aria-pressed',starts.has(n));e.setAttribute('aria-pressed',ends.has(n))});
+const ok=fits();$('length').textContent=!starts.size||!ends.size?'Mark at least one start and one end.':ok?`${starts.size} starts, ${ends.size} ends.`:'No start and end fit this length.';
+$('length').className=ok||!starts.size||!ends.size?'':'bad';$('good').disabled=!ok||!$('request').value.trim();
+$('count').textContent=`${Object.values(done).filter(d=>d!=='skip').length} good, ${cases.length-Object.keys(done).length} left`}
+function show(){const c=cases[at],d=done[c.id];const v=d&&d!=='skip'?d:c;starts=new Set(v.starts||[]);ends=new Set(v.ends||[]);
+$('where').textContent=`${at+1} of ${cases.length}`+(d==='skip'?', skipped':d?', done':'');$('video').textContent=c.video;$('request').value=v.request;$('seconds').value=v.seconds||30;
+$('lines').replaceChildren(...c.lines.map(([n,a,,t])=>{const r=document.createElement('div');r.className='row';r.dataset.n=n;
+for(const[name,set]of[['Start',starts],['End',ends]]){const b=document.createElement('button');b.textContent=name;b.setAttribute('aria-label',`${name} at line ${n}`);
+b.onclick=()=>{set.has(n)?set.delete(n):set.add(n);mark()};r.append(b)}
+const time=document.createElement('b');time.textContent=`${Math.floor(a/60)}:${String(Math.floor(a%60)).padStart(2,'0')}`;const text=document.createElement('span');text.textContent=t;r.append(time,text);return r}));
+mark();const all=document.querySelectorAll('.row');all[Math.floor(all.length/2)].scrollIntoView({block:'center'})}
+const go=n=>{at=Math.min(cases.length-1,Math.max(0,at+n));show()};
+$('request').oninput=mark;$('seconds').onchange=mark;$('back').onclick=()=>go(-1);
+$('skip').onclick=()=>{done[cases[at].id]='skip';keep();go(1)};
+$('good').onclick=()=>{done[cases[at].id]={request:$('request').value.trim(),seconds:+$('seconds').value,starts:sorted(starts),ends:sorted(ends)};keep();go(1)};
+$('save').onclick=()=>{const out=cases.filter(c=>done[c.id]&&done[c.id]!=='skip').map(c=>{const d=done[c.id];
+return{group:d.seconds===60?'1 minute':'30 seconds',project:c.project,request:`${d.request}, ${d.seconds===60?'1 minute':'30 seconds'}`,first:d.starts[0],last:Math.max(d.starts[0],...d.ends),learned:false,starts:d.starts,ends:d.ends}});
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify([...out,...absent],null,1)],{type:'application/json'}));a.download='tests.json';a.click()};
+at=Math.max(0,cases.findIndex(c=>!done[c.id]));if(cases.length)show();
+"""
+TEST_WORDS = """<h1>Good clips for the test</h1>
+<p>Correct the request if nobody would type it. Then click <b>Start</b> at <b>every</b> line where a good clip can begin, and <b>End</b> at <b>every</b> line where it can stop. Often there are two or three of each. Skip a request when the video has no good clip for it.</p>"""
+TEST_STYLE = """.row{display:flex;gap:.5rem;align-items:start;padding:.2rem 0}.row b{flex:none;width:3rem;font-weight:400;color:#59656b}
+.row button{flex:none;padding:.1rem .5rem;font-size:.85rem}.row button[aria-pressed=true]{background:#1d2529;color:#fff}
+</style>"""
 
-    return PAGE.replace("__NAME__", safe(name)).replace("__CASES__", safe(cases))
+
+def _for_test(html: str) -> str:
+    html = re.sub(r"<h1>.*?</p>", lambda _: TEST_WORDS, html, count=1, flags=re.DOTALL)
+    html = re.sub(
+        r"<script>.*</script>", lambda _: f"<script>{TEST_SCRIPT}</script>", html, flags=re.DOTALL
+    )
+    return html.replace("</style>", TEST_STYLE, 1)
+
+
+TEST_PAGE = _for_test(PAGE)
+
+
+def absent(name: str, lines: list[dict], count: int = 2) -> list[dict]:
+    """Requests about something that this video does not talk about."""
+    said = {word.strip(".,!?\"'").lower() for line in lines for word in line["text"].split()}
+    order = random.Random(name).sample(ABSENT, len(ABSENT))
+    free = [request for request, words in order if not said.intersection(words.split())]
+    return [
+        {"group": "not there", "project": name, "request": f"{request}, 30 seconds"}
+        | {"learned": False}
+        for request in free[:count]
+    ]
+
+
+def test_page(cases: list[dict], nothing: list[dict], name: str) -> str:
+    """The same page, where the user marks every good start and end."""
+    # The guess must not help or mislead the user.
+    hidden = [{key: value for key, value in case.items() if key not in GUESS} for case in cases]
+    return _filled(TEST_PAGE, __NAME__=name, __CASES__=hidden, __ABSENT__=nothing)
+
+
+def page(cases: list[dict], name: str) -> str:
+    return _filled(PAGE, __NAME__=name, __CASES__=cases)
+
+
+def _filled(text: str, **values) -> str:
+    # In one step, so that a transcript with "__NAME__" in it changes nothing.
+    safe = {
+        key: json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+        for key, value in values.items()
+    }
+    return re.sub("|".join(safe), lambda found: safe[found[0]], text)
 
 
 def main() -> None:
     # A Windows console cannot print every title.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    folder, wanted = Path(sys.argv[1]), sys.argv[2:]
+    folder = Path(sys.argv[1])
+    testing = "--test" in sys.argv
+    wanted = [name for name in sys.argv[2:] if name != "--test"]
+    if testing and not wanted:
+        wanted = saved_test_videos()
+        if not wanted:
+            raise SystemExit(
+                "There are no videos for the test. Run scripts/add_videos.py test first."
+            )
     folder.mkdir(parents=True, exist_ok=True)
     store, texts = Store(DATABASE), test_texts()
     saved = folder / "suggestions.json"
     ideas = json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {}
-    cases = []
+    cases, nothing = [], []
     for name in wanted or [project["id"] for project in store.projects()]:
         project = store.project(name)
         lines = ((project or {}).get("result") or {}).get("segments") or []
         if not lines:
             print(f"{name}: no transcript")
             continue
-        if is_test_video(name, lines, texts):
+        if testing:
+            nothing += absent(name, lines)
+        elif is_test_video(name, lines, texts):
             print(f"{project['name']}: left out, it is a test video")
             continue
         for low, high in parts(lines):
-            key = f"{name}|{low}|{high}"
-            if key not in ideas:
-                try:
-                    ideas[key] = suggest(lines, low, high, EDGE_MODEL)
-                except LLMError as exc:
-                    print(f"{project['name']}: {exc}")
-                    continue
-                saved.write_text(json.dumps(ideas, ensure_ascii=False, indent=1), encoding="utf-8")
-            for clip in ideas[key]:
-                cases.append(case(f"{key}|{clip['first']}|{clip['request']}", project, clip))
-            print(f"{project['name']}: {len(ideas[key])} ideas in lines {low + 1} to {high}")
-    (folder / "label_clips.html").write_text(page(cases, folder.name), encoding="utf-8")
+            for seconds in IDEAS:
+                key = f"{name}|{low}|{high}" + ("" if seconds == 30 else f"|{seconds}")
+                if key not in ideas:
+                    try:
+                        ideas[key] = suggest(lines, low, high, EDGE_MODEL, seconds)
+                    except LLMError as exc:
+                        print(f"{project['name']}: {exc}")
+                        continue
+                    text = json.dumps(ideas, ensure_ascii=False, indent=1)
+                    saved.write_text(text, encoding="utf-8")
+                for clip in ideas[key]:
+                    cases.append(case(f"{key}|{clip['first']}|{clip['request']}", project, clip))
+                print(
+                    f"{project['name']}: {len(ideas[key])} ideas of {seconds} seconds"
+                    f" in lines {low + 1} to {high}",
+                    flush=True,
+                )
+    html = test_page(cases, nothing, folder.name) if testing else page(cases, folder.name)
+    (folder / "label_clips.html").write_text(html, encoding="utf-8")
     print(f"{len(cases)} clips to correct in {folder / 'label_clips.html'}")
 
 

@@ -12,11 +12,14 @@ import json
 import os
 from typing import NamedTuple
 
-from core.edges import EDGE_MODEL, RULES_TEXT, VERSIONS, Version, topic_of
+from core.edges import EDGE_MODEL, RULES_TEXT, VERSIONS, Version, clip_versions, topic_of
 from core.llm import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLMError, Service, _is_local, chat
 
 # "false" turns the second reading off. Clips are ready sooner, but nothing says if one is sure.
-SECOND_READING = os.getenv("SECOND_READING", "").strip().lower() not in ("false", "0", "no", "off")
+# "one": only the best model reads it again. That is faster, and fewer clips are called sure.
+READINGS = os.getenv("SECOND_READING", "").strip().lower()
+SECOND_READING = READINGS not in ("false", "0", "no", "off")
+ONE_READING = READINGS == "one"
 # The best model for the second reading. Empty: EDGE_MODEL.
 READ_MODEL = os.getenv("READ_MODEL", "").strip() or EDGE_MODEL
 # Tokens for the question and the answer. A local Ollama forgets the first lines of a longer text.
@@ -201,15 +204,23 @@ def read_again(
     return Reading(piece, whole=high - low == len(segments))
 
 
+def reading_models() -> list[str]:
+    """The models for the second reading, in the order in which they read. "": LLM_MODEL."""
+    if not READ_MODEL or READ_MODEL == LLM_MODEL:
+        return [""]
+    # The small model chose the topic just now. It goes first, so no model is loaded two times.
+    return [READ_MODEL] if ONE_READING else ["", READ_MODEL]
+
+
 def second_readings(
     segments: list[dict], request: str, seconds: float | None, title: str, near: list[int]
 ) -> list[Reading]:
     """The readings of the models of Relent, the best model first."""
     if not SECOND_READING:
         return []
-    # The small model chose the topic just now. It goes first, so no model is loaded two times.
-    models = ["", READ_MODEL] if READ_MODEL and READ_MODEL != LLM_MODEL else [""]
-    found = [read_again(segments, request, seconds, title, near, model) for model in models]
+    found = [
+        read_again(segments, request, seconds, title, near, model) for model in reading_models()
+    ]
     return [reading for reading in reversed(found) if reading]
 
 
@@ -218,17 +229,59 @@ def _same_place(a: tuple[int, int], b: tuple[int, int]) -> bool:
     return both >= SAME_PLACE * min(a[1] - a[0] + 1, b[1] - b[0] + 1)
 
 
-def check(version: Version, readings: list[Reading]) -> dict | None:
+def agreed_place(clip: Version, readings: list[Reading]) -> tuple[int, int] | None:
+    """Where the readings want the clip, when they all agree on one other place."""
+    needed = 1 if ONE_READING and READ_MODEL else 2
+    places = [reading.piece for reading in readings if reading.piece and reading.whole]
+    if clip.read or len(readings) < needed or len(places) < len(readings):
+        return None
+    now = clip.lines[0], clip.lines[-1]
+    if any(_same_place(now, place) or not _same_place(places[0], place) for place in places):
+        return None
+    return places[0]
+
+
+def better_first(
+    segments: list[dict],
+    versions: list[Version],
+    readings: list[Reading],
+    request: str,
+    seconds: float | None,
+    title: str = "",
+) -> tuple[list[Version], bool]:
+    """(the versions, True when another place of the video comes first now).
+
+    The normal search is often wrong when both readings agree on another place: in 119 saved requests
+    this moved 8 clips. None was about the topic before, and 6 were after it. The clip of the search
+    stays as the second version.
+    """
+    place = agreed_place(versions[0], readings) if versions else None
+    if not place:
+        return versions, False
+    for number, version in enumerate(versions):
+        if version.read and _same_place((version.lines[0], version.lines[-1]), place):
+            return [version, *versions[:number], *versions[number + 1 :]], True
+    # The reading was too long or too short for this request, so choose the edges again there.
+    found = clip_versions(segments, list(range(place[0], place[1] + 1)), request, seconds, title)
+    first = found[0]
+    if not _same_place((first.lines[0], first.lines[-1]), place):
+        return versions, False
+    return [first._replace(read=True), *versions][:VERSIONS], True
+
+
+def check(version: Version, readings: list[Reading], moved: bool = False) -> dict | None:
     """Is this clip sure? {"sure": True or False, "why": words for the user}, None without a reading.
 
     With 118 saved requests, 23 of 28 sure clips had a good start and end (82%). Clips at a place
-    that no other reading chose: 4 of 18.
+    that no other reading chose: 4 of 18. moved: better_first put this clip first.
     """
     if not readings:
         return None
     clip = version.lines[0], version.lines[-1]
     chosen = [reading.piece for reading in readings if reading.piece]
-    if version.read:
+    if moved:
+        why = "The normal search chose another place, but the second reading found a better one."
+    elif version.read:
         why = "The normal search did not find this topic. Only another reading did."
     elif any(reading.whole and reading.piece == clip for reading in readings):
         return {"sure": True, "why": "Another reading chose exactly the same start and end."}

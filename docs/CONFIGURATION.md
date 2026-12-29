@@ -34,7 +34,7 @@ Set `MEANING_MODEL` to let a model compare every cut with the original words: su
 
 `EDGE_MODEL` is another model on the address of `LLM_BASE_URL` that chooses where a clip starts and stops, for example a larger one in Ollama. Empty means `LLM_MODEL`. `EDGE_MODE=off` uses only simple rules. `scripts/edges_test.py` compares the ways.
 
-`SECOND_READING=true` lets the models read the whole transcript again after the search, and the clip then says "Sure" or "Please check". It takes about 20 seconds per clip on a small PC. With an online service, the whole transcript is sent there one more time. `READ_MODEL` is the model for it, and empty means `EDGE_MODEL`. A local model reads up to 8192 tokens. Of a longer video it reads the part around the clip, and such a clip is never called sure.
+`SECOND_READING=true` lets the models read the whole transcript again after the search, and the clip then says "Sure" or "Please check". When every reading agrees on another place than the search, the clip moves there. It takes about 1 minute per clip on a small PC. With `SECOND_READING=one` only `READ_MODEL` reads it: that is faster, but "Sure" is right less often. With an online service, the whole transcript is sent there one more time. `READ_MODEL` is the model for it, and empty means `EDGE_MODEL`. A local model reads up to 8192 tokens. Of a longer video it reads the part around the clip, and such a clip is never called sure.
 
 `SAVE_CHOICES=true` keeps the versions you pick and the lines you move in the database on this computer. `docs/TRAINING.md` explains how a small model can learn from them. Nothing is sent anywhere, and deleting a project deletes its choices.
 

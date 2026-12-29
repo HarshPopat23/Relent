@@ -2,6 +2,7 @@ import asyncio
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from fractions import Fraction
@@ -1181,6 +1182,9 @@ def _remember_choice(store: Store, project: dict, applied: bool) -> None:
         "moved": sorted(lines) != sorted(versions[number]["lines"]),
         "repaired": bool(proposal.get("repaired")),
         "sure": (versions[0].get("check") or {}).get("sure"),
+        # An applied clip that is undone later is not a good example.
+        "edit": store.last_edit(project["id"]) if applied else None,
+        "undone": False,
     }
     store.save_choice(project["id"], proposal.get("title", ""), details)
 
@@ -1767,6 +1771,9 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         )
         if not found:
             raise RuntimeError("No matching content was found in the transcript for that request.")
+        found, moved = finder.better_first(
+            segments, found, readings, user_request, seconds, project["name"]
+        )
         versions = []
         for version in found:
             kept = version.lines
@@ -1782,7 +1789,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             ]
             by = "reading" if version.read else "search"
             versions.append({"lines": kept, "reasons": reasons, "by": by})
-        versions[0]["check"] = finder.check(found[0], readings)
+        versions[0]["check"] = finder.check(found[0], readings, moved)
         proposal = clip_with_versions(
             project["timeline"], project["revision"], segments, versions, user_request
         )
@@ -2153,6 +2160,28 @@ def create_app(
 app = create_app()
 
 
+# Windows gives this error when Hyper-V, WSL or Docker reserved the ports that Python needs.
+PORTS_ARE_BLOCKED = 10013
+# Windows gives the ports in order and reserves them in blocks of 100, often several in a row.
+PORT_TRIES = 600
+
+
+def _try_other_ports() -> None:
+    """The event loop of Python needs two connected sockets. Take new ones when a port is blocked."""
+    pair = socket.socketpair
+
+    def again(*args, **options):
+        for _ in range(PORT_TRIES):
+            try:
+                return pair(*args, **options)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != PORTS_ARE_BLOCKED:
+                    raise
+        return pair(*args, **options)
+
+    socket.socketpair = again
+
+
 def main():
     """Launch the Relent AI API server."""
     import uvicorn
@@ -2162,7 +2191,19 @@ def main():
     reload = os.getenv("RELOAD", "false").lower() in ("true", "1")
 
     print(f"🚀 Relent AI Backend Server starting on http://{host}:{port}")
-    uvicorn.run("server:app", host=host, port=port, reload=reload)
+    if sys.platform == "win32":
+        _try_other_ports()
+    try:
+        uvicorn.run("server:app", host=host, port=port, reload=reload)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != PORTS_ARE_BLOCKED:
+            raise
+        raise SystemExit(
+            "Windows does not let Relent open a connection (error 10013). Restart the computer.\n"
+            "If that does not help, open PowerShell as administrator and run:\n"
+            "  net stop winnat\n"
+            "  net start winnat"
+        ) from exc
 
 
 if __name__ == "__main__":

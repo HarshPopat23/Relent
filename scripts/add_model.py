@@ -13,6 +13,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from clean_model import clean
 
 from core.edges import TRAINED_PROMPT, Choice, lines_question
 from core.llm import LLMError, Service, chat
@@ -50,19 +53,15 @@ def ollama(*words: str) -> str:
     return done.stdout
 
 
-def main() -> None:
-    model = Path(sys.argv[1])
-    name = sys.argv[2] if len(sys.argv) > 2 else "relent-clip"
-    base = sys.argv[3] if len(sys.argv) > 3 else "qwen3.5:4b"
-    if not model.is_file():
-        raise SystemExit(f"There is no file {model}")
+def add(name: str, base: str, model: Path) -> str:
+    """Put the file in Ollama and ask one question. Returns the answer."""
     settings = model.with_name("Modelfile")
     settings.write_text(modelfile(ollama("show", "--modelfile", base), model), encoding="utf-8")
     ollama("create", name, "-f", str(settings))
     lines = [{"text": t, "start": n * 5.0, "end": n * 5.0 + 4.8} for n, t in enumerate(STORY)]
     choice = Choice(lines, [2, 3, 4], "how he lost his keys, 25 seconds", 25)
     try:
-        said = chat(
+        return chat(
             TRAINED_PROMPT,
             lines_question(choice, "A test"),
             temperature=0,
@@ -71,6 +70,24 @@ def main() -> None:
         )
     except LLMError as exc:
         raise SystemExit(f"{name} is in Ollama, but it gives no answer: {exc}") from exc
+
+
+def main() -> None:
+    model = Path(sys.argv[1])
+    name = sys.argv[2] if len(sys.argv) > 2 else "relent-clip"
+    base = sys.argv[3] if len(sys.argv) > 3 else "qwen3.5:4b"
+    if not model.is_file():
+        raise SystemExit(f"There is no file {model}")
+    # A wrong base must not look like a problem of the new file.
+    ollama("show", "--modelfile", base)
+    try:
+        said = add(name, base, model)
+    except SystemExit as exc:
+        smaller = model.with_name(f"{model.stem}-clean.gguf")
+        if not clean(model, smaller):
+            raise
+        print(f"{exc}\nNow without the unused block of the model:", flush=True)
+        said = add(name, base, smaller)
     print(f"{name} says: {said}")
     print('A good answer is {"first": 2, "last": 6}. Then test it with scripts/edges_test.py.')
 

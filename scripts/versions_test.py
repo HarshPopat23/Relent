@@ -1,11 +1,16 @@
 """How good are the versions of a clip, and can you trust the word "Sure"? No labels, no videos.
 
 python scripts/versions_test.py OUTPUT_FOLDER TESTS.json RESULTS.json
+python scripts/versions_test.py OUTPUT_FOLDER TESTS.json RESULTS.json --again VERSIONS.json
+
+--again uses the second readings of an older versions.json, so only the start and the stop are asked
+again. That takes minutes and not hours.
 
 TESTS.json and RESULTS.json are the files of topic_test.py: the requests, and the lines that the
 search chose. From there it does the same as the app: a second reading of the video, the start and
 the stop, three versions, and "Sure" or "Please check".
 Writes versions.json, and prints the score. A second run goes on after a stop.
+It also shows the score with only one second reading (SECOND_READING=one), and the time of each step.
 Set EDGE_MODEL first, as in the app. Ollama must run, with OLLAMA_CONTEXT_LENGTH=8192.
 """
 
@@ -33,36 +38,99 @@ SIGNS = (
     ("sure", lambda item: item["sure"]),
     ("please check", lambda item: item["sure"] is False),
     ("  another place or topic", lambda item: item["sure"] is False and _far(item["why"])),
+    ("  moved by the readings", lambda item: "better one" in item["why"]),
     ("no sign", lambda item: item["sure"] is None),
 )
 
 
 def _far(why: str) -> bool:
-    return "agrees on the place" not in why and "is long" not in why
+    return not any(words in why for words in ("agrees on the place", "is long", "better one"))
 
 
-def answer(lines: list[dict], request: str, title: str, chosen: list[int]) -> dict:
-    """What the app shows, with lines from 1."""
-    seconds, began = _parse_target_seconds(request), time.time()
-    readings = finder.second_readings(lines, request, seconds, title, chosen)
-    read = time.time()
+def shown(lines, chosen, request: str, seconds, title: str, readings: list) -> dict:
+    """The versions and the sign with these readings, as in the app, with lines from 1."""
     places = tuple(reading.piece for reading in readings if reading.piece)
-    found = []
+    found, moved = [], False
     if chosen or places:
         found = edges.clip_versions(lines, chosen, request, seconds, title, places)
-    sign = (finder.check(found[0], readings) if found else None) or {"sure": None, "why": ""}
+        found, moved = finder.better_first(lines, found, readings, request, seconds, title)
+    sign = finder.check(found[0], readings, moved) if found else None
     return {
         "versions": [[item.lines[0] + 1, item.lines[-1] + 1, item.read] for item in found],
+        "moved": moved,
+        **(sign or {"sure": None, "why": ""}),
+    }
+
+
+def answer(
+    lines: list[dict], request: str, title: str, chosen: list[int], old: dict | None = None
+) -> dict:
+    """What the app shows with both readings, and in "one" what it shows with only the best model."""
+    seconds = _parse_target_seconds(request)
+    readings, times = [], []
+    if old:
+        # The best model is the first one there.
+        readings = [
+            finder.Reading((first - 1, last - 1) if first else None, whole)
+            for first, last, whole in reversed(old["readings"])
+        ]
+    for model in finder.reading_models() if finder.SECOND_READING and not old else []:
+        began = time.time()
+        readings.append(finder.read_again(lines, request, seconds, title, chosen, model))
+        times.append(round(time.time() - began, 1))
+    # The best model first, as in the app.
+    best = readings[-1:]
+    readings = [reading for reading in reversed(readings) if reading]
+    said, real = {}, edges.ask
+
+    def ask(choice, *more, **options) -> dict:
+        # Both ways need the same answer of the model, so it is asked only once.
+        key = choice.low, choice.high, tuple(choice.chosen)
+        if key not in said:
+            said[key] = real(choice, *more, **options)
+        return said[key]
+
+    asked = lines, chosen, request, seconds, title
+    edges.ask = ask
+    try:
+        began = time.time()
+        both = shown(*asked, readings)
+        took = round(time.time() - began, 1)
+        one = None
+        if len(readings) == 2 and all(best):
+            finder.ONE_READING = True
+            one = shown(*asked, best)
+    finally:
+        edges.ask, finder.ONE_READING = real, False
+    return {
+        **both,
+        "one": one,
         "readings": [
             [*([line + 1 for line in item.piece] if item.piece else [0, 0]), item.whole]
             for item in readings
         ],
-        **sign,
-        "took": [round(read - began, 1), round(time.time() - read, 1)],
+        "took": [*times, took],
     }
 
 
 def score(tests: list[dict], answers: dict, lines_of: dict) -> str:
+    text = [part(tests, answers, lines_of)]
+    ones = {name: item["one"] for name, item in answers.items() if item.get("one")}
+    if ones:
+        text += ["", "The same with only one second reading, of the best model:"]
+        text.append(part(tests, ones, lines_of))
+    times = [item["took"] for item in answers.values()]
+    steps = max(map(len, times), default=0)
+    names = ["start and stop"]
+    names = [f"reading {n + 1}" for n in range(steps - 1)] + names
+    whole = [took for took in times if len(took) == steps]
+    middle = [sorted(took[n] for took in whole)[len(whole) // 2] for n in range(steps)]
+    text += ["", "seconds per clip, the middle one: "]
+    text[-1] += ", ".join(f"{name} {time}" for name, time in zip(names, middle, strict=True))
+    return "\n".join(text)
+
+
+def part(tests: list[dict], answers: dict, lines_of: dict) -> str:
     rows, absent = [], []
     for test in tests:
         item = answers.get(key(test))
@@ -89,9 +157,6 @@ def score(tests: list[dict], answers: dict, lines_of: dict) -> str:
         f"not in the video, and no clip: {sum(not item['versions'] for item in absent)}"
         f" of {len(absent)}, but called sure: {sum(bool(item['sure']) for item in absent)}",
     ]
-    times = [item["took"] for item in answers.values()]
-    first, second = (sum(took[n] for took in times) / (len(times) or 1) for n in (0, 1))
-    text.append(f"seconds per clip: second reading {first:.1f}, start and stop {second:.1f}")
     return "\n".join(text)
 
 
@@ -103,11 +168,19 @@ def main() -> None:
     # A Windows console cannot print every title.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     folder = Path(sys.argv[1])
+    old = {}
+    if "--again" in sys.argv:
+        name = Path(sys.argv[sys.argv.index("--again") + 1])
+        old = json.loads(name.read_text(encoding="utf-8"))
+        if name.resolve() == (folder / "versions.json").resolve():
+            raise SystemExit("Give another OUTPUT_FOLDER, or the old answers are lost.")
     tests, results = (
         json.loads(Path(name).read_text(encoding="utf-8-sig")) for name in sys.argv[2:4]
     )
     chosen = {key(item): [line - 1 for line in item.get("lines") or []] for item in results}
     tests = sorted((test for test in tests if key(test) in chosen), key=lambda t: t["project"])
+    if old:
+        tests = [test for test in tests if key(test) in old]
     folder.mkdir(parents=True, exist_ok=True)
     saved = folder / "versions.json"
     answers = json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {}
@@ -122,11 +195,13 @@ def main() -> None:
         if key(test) in answers:
             continue
         title = projects[test["project"]]["name"]
-        made = answer(lines_of[test["project"]], test["request"], title, chosen[key(test)])
+        made = answer(
+            lines_of[test["project"]], test["request"], title, chosen[key(test)], old.get(key(test))
+        )
         answers[key(test)] = made
-        shown = [f"{first}-{last}" for first, last, _ in made["versions"]]
+        places = [f"{first}-{last}" for first, last, _ in made["versions"]]
         print(
-            f"{number} of {len(tests)} | {test['request']}: {shown} sure: {made['sure']}",
+            f"{number} of {len(tests)} | {test['request']}: {places} sure: {made['sure']}",
             flush=True,
         )
         saved.write_text(json.dumps(answers, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A clip moves to another place of the video when both second readings agree on it. The clip of the normal search stays as the second version.
+- `scripts/add_videos.py` adds every video of a folder, for the training or only for the test.
+- `scripts/label_clips.py --test` makes a page where you mark every good start and end of new test videos. The normal page also suggests clips of 1 minute.
+- `SECOND_READING=one`: only the best model reads the transcript again.
+- The training saves its progress with `--keep`, for example on Google Drive, and goes on after a stop.
+- `scripts/versions_test.py` also shows the score with one second reading and the time of each step. `--again` uses saved readings, so a test takes minutes.
+- `scripts/add_model.py` takes out an unused block of the model when Ollama cannot load the file.
+- When Windows blocks the ports that Python needs (error 10013), Relent takes other ones.
+- A clip that you apply and then undo is no longer used as an example for training.
 - Every clip says "Sure" or "Please check". The local models read the whole transcript a second time, and a clip is sure when one of them chooses exactly the same start and end. `SECOND_READING=false` turns it off.
 - The three versions of a clip can come from different places of the video, and a second reading can find a topic that the search missed.
 - Relent remembers which version you picked and which lines you moved, only on your computer. `SAVE_CHOICES=false` turns it off.

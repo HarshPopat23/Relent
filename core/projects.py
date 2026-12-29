@@ -194,6 +194,16 @@ class Store:
                     "UPDATE edits SET undone = ? WHERE number = ?", (int(undo), row["number"])
                 )
                 self._set_timeline(db, project_id, row["before"] if undo else row["after"])
+                # The user took this clip back, or took it again after all.
+                for choice in db.execute(
+                    "SELECT number, details FROM choices WHERE project_id = ?", (project_id,)
+                ).fetchall():
+                    details = json.loads(choice["details"])
+                    if details.get("edit") == row["number"]:
+                        db.execute(
+                            "UPDATE choices SET details = ? WHERE number = ?",
+                            (json.dumps(details | {"undone": undo}), choice["number"]),
+                        )
             db.execute("COMMIT")
         return row["label"] if row else None
 
@@ -203,6 +213,14 @@ class Store:
             " WHERE project_id = ? ORDER BY number DESC",
             (project_id,),
         )
+
+    def last_edit(self, project_id: str) -> int | None:
+        """The number of the newest edit that is not undone."""
+        rows = self._rows(
+            "SELECT MAX(number) AS number FROM edits WHERE project_id = ? AND undone = 0",
+            (project_id,),
+        )
+        return rows[0]["number"]
 
     def save_version(self, project_id: str, name: str, timeline: dict) -> str:
         version_id = uuid4().hex

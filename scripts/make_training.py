@@ -30,6 +30,8 @@ from core.script_generator import _parse_target_seconds
 
 DATABASE = ROOT / "data" / "relent.db"
 OUTPUT = ROOT / "data" / "training"
+# The projects that scripts/add_videos.py added only for the test.
+TEST_VIDEOS = ROOT / "data" / "test_videos.json"
 # So many questions are made from one clip. The model must find it from different places.
 VARIANTS = 4
 # One video of so many is only for checking, never for learning.
@@ -40,9 +42,22 @@ SAME_WORDS = 0.8
 MOST_EXTRA = 1.15
 
 
+def saved_test_videos() -> list[str]:
+    if not TEST_VIDEOS.is_file():
+        return []
+    return json.loads(TEST_VIDEOS.read_text(encoding="utf-8"))
+
+
+def remember_test_video(name: str) -> None:
+    names = saved_test_videos()
+    if name not in names:
+        TEST_VIDEOS.parent.mkdir(parents=True, exist_ok=True)
+        TEST_VIDEOS.write_text(json.dumps([*names, name], indent=1), encoding="utf-8")
+
+
 def test_texts(folder: Path = ROOT) -> dict[str, set[str]]:
-    """{project id: its long sentences} of every video in a tests.json."""
-    names = set()
+    """{project id: its long sentences} of every video for a test."""
+    names = set(saved_test_videos())
     for path in folder.glob("review_*/tests.json"):
         names |= {test["project"] for test in json.loads(path.read_text(encoding="utf-8-sig"))}
     for path in folder.glob("review_*/label_plan.json"):
@@ -83,6 +98,9 @@ def from_choices(store: Store) -> list[dict]:
         picked = said["versions"][said["picked"]]
         # The first version without any change can also mean that nobody looked at it.
         if not said["applied"] or not (said["moved"] or said["picked"]):
+            continue
+        # Older choices have no "undone", so nobody knows if the user kept that clip.
+        if said.get("undone", True):
             continue
         if picked["by"] == "chat" or said["repaired"]:
             continue
