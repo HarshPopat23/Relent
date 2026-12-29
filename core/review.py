@@ -364,6 +364,41 @@ def make_clip_proposal(
     return proposal
 
 
+def clip_with_versions(
+    timeline: dict, revision: int, lines: list[dict], versions: list[dict], title: str
+) -> dict:
+    """The suggestion of a clip that has more versions: [{"lines": [...], "reasons": [...]}]."""
+    made = [
+        {
+            **version,
+            "seconds": round(sum(end - start for start, end in _parts(lines, version["lines"])), 1),
+        }
+        for version in versions
+    ]
+    return choose_version(timeline, lines, {"revision": revision, "title": title, "versions": made})
+
+
+def _parts(lines: list[dict], kept: list[int]) -> list[tuple[float, float]]:
+    return kept_ranges([{**lines[number], "line": number} for number in kept], lines)
+
+
+def choose_version(timeline: dict, lines: list[dict], proposal: dict, number: int = 0) -> dict:
+    """The same suggestion with another version of the clip. Changes to the old one are lost."""
+    versions = proposal.get("versions") or []
+    if not 0 <= number < len(versions):
+        raise EditError("There is no such version.")
+    version = versions[number]
+    made = make_clip_proposal(
+        timeline,
+        proposal["revision"],
+        lines,
+        _parts(lines, version["lines"]),
+        proposal["title"],
+        version["reasons"],
+    )
+    return {**made, "id": proposal.get("id", made["id"]), "versions": versions, "version": number}
+
+
 def is_clip(proposal: dict | None) -> bool:
     """A suggestion for a clip: passages of the video that are kept, and nothing else."""
     changes = (proposal or {}).get("changes") or []
@@ -379,7 +414,7 @@ def repair_clip(
     now = sorted((was | back) - cut)
     if not now:
         raise EditError("This would leave no speech in the clip.")
-    parts = kept_ranges([{**lines[number], "line": number} for number in now], lines)
+    parts = _parts(lines, now)
     reasons = []
     for start, end in parts:
         inside = {n for n in now if start <= (lines[n]["start"] + lines[n]["end"]) / 2 <= end}
@@ -398,7 +433,10 @@ def repair_clip(
     changes = sorted([*made["changes"], *left_out], key=lambda change: change["op"]["in"])
     for number, change in enumerate(changes, 1):
         change |= {"id": number, "label": f"Keep passage {number}"}
-    return {**made, "id": proposal["id"], "reply": proposal["reply"], "changes": changes}
+    same = {
+        name: proposal[name] for name in ("id", "reply", "versions", "version") if name in proposal
+    }
+    return {**made, **same, "changes": changes}
 
 
 def move_edges(

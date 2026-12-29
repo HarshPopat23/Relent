@@ -34,6 +34,8 @@ Set `MEANING_MODEL` to let a model compare every cut with the original words: su
 
 `EDGE_MODEL` is another model on the address of `LLM_BASE_URL` that chooses where a clip starts and stops, for example a larger one in Ollama. Empty means `LLM_MODEL`. `EDGE_MODE=off` uses only simple rules. `scripts/edges_test.py` compares the ways.
 
+"Find with Claude" in the Clip tab needs no setting and no key. It copies the transcript and your request, and you paste them in a chat yourself. `scripts/find_test.py` gives the same text to a local model and counts how often it is right.
+
 "Copy for Claude" needs no setting. It copies the words around every cut. Paste them in a chat with Claude, then paste the answer in Relent. The transcript text goes to that chat, so do not use it for private videos. `scripts/make_clip_test.py` measures how often real clips change the meaning. `scripts/score_clip_test.py` gives the score, for Claude or for any other judge. You can ask Claude before "Apply" (then the repairs change the clip suggestion) or after it.
 
 No model finds every changed meaning. Use "Listen to every cut" before you post: it plays a few seconds around each cut and shows the words that are missing.

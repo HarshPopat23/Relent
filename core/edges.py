@@ -32,6 +32,11 @@ NEEDS_BOTH = 1.4
 # What the answer of the model is worth, next to the rules below.
 VOTE = 3.0
 MAX_CLIPS = 5
+# The user can pick one of these. In a test with 120 clips the best one was good in 51%, and one of
+# three in 68%.
+VERSIONS = 3
+# So many lines must another version be different, at the start and the stop together.
+APART = 3
 # Learned from 65 clips of 11 videos whose good starts and stops were written down by hand.
 RULES = {
     "short_start": -0.33,  # "He did." at the start
@@ -155,30 +160,36 @@ class Choice:
                 found[first, last] = sum(RULES[name] * value for name, value in facts.items())
         return found
 
-    def best(
+    def ranked(
         self,
         first: int | None = None,
         last: int | None = None,
         piece: tuple[int, int] | None = None,
         vote: float = VOTE,
-    ) -> tuple[int, int] | None:
-        """The best piece. first, last and piece are what the model said, and they add points."""
+    ) -> list[tuple[int, int]]:
+        """All pieces, the best first. first, last and piece are what the model said: they add points."""
 
         def points(edges: tuple[int, int]) -> float:
             votes = (edges[0] == first) + (edges[1] == last) + 2 * (edges == piece)
             return self.pieces[edges] + vote * votes
 
-        return max(self.pieces, key=points, default=None)
+        return sorted(self.pieces, key=points, reverse=True)
+
+    def best(self, **said) -> tuple[int, int] | None:
+        return next(iter(self.ranked(**said)), None)
 
     def versions(self) -> list[tuple[int, int]]:
         """The best pieces that are clearly different: another start or another stop."""
-        found: list[tuple[int, int]] = []
-        for edges in sorted(self.pieces, key=self.pieces.get, reverse=True):
-            if all(abs(edges[0] - a) + abs(edges[1] - b) >= 2 for a, b in found):
-                found.append(edges)
-            if len(found) == MAX_CLIPS:
-                break
-        return sorted(found)
+        return sorted(different(self.ranked(), 2)[:MAX_CLIPS])
+
+
+def different(pieces: list[tuple[int, int]], apart: int) -> list[tuple[int, int]]:
+    """Only the pieces that start or stop at another place than every better one."""
+    found: list[tuple[int, int]] = []
+    for first, last in pieces:
+        if all(abs(first - a) + abs(last - b) >= apart for a, b in found):
+            found.append((first, last))
+    return found
 
 
 def _service(model: str) -> Service | None:
@@ -300,27 +311,45 @@ def one_place(
     return max(choices, key=lambda choice: max(choice.pieces.values()), default=None)
 
 
-def clean_edges(
-    segments: list[dict], chosen: list[int], request: str, seconds: float | None, title: str = ""
-) -> tuple[list[int], bool]:
-    """(the lines of the clip with a better start and stop, True when they are one new piece)."""
+def _pieces(
+    segments: list[dict], chosen: list[int], request: str, seconds: float | None, title: str
+) -> list[tuple[int, int]]:
+    """The best places to start and stop, clearly different ones, or [] when the cuts have to stay."""
     choice = one_place(segments, chosen, request, seconds)
     if choice is None:
-        return chosen, False
+        return []
     try:
         said = ask(choice, title)
     except LLMError:
         said = {}
-    first, last = choice.best(**said)
-    return list(range(first, last + 1)), True
+    return different(choice.ranked(**said), APART)
+
+
+def clip_versions(
+    segments: list[dict], chosen: list[int], request: str, seconds: float | None, title: str = ""
+) -> list[tuple[list[int], dict[int, str]]]:
+    """Up to three versions of the clip, the best first: (its lines, {added line: why}).
+
+    The last step before the user sees it. Only one question for the model, for all versions.
+    """
+    pieces = _pieces(segments, chosen, request, seconds, title)
+    if not pieces:
+        return [whole_thoughts(segments, chosen)]
+    found: list[tuple[list[int], dict[int, str]]] = []
+    for first, last in pieces:
+        made = whole_thoughts(segments, list(range(first, last + 1)), PROTECTS)
+        if all(made[0] != lines for lines, _ in found):
+            found.append(made)
+        if len(found) == VERSIONS:
+            break
+    return found
 
 
 def finish_clip(
     segments: list[dict], chosen: list[int], request: str, seconds: float | None, title: str = ""
 ) -> tuple[list[int], dict[int, str]]:
-    """(the final lines of the clip, {added line: why}). The last step before the user sees it."""
-    lines, moved = clean_edges(segments, chosen, request, seconds, title)
-    return whole_thoughts(segments, lines, PROTECTS if moved else None)
+    """(the final lines of the clip, {added line: why}), without the other versions."""
+    return clip_versions(segments, chosen, request, seconds, title)[0]
 
 
 def without_length(request: str) -> str:

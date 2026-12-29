@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Download, Send } from 'lucide-react';
 import ExportDialog from './ExportDialog';
+import FindBox from './FindBox';
 import Markdown from './Markdown';
 import MeaningPanel from './MeaningPanel';
 import ReviewPanel from './ReviewPanel';
@@ -33,6 +34,9 @@ function ClipTab({
   onApplyProposal,
   onDiscardProposal,
   onAskAgain,
+  onChooseVersion,
+  onFindSheet,
+  onFindAnswer,
   meaning,
   projectId,
 }) {
@@ -40,9 +44,10 @@ function ClipTab({
   const [length, setLength] = useState('1 minute');
   const [exportOpen, setExportOpen] = useState(false);
   const exportBtnRef = useRef(null);
+  const request = topic.trim() && `${length} clip about ${topic.trim()}`;
   const submit = (event) => {
     event.preventDefault();
-    if (topic.trim() && !busy) onMake(`${length} clip about ${topic.trim()}`);
+    if (request && !busy) onMake(request);
   };
   const percent = Math.round((job?.progress ?? 0) * 100);
   const waiting = job?.status === 'waiting';
@@ -69,6 +74,7 @@ function ClipTab({
         onApply={onApplyProposal}
         onDiscard={onDiscardProposal}
         onAskAgain={onAskAgain}
+        onChooseVersion={onChooseVersion}
         onCheckMeaning={meaning.onCheck}
         checking={meaning.progress}
         checkNote={meaning.note}
@@ -87,7 +93,7 @@ function ClipTab({
       )}
       <form className="stack" onSubmit={submit}>
         <label htmlFor="topic">What should the clip be about?</label>
-        <textarea id="topic" rows="3" value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="For example: why ice floats on water" />
+        <textarea id="topic" rows="3" value={topic} onChange={(event) => setTopic(event.target.value)} maxLength={400} placeholder="For example: why ice floats on water" />
         <fieldset>
           <legend>Length</legend>
           {LENGTHS.map(([label, value]) => (
@@ -96,6 +102,7 @@ function ClipTab({
         </fieldset>
         <button className="button" disabled={!topic.trim() || busy}>{busy ? 'Working' : 'Make the clip'}</button>
       </form>
+      {hasTimeline && <FindBox request={request} busy={busy} onSheet={onFindSheet} onAnswer={onFindAnswer} />}
       {hasTimeline && (
         <div className="clip-actions">
           <button type="button" className="button quiet" disabled={busy} onClick={onRender}>

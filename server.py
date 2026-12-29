@@ -39,19 +39,20 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import cleanup, judge, meaning, vector_store, vision, voices
-from core.edges import finish_clip
+from core import cleanup, finder, judge, meaning, vector_store, vision, voices
+from core.edges import clip_versions
 from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
 from core.projects import JobCancelled, JobRunner, StaleEdit, Store, now
 from core.rag_engine import TranscriptChat, ask_question
 from core.review import (
     apply_accepted,
+    choose_version,
+    clip_with_versions,
     heard,
     is_clip,
     leftovers,
     line_range,
-    make_clip_proposal,
     make_proposal,
     mark_leftovers,
     move_edges,
@@ -99,6 +100,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
 MAX_PROJECT_NAME = 120
 MAX_FINE_KEYS = 300
+MAX_CLIP_REQUEST = 500
 # One run of the meaning check. The app starts the next one when more places are waiting, so
 # another job does not have to wait for all of them.
 MAX_QUESTIONS = 12
@@ -958,12 +960,7 @@ async def api_project_review_repair(request: Request):
         return JSONResponse({"error": "There is nothing to repair here."}, status_code=422)
     try:
         if clip:
-            made = repair_clip(timeline, lines, proposal, back, cut)
-            model = meaning.service()
-            if model:
-                known = _saved_answers(project)["known"]
-                meaning.check(timeline, lines, made, model, known, ask=0)
-            store.set_proposal(project["id"], made)
+            _save_clip(store, project, repair_clip(timeline, lines, proposal, back, cut))
         else:
             for action, numbers in (("add", back), ("remove", cut)):
                 for first, last in judge.groups(sorted(numbers)):
@@ -978,6 +975,92 @@ async def api_project_review_repair(request: Request):
     except StaleEdit as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+async def _clip_request(request: Request):
+    """(store, project, body, the request of the user, error) for the two routes of the finder."""
+    store, project, err = _load_editable_project(request)
+    if err:
+        return None, None, None, None, err
+    try:
+        body = await request.json()
+        wish = body.get("request")
+    except Exception:
+        body, wish = None, None
+    if not isinstance(wish, str) or not 0 < len(wish.strip()) <= MAX_CLIP_REQUEST:
+        error = JSONResponse({"error": "Say what the clip should be about."}, status_code=422)
+        return None, None, None, None, error
+    if not (project.get("result") or {}).get("segments"):
+        error = JSONResponse({"error": "This project has no transcript."}, status_code=409)
+        return None, None, None, None, error
+    return store, project, body, wish.strip(), None
+
+
+async def api_project_find_sheet(request: Request):
+    """The transcript and the request, to paste in a chat with Claude. Nothing is sent anywhere."""
+    _, project, _, wish, err = await _clip_request(request)
+    if err:
+        return err
+    lines = project["result"]["segments"]
+    return JSONResponse(
+        {"text": finder.sheet(lines, wish, _parse_target_seconds(wish), project["name"])}
+    )
+
+
+async def api_project_find_answer(request: Request):
+    """Make a suggestion from the answer that the user pasted. No model is asked for the choice."""
+    store, project, body, wish, err = await _clip_request(request)
+    if err:
+        return err
+    if project.get("proposal"):
+        return JSONResponse({"error": "A suggestion is already waiting."}, status_code=409)
+    text, lines = body.get("text"), project["result"]["segments"]
+    if not isinstance(text, str) or not text.strip():
+        return JSONResponse({"error": "Paste the answer first."}, status_code=422)
+    try:
+        found = finder.read_answer(text, lines, wish, _parse_target_seconds(wish))
+        if not found:
+            raise finder.FindError("The answer says that the video does not talk about this.")
+        versions = [{"lines": kept, "reasons": ["Found in a chat"]} for kept in found]
+        timeline = project["timeline"]
+        proposal = clip_with_versions(timeline, project["revision"], lines, versions, wish)
+    except (finder.FindError, EditError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    _save_clip(store, project, proposal)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+async def api_project_choose_version(request: Request):
+    """Another version of the clip that waits for "Apply": {"id": ..., "version": 1}."""
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    proposal = project.get("proposal")
+    try:
+        body = await request.json()
+        wanted, number = body.get("id"), body.get("version")
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not proposal or wanted != proposal.get("id"):
+        return JSONResponse({"error": "Suggestion not found."}, status_code=404)
+    if type(number) is not int:
+        return JSONResponse({"error": "Provide the number of the version."}, status_code=422)
+    lines = (project.get("result") or {}).get("segments", [])
+    try:
+        made = choose_version(project["timeline"], lines, proposal, number)
+    except EditError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    _save_clip(store, project, made)
+    return JSONResponse(_timeline_state(store, store.project(project["id"])))
+
+
+def _save_clip(store: Store, project: dict, proposal: dict) -> None:
+    model = meaning.service()
+    if model:
+        # Known answers only. The app asks for a new check when something is waiting.
+        lines, known = project["result"]["segments"], _saved_answers(project)["known"]
+        meaning.check(project["timeline"], lines, proposal, model, known, ask=0)
+    store.set_proposal(project["id"], proposal)
 
 
 async def api_project_patch_proposal(request: Request):
@@ -1643,25 +1726,23 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         report("Finding a good start and stop", 0.7)
         # A clip must start where its thought starts, and stop after its point.
         numbers = {line["start"]: number for number, line in enumerate(segments)}
-        kept, added = finish_clip(
+        found = clip_versions(
             segments,
             [numbers[line["start"]] for line in selected],
             user_request,
             _parse_target_seconds(user_request),
             project["name"],
         )
-        parts = kept_ranges([{**segments[number], "line": number} for number in kept], segments)
-        reasons = [
-            describe_range(start, end, segments, info) + also_kept(start, end, segments, added)
-            for start, end in parts
-        ]
-        proposal = make_clip_proposal(
-            project["timeline"],
-            project["revision"],
-            segments,
-            parts,
-            user_request,
-            reasons=reasons,
+        versions = []
+        for kept, added in found:
+            parts = kept_ranges([{**segments[number], "line": number} for number in kept], segments)
+            reasons = [
+                describe_range(start, end, segments, info) + also_kept(start, end, segments, added)
+                for start, end in parts
+            ]
+            versions.append({"lines": kept, "reasons": reasons})
+        proposal = clip_with_versions(
+            project["timeline"], project["revision"], segments, versions, user_request
         )
         check_meaning(project, proposal, report)
         store.set_proposal(project_id, proposal)
@@ -1984,6 +2065,9 @@ def create_app(
             methods=["POST"],
         ),
         Route("/api/projects/{id}/proposal", api_project_patch_proposal, methods=["PATCH"]),
+        Route("/api/projects/{id}/find-sheet", api_project_find_sheet, methods=["POST"]),
+        Route("/api/projects/{id}/find-answer", api_project_find_answer, methods=["POST"]),
+        Route("/api/projects/{id}/proposal/version", api_project_choose_version, methods=["POST"]),
         Route("/api/projects/{id}/proposal/preview", api_project_preview_proposal, methods=["GET"]),
         Route("/api/projects/{id}/proposal/apply", api_project_apply_proposal, methods=["POST"]),
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),

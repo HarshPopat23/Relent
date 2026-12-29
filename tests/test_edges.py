@@ -32,6 +32,12 @@ def transcript(texts: list[str]) -> list[dict]:
 VIDEO = transcript(STORY)
 
 
+def clean(*asked) -> tuple[list[int], bool]:
+    """(the lines from the best start to the best stop, True when there is a new piece)."""
+    pieces = edges._pieces(*asked, *[""] * (5 - len(asked)))
+    return (list(range(pieces[0][0], pieces[0][1] + 1)), True) if pieces else (asked[1], False)
+
+
 @pytest.fixture
 def model(monkeypatch):
     """The answers of the model, one after another. A question is kept in the list "asked"."""
@@ -52,7 +58,7 @@ def model(monkeypatch):
 def test_the_model_moves_the_start_and_the_stop(model):
     asked, answers = model
     answers.append({"point": "work", "first": 3, "last": 7})
-    lines, moved = edges.clean_edges(VIDEO, [1, 2, 3, 4, 5], WISH, 25, "My phone")
+    lines, moved = clean(VIDEO, [1, 2, 3, 4, 5], WISH, 25, "My phone")
     assert (lines, moved) == ([2, 3, 4, 5, 6], True)
     question = asked[0][0]
     assert "[3] " in question and "about 25 seconds" in question and "My phone" in question
@@ -63,7 +69,7 @@ def test_the_model_moves_the_start_and_the_stop(model):
 def test_the_model_can_only_choose_safe_lines(model):
     asked, answers = model
     answers.append({"point": "", "first": 3, "last": 10})
-    lines, _ = edges.clean_edges(VIDEO, [2, 3, 4, 5], WISH, 25)
+    lines, _ = clean(VIDEO, [2, 3, 4, 5], WISH, 25)
     allowed = asked[0][1]["json_schema"]["properties"]["last"]["enum"]
     assert 10 not in allowed and lines[-1] != 9 and lines[0] == 2
 
@@ -71,7 +77,7 @@ def test_the_model_can_only_choose_safe_lines(model):
 @pytest.mark.parametrize("answer", [LLMError("no"), {"first": "x"}, {"first": 7, "last": 3}, []])
 def test_without_a_good_answer_the_rules_decide(model, answer):
     model[1].append(answer)
-    lines, moved = edges.clean_edges(VIDEO, [2, 3, 4, 5], WISH, 25)
+    lines, moved = clean(VIDEO, [2, 3, 4, 5], WISH, 25)
     assert moved and 5 in lines and lines == list(range(lines[0], lines[-1] + 1))
 
 
@@ -90,15 +96,15 @@ def test_two_questions_and_whole_clips(model, monkeypatch):
 
 def test_a_long_clip_or_one_without_a_length_stays_the_same(model):
     for seconds in (None, 300):
-        assert edges.clean_edges(VIDEO, [2, 3], WISH, seconds) == ([2, 3], False)
-    assert edges.clean_edges(VIDEO, [], WISH, 25) == ([], False) and not model[0]
+        assert clean(VIDEO, [2, 3], WISH, seconds) == ([2, 3], False)
+    assert clean(VIDEO, [], WISH, 25) == ([], False) and not model[0]
 
 
 def test_a_second_place_goes_when_the_request_has_one_topic(model):
     model[1].append({"point": "", "first": 3, "last": 7})
-    assert edges.clean_edges(VIDEO, [3, 4, 5, 10], WISH, 25)[0] == [2, 3, 4, 5, 6]
+    assert clean(VIDEO, [3, 4, 5, 10], WISH, 25)[0] == [2, 3, 4, 5, 6]
     two = "the phone in the kitchen and her garden with nine trees, 25 seconds"
-    assert edges.clean_edges(VIDEO, [3, 4, 5, 10], two, 25) == ([3, 4, 5, 10], False)
+    assert clean(VIDEO, [3, 4, 5, 10], two, 25) == ([3, 4, 5, 10], False)
 
 
 def test_a_clip_does_not_stop_before_the_question_if_it_is_true():
@@ -118,6 +124,18 @@ def test_after_the_new_edges_only_lines_that_protect_the_meaning_are_added():
 def test_finish_clip_does_both_steps(model):
     model[1].append({"point": "", "first": 3, "last": 7})
     assert edges.finish_clip(VIDEO, [3, 4, 5], WISH, 25) == ([2, 3, 4, 5, 6], {})
+
+
+def test_other_versions_need_no_other_question(model):
+    asked, answers = model
+    answers.append({"point": "work", "first": 3, "last": 7})
+    versions = [lines for lines, _ in edges.clip_versions(VIDEO, [3, 4, 5], WISH, 25)]
+    assert versions[0] == [2, 3, 4, 5, 6] and len(versions) == edges.VERSIONS and len(asked) == 1
+    for number, lines in enumerate(versions):
+        for other in versions[:number]:
+            assert abs(lines[0] - other[0]) + abs(lines[-1] - other[-1]) >= edges.APART
+    # A clip that keeps its cuts has only one version.
+    assert len(edges.clip_versions(VIDEO, [2, 3], WISH, None)) == 1
 
 
 def _edit() -> Edit:

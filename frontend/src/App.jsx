@@ -730,6 +730,29 @@ export default function App() {
     setPreviewTimeline(null);
   };
 
+  const findAnswer = async (request, text) => {
+    const id = resultRef.current?.id;
+    const data = await postJson(`/api/projects/${encodeURIComponent(id)}/find-answer`, { request, text });
+    if (resultRef.current?.id !== id) return;
+    setAppliedBanner(false);
+    setErrorTab('clip');
+    setClip((old) => ({ ...old, error: '' }));
+    setProposalSeconds(null);
+    setPreviewTimeline(null);
+    applyTimelineState(data);
+  };
+
+  const chooseVersion = async (version) => {
+    listenEnd.current = null;
+    await enqueueEdit((current) => fetch(`/api/projects/${encodeURIComponent(current.id)}/proposal/version`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: current.proposal?.id, version }),
+    }));
+    setProposalSeconds(null);
+    setPreviewTimeline(null);
+  };
+
   const renderVideo = async (anyway = false) => {
     if (!result?.id) return;
     setRenderBlocked(false);
@@ -887,6 +910,9 @@ export default function App() {
                 onApplyProposal: applyProposal,
                 onDiscardProposal: discardProposal,
                 onAskAgain: askAgain,
+                onChooseVersion: chooseVersion,
+                onFindSheet: (request) => postJson(`/api/projects/${encodeURIComponent(result.id)}/find-sheet`, { request }),
+                onFindAnswer: findAnswer,
               }}
               edit={{
                 busy: clip.busy,

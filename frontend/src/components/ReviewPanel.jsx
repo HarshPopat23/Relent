@@ -6,6 +6,7 @@ import { leftoverText } from '../leftovers';
 import JudgeBox from './JudgeBox';
 import JudgeFinding from './JudgeFinding';
 import MeaningStatus from './MeaningStatus';
+import VersionPicker from './VersionPicker';
 
 function sentenceRange(change, segments, kept) {
   const isRemoval = change.op?.type === 'remove' || ((change.removed?.length ?? 0) > 0 && !(change.added?.length ?? 0));
@@ -74,6 +75,7 @@ export default function ReviewPanel({
   onApply,
   onDiscard,
   onAskAgain,
+  onChooseVersion,
   onCheckMeaning,
   checking,
   checkNote,
@@ -149,6 +151,17 @@ export default function ReviewPanel({
             Ask again
           </button>
         </div>
+      )}
+
+      {isClip && !stale && onChooseVersion && proposal.versions?.length > 1 && (
+        <VersionPicker
+          versions={proposal.versions}
+          chosen={proposal.version}
+          segments={segments}
+          busy={busy}
+          onChoose={onChooseVersion}
+          onListen={onListen}
+        />
       )}
 
       {anyWarning && (

@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A clip shows up to three versions with another start or stop. One click takes another one, without a new question for the AI model.
+- "Find with Claude" in the Clip tab: copy the transcript and your request, paste them in a chat with Claude, and paste the answer back. Relent sends nothing by itself.
+- `scripts/find_test.py` tests a local model that reads the whole transcript, and `scripts/edge_label.py` makes a page where a person hears clips and judges their start and end.
 - A clip starts where its thought starts and stops after its point: a local model reads the lines around the clip and chooses both, and simple rules keep it safe. `EDGE_MODEL` and `EDGE_MODE` choose how.
 - A clip about one topic is one piece of the video, and stays close to the length that was asked.
 - Before "nothing found", the model reads the closest passages again.
