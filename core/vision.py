@@ -215,8 +215,13 @@ def _best_place(found: list[tuple[float, float]], width: float) -> float:
     return near[len(near) // 2]
 
 
-def _pictures(video_path: str, start: float, rate: Fraction, frames: int, view: str, size):
-    """Yield small pictures of one piece, straight from FFmpeg."""
+def _pictures(
+    video_path: str, start: float, rate: Fraction, frames: int, view: str, size, tiny=None
+):
+    """Yield small pictures of one piece, straight from FFmpeg.
+
+    tiny: a list. At the end it has every frame of the piece, 32 x 18, from the same reading.
+    """
     import numpy
 
     width, height = size
@@ -226,10 +231,17 @@ def _pictures(video_path: str, start: float, rate: Fraction, frames: int, view: 
     while way is not None:
         command = [ffmpeg_path(), "-v", "error", "-nostdin", "-ss", f"{start:.6f}", *way]
         command += ["-i", video_path, "-an"]
-        command += ["-vf", f"fps={rate}:start_time=0,trim=end_frame={frames},{view}"]
-        command += ["-fps_mode", "passthrough", "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
+        cut = f"fps={rate}:start_time=0,trim=end_frame={frames}"
+        raw = ["-fps_mode", "passthrough", "-pix_fmt", "bgr24", "-f", "rawvideo"]
         count = 0
-        with tempfile.TemporaryFile() as log:
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as log:
+            every = Path(folder) / "tiny.raw"
+            if tiny is None:
+                command += ["-vf", f"{cut},{view}", *raw, "-"]
+            else:
+                both = f"[0:v:0]{cut},split[a][b];[a]{view}[big];[b]scale=32:18[tiny]"
+                command += ["-filter_complex", both, "-map", "[big]", *raw, "-"]
+                command += ["-map", "[tiny]", *raw, str(every)]
             with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log) as process:
                 while len(data := process.stdout.read(size_in_bytes)) == size_in_bytes:
                     count += 1
@@ -239,6 +251,10 @@ def _pictures(video_path: str, start: float, rate: Fraction, frames: int, view: 
                         yield numpy.frombuffer(data, numpy.uint8).reshape(height, width, 3)
             log.seek(0)
             broken = cannot_read(log.read().decode("utf-8", "replace"))
+            if tiny is not None and every.is_file():
+                data = numpy.fromfile(every, numpy.uint8)
+                whole = len(data) // (32 * 18 * 3)
+                tiny[:] = data[: whole * 32 * 18 * 3].reshape(whole, 18, 32, 3)
         try:
             way = ways.send(process.returncode == 0 and count > 0 and not broken)
         except StopIteration:
@@ -360,8 +376,70 @@ MAP_WIDTH, MAP_HEIGHT = 64, 36
 LOOK_WIDTH = 800
 
 
-def _maps(picture) -> tuple:
-    """Two small maps of one picture, 0 to 255: how light it is, and how many edges it has."""
+def _text(grey) -> list[tuple[int, int, int, int]]:
+    """Left, top, right and bottom of lines of text: a sign, a slide, a name title or a logo.
+
+    Letters are thin and stand close together, dark on light or light on dark. This does not read
+    the text. It only has to know that something is written there.
+    """
+    import cv2
+    import numpy
+
+    found = _text_lines(grey)
+    height, width = grey.shape
+    for angle in (-14, 14):
+        # A sheet in a hand is often not straight.
+        turn = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1)
+        edge = cv2.BORDER_REPLICATE
+        lines = _text_lines(cv2.warpAffine(grey, turn, (width, height), borderMode=edge))
+        if len(lines) < max(3, len(found) + 2):
+            continue
+        back = cv2.invertAffineTransform(turn)
+        for left, top, right, bottom in lines:
+            # In short pieces, so that the straight boxes stay close to the tilted line.
+            pieces = max(1, round((right - left) / 24))
+            for piece in range(pieces):
+                x0 = left + (right - left) * piece / pieces
+                x1 = left + (right - left) * (piece + 1) / pieces
+                corners = numpy.array([(x, y, 1) for x in (x0, x1) for y in (top, bottom)])
+                xs, ys = back @ corners.T
+                box = xs.min(), ys.min(), xs.max(), ys.max()
+                found.append(tuple(int(value) for value in box))
+    return [
+        (max(0, left), max(0, top), min(width, right), min(height, bottom))
+        for left, top, right, bottom in found
+        if right > 0 and bottom > 0 and left < width and top < height
+    ]
+
+
+def _text_lines(grey) -> list[tuple[int, int, int, int]]:
+    import cv2
+    import numpy
+
+    letter = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    line = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 1))
+    # Letters on something dark differ less from it than letters on something light.
+    around = cv2.blur(grey, (25, 25)).astype(numpy.float32)
+    least = numpy.minimum(24 + 0.5 * around, 38)
+    found = []
+    for way in (cv2.MORPH_BLACKHAT, cv2.MORPH_TOPHAT):
+        ink = (cv2.morphologyEx(grey, way, letter) > least).astype(numpy.uint8)
+        joined = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, line)
+        _, _, parts, _ = cv2.connectedComponentsWithStats(joined, connectivity=4)
+        for left, top, wide, high, _ in parts[1:]:
+            if not 5 <= high <= 45 or wide < max(24, 2.2 * high):
+                continue
+            part = ink[top : top + high, left : left + wide]
+            middle = part[high // 4 : max(high // 4 + 1, 3 * high // 4)].astype(int)
+            # How often ink starts or stops, for each piece as wide as the line is high.
+            strokes = numpy.abs(numpy.diff(middle, axis=1)).sum(axis=1).mean() * high / wide
+            if 0.15 < part.mean() < 0.75 and strokes > 1.6:
+                found.append((int(left), int(top), int(left + wide), int(top + high)))
+    return found
+
+
+def _maps(picture, faces=()) -> tuple:
+    """Three small maps of one picture, 0 to 255: how light it is, its edges, and its text."""
     import cv2
     import numpy
 
@@ -372,13 +450,25 @@ def _maps(picture) -> tuple:
     small = (MAP_WIDTH, MAP_HEIGHT)
     light = cv2.resize(grey, small, interpolation=cv2.INTER_AREA)
     busy = cv2.resize(edges, small, interpolation=cv2.INTER_AREA)
-    return light, numpy.clip(busy, 0, 255).astype(numpy.uint8)
+    text = numpy.zeros(grey.shape, numpy.uint8)
+    for x0, y0, x1, y1 in _text(grey):
+        middle = (x0 + x1) / 2, (y0 + y1) / 2
+        if any(f[0] <= middle[0] <= f[2] and f[1] <= middle[1] <= f[3] for f in faces):
+            # Eyebrows are not letters.
+            continue
+        # Some air around it, so the lines of one sign become one area.
+        air = round(0.7 * (y1 - y0)) + 2
+        text[max(0, y0 - air) : y1 + air, max(0, x0 - air) : x1 + air] = 255
+    written = cv2.resize(text, small, interpolation=cv2.INTER_AREA)
+    return light, numpy.clip(busy, 0, 255).astype(numpy.uint8), written
 
 
 def look_at_pieces(
     video_path: str, timeline: dict, known: dict | None = None, report=None
 ) -> dict[int, dict]:
     """Faces and maps of the whole picture, three times a second, by frame of the video.
+
+    "cut" is the first frame of a new camera shot since the picture before it, or -1.
 
     The same frames count for every edit and every shape. So with the pictures that are known from
     before, only new parts of the video are read.
@@ -406,17 +496,29 @@ def look_at_pieces(
     total, done = sum((last - first) // every + 1 for first, last in missing), 0
     for first, last in missing:
         start = max(0.0, float((first - Fraction(1, 4)) / rate))
-        pictures = _pictures(video_path, start, rate, last - first + 1, view, size)
+        tiny: list = []
+        pictures = _pictures(video_path, start, rate, last - first + 1, view, size, tiny)
         for index, picture in enumerate(pictures):
             if report and done % 15 == 0:
                 report("Finding a place for the captions", 0.05 + 0.3 * done / total)
             done += 1
-            light, busy = _maps(picture)
+            here = _faces(picture)
+            light, busy, text = _maps(picture, here)
             faces = [
                 (left / size[0], top / size[1], right / size[0], bottom / size[1])
-                for left, top, right, bottom in _faces(picture)
+                for left, top, right, bottom in here
             ]
-            found[first + index * every] = {"faces": faces, "light": light, "busy": busy}
+            found[first + index * every] = {
+                "faces": faces,
+                "light": light,
+                "busy": busy,
+                "text": text,
+                "cut": -1,
+            }
+        for edge in _shot_edges(tiny, rate)[1:]:
+            after = first + -(-edge // every) * every
+            if after in found:
+                found[after]["cut"] = first + edge
     return found
 
 
@@ -429,10 +531,23 @@ def _part_of_map(values, left: float, top: float, right: float, bottom: float):
     return cv2.resize(values[y0:y1, x0:x1], (32, 32), interpolation=cv2.INTER_AREA)
 
 
+def _other(one: dict, after: dict) -> bool:
+    """True when two pictures do not show the same scene."""
+    import numpy
+
+    first, second = one["light"].astype(float).ravel(), after["light"].astype(float).ravel()
+    spread = max(1.0, first.std() * second.std())
+    alike = ((first - first.mean()) * (second - second.mean())).mean() / spread
+    return bool(alike < 0.6 and numpy.abs(first - second).mean() > 12)
+
+
 def seen_in_edit(
     timeline: dict, looks: dict[int, dict], boxes: list[list[tuple[int, tuple]]]
 ) -> list[dict]:
     """What the viewer sees in the finished edit: the second, the faces and the maps.
+
+    "new" is the second at which this picture became another one: another camera, another place of
+    a vertical crop, or a cut to another scene. None when it is still the same one.
 
     boxes: for each piece, (first frame in the piece, (left, top, right, bottom) of the crop).
     """
@@ -441,6 +556,10 @@ def seen_in_edit(
     found, position = [], 0
     for clip, steps in zip(timeline["clips"], boxes, strict=True):
         first = -(-clip["in"] // every) * every
+        moves = [
+            frame for (_, box), (frame, new) in zip(steps, steps[1:], strict=False) if box != new
+        ]
+        before = clip["in"]
         for number in range(first, max(clip["out"], first + 1), every):
             one = looks.get(number)
             if one is None:
@@ -460,13 +579,18 @@ def seen_in_edit(
                 faces.append(
                     ((x0 - left) / wide, (y0 - top) / high, (x1 - left) / wide, (y1 - top) / high)
                 )
-            found.append(
-                {
-                    "at": float((position + max(0, inside)) / rate),
-                    "faces": faces,
-                    "light": _part_of_map(one["light"], left, top, right, bottom),
-                    "busy": _part_of_map(one["busy"], left, top, right, bottom),
-                }
-            )
+            maps = {
+                name: _part_of_map(one[name], left, top, right, bottom)
+                for name in ("light", "busy", "text")
+            }
+            changes = [clip["in"] + move for move in moves if before < clip["in"] + move <= number]
+            if clip["in"] < one["cut"] < clip["out"]:
+                changes.append(one["cut"])
+            new = float((position + max(changes) - clip["in"]) / rate) if changes else None
+            if number == first and found and new is None and _other(found[-1], maps):
+                new = float(position / rate)
+            at = float((position + max(0, inside)) / rate)
+            found.append({"at": at, "faces": faces, **maps, "new": new})
+            before = number
         position += clip["out"] - clip["in"]
     return found

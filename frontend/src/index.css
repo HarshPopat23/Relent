@@ -191,6 +191,7 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 .caption-layer { position: absolute; inset: 0; pointer-events: none; }
 .caption-layer text { font-family: 'Relent Captions', sans-serif; font-weight: 600; font-kerning: none; font-variant-ligatures: none; fill: #fff; transform-box: fill-box; transform-origin: center; animation: caption-word .13s ease-out; }
 .caption-layer text.is-dark { fill: #171a1e; }
+.caption-layer text.is-still { animation: none; }
 @keyframes caption-word { from { opacity: 0; transform: scale(.86); } }
 @media (prefers-reduced-motion: reduce) { .caption-layer text { animation: none; } }
 .caption-dialog { width: min(100% - 2rem, 40rem); max-height: calc(100svh - 2rem); overflow-y: auto; }

@@ -43,6 +43,9 @@ def _seen(face, seconds=12, light=20):
             "at": n / 3,
             "faces": [face] if face else [],
             "light": numpy.full((32, 32), light, "uint8"),
+            "busy": numpy.zeros((32, 32), "uint8"),
+            "text": numpy.zeros((32, 32), "uint8"),
+            "new": None,
         }
         for n in range(int(seconds * 3))
     ]
@@ -172,16 +175,95 @@ def test_a_very_long_word_still_fits():
         assert 0 <= box[0] and box[2] <= 1080
 
 
-def test_words_leave_before_the_next_camera():
-    seen = _seen((0.36, 0.24, 0.64, 0.42), 4)
-    noise = numpy.random.default_rng(1)
-    first, second = noise.integers(0, 255, (2, 32, 32), "uint8")
+def _changes(seen, at, **new):
+    """The same pictures, but another camera from this second on."""
+    first = True
     for one in seen:
-        one["light"] = first if one["at"] < 1.5 else second
+        if one["at"] >= at:
+            one.update(new, new=at if first else None)
+            first = False
+    return seen
+
+
+def test_words_that_were_read_leave_before_the_next_camera():
+    seen = _changes(_seen((0.36, 0.24, 0.64, 0.42), 4), 2.2)
     found = [{"words": captions.tidy([{"start": 0.2, "end": 0.9, "text": "Hello", "line": 0}])}]
     found[0] |= {"start": 0.2, "end": 2.5}
     placed = captions.place(found, seen, 1080, 1920)
-    assert 0.9 <= placed[0]["until"] <= 1.5
+    assert [word["until"] for word in placed] == [pytest.approx(2.19)]
+
+
+@pytest.mark.parametrize("at", [0.5, 1.0, 1.7, 2.0, 2.3, 2.5])
+def test_no_word_keeps_its_place_on_a_face_of_the_next_camera(at):
+    """At every moment after the change, also when the phrase ends very soon."""
+    left, right = (0.1, 0.2, 0.4, 0.8), (0.6, 0.2, 0.9, 0.8)
+    seen = _changes(_seen(left, 4), at, faces=[right])
+    line = _line("called Trust the Man right now", 0.1, 0.35)
+    found = [{"words": captions.tidy(output_words(_timeline(), [line])), "start": 0.1, "end": 2.6}]
+    placed = captions.place(found, seen, 1920, 1080)
+    assert {word["text"] for word in placed} == {word["text"] for word in found[0]["words"]}
+    for word, (x0, y0, x1, y1) in zip(placed, _boxes(placed), strict=True):
+        assert word["until"] < at or word["start"] >= at - 0.011
+        face = left if word["until"] < at else right
+        assert x1 < face[0] * 1920 or x0 > face[2] * 1920 or y1 < 216 or y0 > 864
+
+
+def test_words_get_a_new_place_when_the_camera_changes():
+    left, right = (0.1, 0.2, 0.4, 0.8), (0.6, 0.2, 0.9, 0.8)
+    seen = _changes(_seen(left, 4), 1.0, faces=[right])
+    line = _line("called Trust the Man right now", 0.1, 0.35)
+    found = [{"words": captions.tidy(output_words(_timeline(), [line])), "start": 0.1, "end": 2.6}]
+    placed = captions.place(found, seen, 1920, 1080)
+    before = [word for word in placed if word["until"] <= 1.0]
+    after = [word for word in placed if word["until"] > 1.0]
+    assert len(before) == 3 and len(after) == 6
+    for words, face in ((before, left), (after, right)):
+        for x0, y0, x1, y1 in _boxes(words):
+            assert x1 < face[0] * 1920 or x0 > face[2] * 1920 or y1 < 216 or y0 > 864
+    # A word that was there already does not come in again.
+    assert [word["still"] for word in after] == [True] * 3 + [False] * 3
+    assert all(word["start"] >= 0.98 for word in after)
+
+
+def test_words_stay_where_they_are_when_the_new_place_is_as_good():
+    seen = _changes(_seen((0.36, 0.24, 0.64, 0.42), 4), 1.0)
+    line = _line("called Trust the Man right now", 0.1, 0.35)
+    found = [{"words": captions.tidy(output_words(_timeline(), [line])), "start": 0.1, "end": 2.6}]
+    placed = captions.place(found, seen, 1080, 1920)
+    spots = {}
+    for word in placed:
+        spots.setdefault(word["text"], set()).add((word["x"], word["y"], word["size"]))
+    assert all(len(places) == 1 for places in spots.values())
+
+
+@pytest.mark.parametrize(
+    "text, together",
+    [
+        ("what is Daniel Radcliffe up to these days", ["up to these days", "Daniel Radcliffe"]),
+        ("I shot a movie over the summer called Trust the Man", ["over the summer"]),
+        ("and we talked with Barack Obama about it", ["Barack Obama"]),
+    ],
+)
+def test_phrases_end_at_a_good_place(text, together):
+    words = output_words(_timeline(), [_line(text, step=0.36)])
+    parts = [" ".join(w["text"] for w in one["words"]) for one in captions.phrases(words)]
+    assert " ".join(parts) == text
+    for group in together:
+        assert any(group in part for part in parts), parts
+
+
+def test_rows_that_follow_each_other_start_at_the_same_place():
+    line = _line("I shot a movie over the summer")
+    words = captions.phrases(output_words(_timeline(), [line]))[0]["words"]
+    for turn in (0, 1):
+        block = captions._block(words, 95, 189, 400, turn)
+        big = max(word["size"] for word in block["words"])
+        rows = {}
+        for word in block["words"]:
+            if word["size"] < big:
+                rows.setdefault(word["y"], []).append(word["x"])
+        starts = [min(row) for row in rows.values()]
+        assert len(starts) > 1 and max(starts) - min(starts) < 1
 
 
 def test_words_that_look_like_commands_are_only_text(tmp_path):
@@ -268,13 +350,15 @@ def test_a_stack_has_one_straight_side():
         assert max(edges) - min(edges) < 1
 
 
-def _picture_with(busy, light, faces=(), seconds=4):
+def _picture_with(busy, light, faces=(), seconds=4, text=None):
     return [
         {
             "at": n / 3,
             "faces": list(faces),
             "light": light.astype("uint8"),
             "busy": busy.astype("uint8"),
+            "text": (busy * 0 if text is None else text).astype("uint8"),
+            "new": None,
         }
         for n in range(seconds * 3)
     ]
@@ -288,6 +372,57 @@ def test_words_do_not_cover_a_chart():
     assert max(box[3] for box in _boxes(placed)) <= 20 / 32 * 720
     # White letters cannot be read on a white slide.
     assert all(word["dark"] for word in placed)
+
+
+def test_words_do_not_cover_a_sign_in_the_hands():
+    """A person is in the picture, and a sheet with text under the face."""
+    nothing, light = numpy.zeros((32, 32)), numpy.full((32, 32), 240)
+    text = nothing.copy()
+    text[17:26, 4:18] = 255
+    seen = _picture_with(nothing, light, [(0.45, 0.2, 0.6, 0.45)], text=text)
+    found = captions.phrases(output_words(_timeline(), [_line("I shot a movie over the summer")]))
+    for word, box in zip(
+        placed := captions.place(found, seen, 1920, 1080), _boxes(placed), strict=True
+    ):
+        inside = (
+            box[0] < 18 * 60 and box[2] > 4 * 60 and box[1] < 26 * 33.75 and box[3] > 17 * 33.75
+        )
+        assert not inside, word["text"]
+        # The wall is white, so the letters are dark and need no shadow.
+        assert word["dark"]
+
+
+def test_white_words_on_a_dark_jacket():
+    nothing, light = numpy.zeros((32, 32)), numpy.full((32, 32), 240)
+    light[16:] = 30
+    seen = _picture_with(nothing, light, [(0.05, 0.1, 0.95, 0.5)])
+    found = captions.phrases(output_words(_timeline(), [_line("Thank you for asking")]))
+    placed = captions.place(found, seen, 1080, 1920)
+    assert not any(word["dark"] for word in placed)
+    assert min(box[1] for box in _boxes(placed)) >= 0.5 * 1920
+
+
+@pytest.mark.parametrize("angle", [0, 13])
+def test_text_in_the_picture_is_found(angle):
+    import cv2
+    from PIL import Image, ImageDraw
+
+    drawn = Image.new("L", (640, 360), 235)
+    for row in range(4):
+        spot = (180, 110 + 32 * row)
+        ImageDraw.Draw(drawn).text(spot, "what is he up to", 60, captions._font(20))
+    picture = numpy.array(drawn)
+    turn = cv2.getRotationMatrix2D((320, 180), angle, 1)
+    picture = cv2.warpAffine(picture, turn, (640, 360), borderValue=235)
+    found = numpy.zeros((360, 640), bool)
+    for left, top, right, bottom in vision._text(picture):
+        found[top:bottom, left:right] = True
+    ink = picture < 150
+    assert found[ink].mean() > 0.6
+    assert found[:60].sum() == 0
+    # A plain wall with a soft shadow has no text.
+    wall = numpy.tile(numpy.linspace(90, 240, 640), (360, 1)).astype("uint8")
+    assert vision._text(wall) == []
 
 
 def test_a_crowd_does_not_make_the_words_small():
@@ -403,7 +538,7 @@ def test_pictures_are_read_once_and_seen_as_the_viewer_sees_them(grey_video, mon
     looks = vision.look_at_pieces(grey_video, timeline)
     assert set(looks) == {*range(0, 50, 8), *range(104, 150, 8)}
     pictures = vision._pictures
-    monkeypatch.setattr(vision, "_pictures", lambda *a: pytest.fail("read again"))
+    monkeypatch.setattr(vision, "_pictures", lambda *a, **k: pytest.fail("read again"))
     assert len(vision.look_at_pieces(grey_video, timeline, looks)) == len(looks)
     monkeypatch.setattr(vision, "_pictures", pictures)
     assert 72 in vision.look_at_pieces(grey_video, _timeline(6.0), looks)

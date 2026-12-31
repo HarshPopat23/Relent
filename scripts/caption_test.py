@@ -4,7 +4,8 @@
     python scripts/caption_test.py review_58 --project "part of the name" --start 60 --seconds 10
 
 It makes a wide and a vertical video and writes captions.json: the time of each render, every word
-with its place, and how often a word stands over a face. Your project does not change.
+with its place, and how often a word stands over a face or over text in the picture, for example a
+sign. Your project does not change.
 """
 
 import argparse
@@ -45,6 +46,24 @@ def over_faces(words: list[dict], seen: list[dict], width: int, height: int) -> 
             part += max(0, wide) * max(0, high) / ((right - left) * (bottom - top))
         checked, covered, most = checked + 1, covered + int(part > 0.02), max(most, float(part))
     return {"pictures": checked, "word_over_face": covered, "most_percent": round(most * 100, 1)}
+
+
+def over_text(words: list[dict], seen: list[dict], width: int, height: int) -> int:
+    """In how many checked pictures a word stands on something that is written there."""
+    covered = 0
+    for one in seen:
+        rows, columns = one["text"].shape
+        for word in words:
+            if not word["start"] <= one["at"] < word["until"]:
+                continue
+            top = max(0, int((word["y"] - 0.73 * word["size"]) / height * rows))
+            bottom = max(top + 1, int(word["y"] / height * rows) + 1)
+            left = max(0, int(word["x"] / width * columns))
+            right = max(left + 1, int((word["x"] + word["width"]) / width * columns) + 1)
+            if float(one["text"][top:bottom, left:right].mean()) > 0.2 * 255:
+                covered += 1
+                break
+    return covered
 
 
 def main() -> None:
@@ -110,9 +129,12 @@ def main() -> None:
             if style == "big_small":
                 words, seen, width, height = plans[-1]
                 entry |= over_faces(words, seen, width, height)
+                entry["word_over_text"] = over_text(words, seen, width, height)
                 keys = ("text", "start", "until", "x", "y", "size")
                 entry["words"] = [
-                    {k: w[k] if k == "text" else round(float(w[k]), 2) for k in keys} for w in words
+                    {k: w[k] if k == "text" else round(float(w[k]), 2) for k in keys}
+                    | {"dark": bool(w["dark"])}
+                    for w in words
                 ]
             report[f"{name}_{style}"] = entry
             print(target, {key: value for key, value in entry.items() if key != "words"})

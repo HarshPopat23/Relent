@@ -49,7 +49,7 @@ export default function CaptionLayer({ video, timeline, plan, picture }) {
           return (
             <text
               key={`${index}-${word.start}`}
-              className={word.dark ? 'is-dark' : undefined}
+              className={[word.dark && 'is-dark', word.still && 'is-still'].filter(Boolean).join(' ') || undefined}
               x={word.x}
               y={word.y}
               fontSize={word.size}

@@ -14,7 +14,7 @@ from core import vision
 from core.video_clipper import plan_captions
 
 # A higher number makes all plans new, for example after a change in core/captions.py.
-VERSION = 1
+VERSION = 2
 
 
 def needed(timeline: dict) -> bool:
@@ -72,10 +72,17 @@ def read_looks(folder: Path, video_path: str, rate: str) -> dict[int, dict]:
                 return {}
             faces, first, found = data["faces"].tolist(), 0, {}
             rows = zip(data["frames"].tolist(), data["counts"].tolist(), strict=True)
-            light, busy = data["light"], data["busy"]
+            light, busy, text = data["light"], data["busy"], data["text"]
+            cuts = data["cuts"].tolist()
             for number, (frame, count) in enumerate(rows):
                 here = [tuple(face) for face in faces[first : first + count]]
-                found[frame] = {"faces": here, "light": light[number], "busy": busy[number]}
+                found[frame] = {
+                    "faces": here,
+                    "light": light[number],
+                    "busy": busy[number],
+                    "text": text[number],
+                    "cut": cuts[number],
+                }
                 first += count
             return found
     except Exception:
@@ -98,8 +105,10 @@ def write_looks(folder: Path, video_path: str, rate: str, looks: dict[int, dict]
         frames=numpy.array(frames),
         counts=numpy.array([len(looks[frame]["faces"]) for frame in frames]),
         faces=numpy.array(faces, dtype=float).reshape(-1, 4),
+        cuts=numpy.array([looks[frame]["cut"] for frame in frames]),
         light=numpy.stack([looks[frame]["light"] for frame in frames]),
         busy=numpy.stack([looks[frame]["busy"] for frame in frames]),
+        text=numpy.stack([looks[frame]["text"] for frame in frames]),
     )
     os.replace(new, folder / "looks.npz")
 
@@ -124,7 +133,7 @@ def make(folder: Path, video_path: str, timeline: dict, lines: list[dict], repor
         # Also when the user cancels: what was read does not have to be read again.
         if len(looks) > before:
             write_looks(folder, video_path, timeline["rate"], looks)
-    keys = ("text", "start", "until", "x", "y", "width", "size", "light", "dark")
+    keys = ("text", "start", "until", "x", "y", "width", "size", "light", "dark", "still")
     words = [{key: _plain(word[key]) for key in keys} for word in plan["words"]]
     plan = {"words": words, "size": list(plan["size"]), "crops": crops}
     _write(folder / "plan.json", {"key": _plan_key(video_path, timeline, lines), **plan})
