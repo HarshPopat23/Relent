@@ -3,8 +3,16 @@ import uuid
 from fractions import Fraction
 from functools import lru_cache
 
-from core.timeline import output_captions, split_caption
-from utils.ffmpeg import MediaError, frame_rate, run_ffmpeg, run_ffmpeg_on_video
+from core import captions as big_small
+from core import vision
+from core.timeline import output_captions, output_words, split_caption
+from utils.ffmpeg import (
+    MediaError,
+    frame_rate,
+    media_info,
+    run_ffmpeg,
+    run_ffmpeg_on_video,
+)
 
 CLIP_DIR = "clips"
 REEL_DIR = "reels"
@@ -234,7 +242,7 @@ SHAPES = {"vertical": (1080, 1920), "square": (1080, 1080)}
 CAPTION_CHARACTERS = {"source": 42, "square": 30, "vertical": 24}
 
 
-def _crop(shape: str, steps: list[tuple[int, float]]) -> str:
+def _crop(shape: str, steps: list[tuple[int, float]], resize: bool = True) -> str:
     """steps: (first frame, crop center) for each camera shot of this piece, in order."""
     if shape not in SHAPES:
         return ""
@@ -242,11 +250,11 @@ def _crop(shape: str, steps: list[tuple[int, float]]) -> str:
     center = f"{steps[-1][1]:.4f}"
     for (_, value), (until, _) in reversed(list(zip(steps, steps[1:], strict=False))):
         center = f"if(lt(n,{until}),{value:.4f},{center})"
-    return (
+    crop = (
         f",crop=w='min(iw,ih*{width}/{height})':h='min(ih,iw*{height}/{width})'"
         f":x='max(0,min(iw-ow,iw*{center}-ow/2))':y='(ih-oh)/2'"
-        f",scale={width}:{height},setsar=1"
     )
+    return f"{crop},scale={width}:{height},setsar=1" if resize else crop
 
 
 def _short_captions(cues: list[dict], shape: str) -> list[dict]:
@@ -293,12 +301,42 @@ def _caption_file(cues: list[dict], shape: str) -> str:
     return path
 
 
+def _crop_steps(timeline: dict, crops: list | None, number: int) -> list[tuple[int, float]]:
+    center = timeline.get("crop_x")
+    if center is not None or not crops:
+        return [(0, 0.5 if center is None else center)]
+    return crops[number]
+
+
+def _big_small(
+    video_path: str, timeline: dict, lines: list[dict], crops: list | None, report=None
+) -> tuple[list[dict], tuple[int, int]]:
+    """Every word of the edit with its size and place, and the size of the picture."""
+    shape = timeline["shape"]
+    size = SHAPES.get(shape)
+    if size is None:
+        info = media_info(video_path)
+        size = (info["width"] or 1920, info["height"] or 1080)
+    found = big_small.phrases(output_words(timeline, lines))
+    if not found:
+        return [], size
+    views = [
+        _crop(shape, _crop_steps(timeline, crops, number), resize=False)
+        for number in range(len(timeline["clips"]))
+    ]
+    part = 640 / max(size)
+    small = tuple(max(2, round(side * part / 2) * 2) for side in size)
+    seen = vision.heads_in_edit(video_path, timeline, views, small, report)
+    return big_small.place(found, seen, *size), size
+
+
 def render_timeline(
     video_path: str,
     timeline: dict,
     lines: list[dict] | None = None,
     crops: list[list[tuple[int, float]]] | None = None,
     output_name: str | None = None,
+    report=None,
 ) -> str:
     """Render an edit exactly as it is: no padding, no merging, in the order it has.
 
@@ -309,19 +347,21 @@ def render_timeline(
     rate = Fraction(timeline["rate"])
     ranges, looks, files = [], [], []
     # Captions of the whole edit, because one line can go through several pieces.
-    captions = output_captions(timeline, lines or []) if timeline["captions"] else []
+    styled = timeline["captions"] and timeline.get("caption_style", "clean") != "clean"
+    plain = timeline["captions"] and not styled
+    captions = output_captions(timeline, lines or []) if plain else []
     captions, position = _short_captions(captions, timeline["shape"]), 0.0
+    words, size = [], (0, 0)
+    if styled:
+        words, size = _big_small(video_path, timeline, lines or [], crops, report)
+        if report:
+            report("Rendering video", 0.4)
     try:
         for number, clip in enumerate(timeline["clips"]):
             # Start a quarter of a frame early, so rounding can never skip the first frame.
             start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
             ranges.append((start, start + float((clip["out"] - clip["in"]) / rate)))
-            center = timeline.get("crop_x")
-            if center is not None or not crops:
-                steps = [(0, 0.5 if center is None else center)]
-            else:
-                steps = crops[number]
-            look = _crop(timeline["shape"], steps)
+            look = _crop(timeline["shape"], _crop_steps(timeline, crops, number))
             length = float((clip["out"] - clip["in"]) / rate)
             cues = [
                 {
@@ -332,6 +372,12 @@ def render_timeline(
                 for cue in captions
                 if min(position + length, cue["end"]) - max(position, cue["start"]) > 0.01
             ]
+            if words:
+                path = os.path.join(CLIP_DIR, f"captions_{uuid.uuid4().hex}.ass")
+                if big_small.write(words, position, position + length, *size, path):
+                    files.append(path)
+                    fonts = big_small.font_folder(CLIP_DIR)
+                    look += f",ass=filename={CLIP_DIR}/{os.path.basename(path)}:fontsdir={fonts}"
             position += length
             if cues:
                 files.append(_caption_file(cues, timeline["shape"]))

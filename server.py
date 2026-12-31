@@ -72,9 +72,13 @@ from core.speaker import read_sound
 from core.summarizer import about
 from core.thoughts import also_kept
 from core.timeline import (
+    CAPTION_STYLES,
     EditError,
     apply_op,
+    lines_in,
     new_timeline,
+    output_words,
+    part_of,
     total_frames,
 )
 from core.timeline import seconds as timeline_seconds
@@ -102,6 +106,7 @@ MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
 MAX_PROJECT_NAME = 120
 MAX_FINE_KEYS = 300
 MAX_CLIP_REQUEST = 500
+PREVIEW_SECONDS = 5
 # What the user picks and moves in a clip is kept in the database of this computer.
 SAVE_CHOICES = os.getenv("SAVE_CHOICES", "").strip().lower() not in ("false", "0", "no", "off")
 # One run of the meaning check. The app starts the next one when more places are waiting, so
@@ -350,6 +355,8 @@ def _timeline_state(store: Store, project: dict) -> dict:
 
 def _op_label(op: dict) -> str:
     kind = op.get("type") if isinstance(op, dict) else ""
+    if kind == "set" and "caption_style" in op:
+        return "Caption style"
     labels = {
         "trim": "Trim piece",
         "split": "Split piece",
@@ -627,6 +634,7 @@ async def api_delete_project(request: Request):
             )
 
     _delete_unreferenced_media(store, project)
+    _delete_caption_previews(project_id)
     vector_store.delete_vector_store(project_id)
     shots_dir = request.app.state.data_dir / "shots" / project_id
     if shots_dir.is_dir():
@@ -856,6 +864,34 @@ async def api_project_render(request: Request):
     runner: JobRunner = request.app.state.runner
     job_id = runner.start("render", {"anyway": anyway}, project_id=project["id"])
     return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_project_caption_preview(request: Request):
+    """Show a caption style on a few seconds of the edit. The edit itself does not change."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        style, at = body.get("style"), body.get("at", 0)
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if style not in CAPTION_STYLES:
+        return JSONResponse({"error": "Relent does not have that caption style."}, status_code=422)
+    if isinstance(at, bool) or not isinstance(at, int) or at < 0:
+        return JSONResponse({"error": "The place must be a whole number."}, status_code=422)
+    runner: JobRunner = request.app.state.runner
+    job_id = runner.start("caption_preview", {"style": style, "at": at}, project_id=project["id"])
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+def _delete_caption_previews(project_id: str) -> None:
+    for old in Path(REEL_DIR).glob(f"caption_preview_{project_id}_*.mp4"):
+        try:
+            old.unlink()
+        except OSError:
+            # Windows does not delete a video that still plays. The next preview tries again.
+            pass
 
 
 async def api_project_meaning(request: Request):
@@ -1831,10 +1867,39 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         if timeline.get("shape") != "source" and timeline.get("crop_x") is None:
             crops = vision.follow_faces(project.get("video_path"), timeline, report)
         report("Rendering video", 0.4)
-        reel_path = render_timeline(project.get("video_path"), timeline, segments, crops=crops)
+        reel_path = render_timeline(
+            project.get("video_path"), timeline, segments, crops=crops, report=report
+        )
         report("Saving video", 0.9)
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
         return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
+
+    def handle_caption_preview(job: dict, report) -> dict:
+        project_id = job.get("project_id")
+        project = store.project(project_id) if project_id and _valid_id(project_id) else None
+        if not project or not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        lines = (project.get("result") or {}).get("segments", [])
+        timeline = project["timeline"]
+        rate = Fraction(timeline["rate"])
+        at = job["payload"]["at"]
+        # Start where someone speaks. A preview without words shows nothing.
+        words = output_words(timeline, lines)
+        if not words:
+            raise RuntimeError("There is no speech in this edit, so there is nothing to show.")
+        spoken = [frame for word in words if (frame := round(word["start"] * rate)) >= at]
+        first = min(spoken) if spoken else round(words[0]["start"] * rate)
+        part = part_of(timeline, first - round(rate / 5), round(PREVIEW_SECONDS * rate))
+        part |= {"captions": True, "caption_style": job["payload"]["style"]}
+        lines = lines_in(timeline, part, lines)
+        source, crops = project.get("video_path"), None
+        if part["shape"] != "source" and part.get("crop_x") is None:
+            crops = vision.follow_faces(source, part, report)
+        report("Making the preview", 0.4)
+        _delete_caption_previews(project_id)
+        name = f"caption_preview_{project_id}_{uuid4().hex[:8]}.mp4"
+        render_timeline(source, part, lines, crops=crops, output_name=name, report=report)
+        return {"project_id": project_id, "preview_url": f"/api/media/reels/{name}"}
 
     def find_speakers(source: str, segments: list[dict], report, at: float) -> bool:
         """Write "speaker" to each line. False when it did not work. The app also works without."""
@@ -2070,6 +2135,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         "process": handle_process,
         "clip": handle_clip,
         "render": handle_render,
+        "caption_preview": handle_caption_preview,
         "edit": handle_edit,
         "editing_copy": handle_editing_copy,
         "look": handle_look,
@@ -2126,6 +2192,7 @@ def create_app(
         Route("/api/projects/{id}/review-answer", api_project_review_answer, methods=["POST"]),
         Route("/api/projects/{id}/review-repair", api_project_review_repair, methods=["POST"]),
         Route("/api/projects/{id}/render", api_project_render, methods=["POST"]),
+        Route("/api/projects/{id}/caption-preview", api_project_caption_preview, methods=["POST"]),
         Route("/api/projects/{id}/export/timeline.xml", api_export_xml, methods=["GET"]),
         Route("/api/projects/{id}/export/timeline.fcpxml", api_export_xml, methods=["GET"]),
         Route("/api/projects/{id}/export/captions.srt", api_export_srt, methods=["GET"]),

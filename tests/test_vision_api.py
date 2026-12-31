@@ -59,7 +59,7 @@ def test_automatic_crop_used_per_piece_and_user_crop_wins(tmp_path, monkeypatch)
     reels.mkdir()
     captured = []
 
-    def fake_render(video_path, timeline, lines=None, crops=None, output_name=None):
+    def fake_render(video_path, timeline, lines=None, crops=None, output_name=None, report=None):
         captured.append(crops)
         out = reels / f"r_{len(captured)}.mp4"
         out.write_bytes(b"mp4")

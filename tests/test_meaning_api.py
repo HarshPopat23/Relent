@@ -127,7 +127,7 @@ def test_the_video_waits_for_an_open_finding(desk, monkeypatch, tmp_path):
     client, url, _ = desk
     made = []
 
-    def render(path, timeline, lines, crops=None):
+    def render(path, timeline, lines, crops=None, report=None):
         made.append(timeline)
         reel = tmp_path / "reel.mp4"
         reel.write_bytes(b"x")

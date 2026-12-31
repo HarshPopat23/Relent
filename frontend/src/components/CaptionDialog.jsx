@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from 'react';
+import { getJson, postJson } from '../api';
+
+// The ids are the same as CAPTION_STYLES in core/timeline.py.
+const STYLES = [
+  {
+    id: 'big_small',
+    name: 'Big and small',
+    about: 'White words of two sizes, above and below the face. Each word comes when it is said.',
+    sample: (
+      <>
+        <span className="cap-top">you know</span>
+        <span className="cap-low"><small>the one</small>question</span>
+      </>
+    ),
+  },
+  {
+    id: 'clean',
+    name: 'Clean',
+    about: 'One line at the bottom, white with a black edge.',
+    sample: <span className="cap-clean">You know the one question</span>,
+  },
+];
+const ACTIVE = new Set(['waiting', 'running', 'cancelling']);
+
+/** Opened by /caption: pick a style, see it on five seconds of the video, then use it. */
+export default function CaptionDialog({ projectId, timeline, editFrame, onApply, onClose }) {
+  const dialog = useRef(null);
+  const run = useRef({ number: 0, job: null });
+  const now = timeline?.captions ? timeline.caption_style || 'clean' : null;
+  const [style, setStyle] = useState(now || STYLES[0].id);
+  const [stage, setStage] = useState('');
+  const [preview, setPreview] = useState(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  // Forget the preview that is being made, also on the server, so nothing waits for it.
+  const stop = () => {
+    const { job } = run.current;
+    run.current = { number: run.current.number + 1, job: null };
+    if (job) postJson(`/api/jobs/${encodeURIComponent(job)}/cancel`, {}).catch(() => {});
+    setStage('');
+  };
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element.open) element.showModal();
+    const state = run;
+    return () => {
+      const { job } = state.current;
+      state.current = { number: state.current.number + 1, job: null };
+      if (job) postJson(`/api/jobs/${encodeURIComponent(job)}/cancel`, {}).catch(() => {});
+    };
+  }, []);
+
+  const choose = (id) => {
+    stop();
+    setStyle(id);
+    setPreview(null);
+    setError('');
+  };
+
+  const show = async () => {
+    stop();
+    const { number } = run.current;
+    const here = () => run.current.number === number;
+    setError('');
+    setPreview(null);
+    setStage('Starting the preview');
+    try {
+      const { job_id: id } = await postJson(
+        `/api/projects/${encodeURIComponent(projectId)}/caption-preview`,
+        { style, at: Math.max(0, Math.round(editFrame || 0)) },
+      );
+      if (!here()) {
+        postJson(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}).catch(() => {});
+        return;
+      }
+      run.current.job = id;
+      let job;
+      do {
+        await new Promise((resolve) => { setTimeout(resolve, 700); });
+        if (!here()) return;
+        job = await getJson(`/api/jobs/${encodeURIComponent(id)}`);
+        if (!here()) return;
+        setStage(job.status === 'waiting' ? 'Waiting for the current job' : job.stage || 'Making the preview');
+      } while (ACTIVE.has(job.status));
+      run.current.job = null;
+      if (job.status !== 'done') throw new Error(job.error || 'The preview was not made.');
+      setPreview(job.result.preview_url);
+    } catch (problem) {
+      if (here()) setError(problem.message);
+    } finally {
+      if (here()) setStage('');
+    }
+  };
+
+  const save = async (settings, label) => {
+    stop();
+    setSaving(true);
+    await onApply(settings, label);
+    onClose();
+  };
+  const chosen = STYLES.find((item) => item.id === style);
+
+  return (
+    <dialog
+      ref={dialog}
+      className="export-dialog caption-dialog"
+      aria-labelledby="caption-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <div className="export-body">
+        <h2 id="caption-title">Captions</h2>
+        <div className="caption-cards" role="radiogroup" aria-labelledby="caption-title">
+          {STYLES.map((item) => (
+            <label key={item.id} className="caption-card">
+              <input
+                type="radio"
+                name="caption-style"
+                checked={style === item.id}
+                onChange={() => choose(item.id)}
+              />
+              <span className="caption-sample" aria-hidden="true">{item.sample}</span>
+              <span className="caption-name">
+                {item.name}
+                {now === item.id && <span className="review-tag">In use</span>}
+              </span>
+              <span className="hint">{item.about}</span>
+            </label>
+          ))}
+        </div>
+        {preview && (
+          <video key={preview} className="caption-preview" src={preview} controls autoPlay loop playsInline aria-label={`Preview of ${chosen.name}`} />
+        )}
+        <div aria-live="polite">
+          {stage && <p className="hint">{stage}. This can take up to a minute.</p>}
+          {error && <p className="problem" role="alert">{error}</p>}
+        </div>
+        <div className="review-footer">
+          <button type="button" className="button" disabled={saving} onClick={() => save({ captions: true, caption_style: style }, chosen.name)}>
+            Use on the whole video
+          </button>
+          <button type="button" className="button quiet" disabled={Boolean(stage) || saving} onClick={show}>
+            {stage ? 'Making the preview' : 'Preview 5 seconds'}
+          </button>
+          {now && (
+            <button type="button" className="button quiet" disabled={saving} onClick={() => save({ captions: false }, '')}>
+              Turn off
+            </button>
+          )}
+          <button type="button" className="button quiet" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </dialog>
+  );
+}

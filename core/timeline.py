@@ -9,6 +9,8 @@ from copy import deepcopy
 from fractions import Fraction
 
 SHAPES = ("source", "vertical", "square")
+# "clean" is one line at the bottom. The others are drawn by core/captions.py.
+CAPTION_STYLES = ("clean", "big_small")
 MIN_CLIP_SECONDS = 0.4
 MAX_PARTS = 5000
 
@@ -158,6 +160,10 @@ def _set(timeline: dict, op: dict) -> None:
         if not isinstance(op["captions"], bool):
             raise EditError("Captions can only be on or off.")
         timeline["captions"] = op["captions"]
+    if "caption_style" in op:
+        if op["caption_style"] not in CAPTION_STYLES:
+            raise EditError("Relent does not have that caption style.")
+        timeline["caption_style"] = op["caption_style"]
     if "shape" in op:
         if op["shape"] not in SHAPES:
             raise EditError("Choose source, vertical or square.")
@@ -200,8 +206,23 @@ def apply_op(timeline: dict, op: dict) -> dict:
     return result
 
 
+def part_of(timeline: dict, start: int, frames: int) -> dict:
+    """A few seconds of the edit, from this frame of the finished edit. Used for a preview."""
+    start = max(0, min(start, total_frames(timeline) - frames))
+    result, position = deepcopy(timeline), 0
+    result["clips"] = []
+    for clip in timeline["clips"]:
+        first = max(clip["in"], clip["in"] + start - position)
+        last = min(clip["out"], clip["in"] + start + frames - position)
+        if first < last:
+            result["clips"].append({**clip, "in": first, "out": last})
+        position += clip["out"] - clip["in"]
+    return result
+
+
 def spoken_lines(timeline: dict, lines: list[dict]) -> list[dict]:
-    """The lines that are mostly heard: line number, frames in the finished edit, source parts.
+    """The lines that are mostly heard: line number, frames in the finished edit, source parts,
+    and the first frame of each part in the finished edit (places).
 
     A line can go through several pieces, for example when an "um" was cut out of it.
     """
@@ -219,9 +240,11 @@ def spoken_lines(timeline: dict, lines: list[dict]) -> list[dict]:
             entry = earlier.get(number) if goes_on else None
             if entry is None:
                 entry = {"line": number, "start": position + start - clip["in"], "parts": []}
+                entry["places"] = []
                 found.append(entry)
             entry["end"] = position + stop - clip["in"]
             entry["parts"].append((start, stop))
+            entry["places"].append(position + start - clip["in"])
             current[number] = entry
         # A piece between two lines does not end a line that goes on after it.
         earlier, last = ({**earlier, **current} if goes_on else current), clip["out"]
@@ -291,6 +314,60 @@ def output_captions(timeline: dict, lines: list[dict]) -> list[dict]:
         }
         for entry in spoken_lines(timeline, lines)
     ]
+
+
+def lines_in(timeline: dict, part: dict, lines: list[dict]) -> list[dict]:
+    """The lines of a part of the edit, only with the words that are heard in that part.
+
+    Else a preview in the middle of a long sentence has no caption: most of the line is not there.
+    """
+    pieces, found = [(clip["in"], clip["out"]) for clip in part["clips"]], []
+    for number in sorted({entry["line"] for entry in spoken_lines(timeline, lines)}):
+        words = _words_in(part, _words_of(lines[number]), pieces)
+        if words:
+            text = " ".join(word[2] for word in words)
+            found.append({"start": words[0][0], "end": words[-1][1], "text": text, "words": words})
+    return found
+
+
+def _words_of(line: dict) -> list:
+    """(start, end, word) of a line. Times are estimated from the letters when they are not saved."""
+    if line.get("words"):
+        return line["words"]
+    words = line["text"].split()
+    letters, start, found = sum(map(len, words)) or 1, line["start"], []
+    for word in words:
+        end = start + (line["end"] - line["start"]) * len(word) / letters
+        found.append([start, end, word])
+        start = end
+    return found
+
+
+def output_words(timeline: dict, lines: list[dict]) -> list[dict]:
+    """Every word that is heard, with the seconds it has in the finished edit, and its line.
+
+    It has the same words as output_captions, so both caption styles say the same.
+    """
+    rate, found = Fraction(timeline["rate"]), []
+    for entry in spoken_lines(timeline, lines):
+        places = list(zip(entry["parts"], entry["places"], strict=True))
+        for start, end, text in _words_of(lines[entry["line"]]):
+            moment = word_moment(start, end) * rate
+            place = next(((p, at) for p, at in places if p[0] <= moment <= p[1]), None)
+            if place is None:
+                continue
+            (first, last), at = place
+            begin = min(max(start * rate, first), last)
+            finish = min(max(end * rate, begin), last)
+            found.append(
+                {
+                    "start": float((at + begin - first) / rate),
+                    "end": float((at + finish - first) / rate),
+                    "text": text.strip(),
+                    "line": entry["line"],
+                }
+            )
+    return [word for word in found if word["text"]]
 
 
 def split_caption(text: str, width: int, rows: int = 1) -> list[str]:

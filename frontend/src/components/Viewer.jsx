@@ -166,7 +166,11 @@ export default function Viewer({
             <p className="hint switch-hint">The preview can pause for a moment at a cut. The finished video does not.</p>
           )}
           {showOverlayHint && (
-            <p className="hint switch-hint">Preview. The finished video can look slightly different.</p>
+            <p className="hint switch-hint">
+              {timeline?.captions && timeline.caption_style === 'big_small'
+                ? 'The finished video shows the captions in the "Big and small" style. Write /caption in the Edit tab to see it.'
+                : 'Preview. The finished video can look slightly different.'}
+            </p>
           )}
         </div>
       )}

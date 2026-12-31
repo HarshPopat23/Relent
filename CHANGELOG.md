@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `/caption` in the Edit tab opens a window with caption styles. You see a style on 5 seconds of your own video first, and use it on the whole edit with one click. Undo takes it back.
+- The caption style "Big and small": white words of two sizes, above and below the face. Every word comes when it is said, and the face stays free. It needs no AI model. The old style is now called "Clean" and did not change.
+- `scripts/caption_test.py` makes a short test video of the caption styles from one of your projects.
 - A clip moves to another place of the video when both second readings agree on it. The clip of the normal search stays as the second version.
 - `scripts/add_videos.py` adds every video of a folder, for the training or only for the test.
 - `scripts/label_clips.py --test` makes a page where you mark every good start and end of new test videos. The normal page also suggests clips of 1 minute.

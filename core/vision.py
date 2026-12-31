@@ -353,3 +353,42 @@ def crop_for(clip_start: float, clip_end: float, seen: list[dict]) -> float:
         if entry["face_x"] is not None and entry["start"] < clip_end and entry["end"] > clip_start
     )
     return faces[len(faces) // 2] if faces else 0.5
+
+
+def heads_in_edit(
+    video_path: str, timeline: dict, views: list[str], size: tuple[int, int], report=None
+) -> list[dict]:
+    """Where the faces are in the finished edit, three times a second. Captions keep them free.
+
+    views: for each piece, the FFmpeg crop that the finished video has. Every entry has the second
+    in the edit, the edges (0 to 1) of the clear faces, biggest first, and how light the picture is.
+    """
+    import cv2
+
+    rate = Fraction(timeline["rate"])
+    every = max(1, round(rate / 3))
+    found, position = [], 0
+    for number, (clip, view) in enumerate(zip(timeline["clips"], views, strict=True)):
+        if report:
+            report("Finding a place for the captions", 0.05 + 0.3 * number / len(views))
+        frames = clip["out"] - clip["in"]
+        start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
+        small = (
+            f"{view.strip(',') or 'null'},select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
+        )
+        for index, picture in enumerate(_pictures(video_path, start, rate, frames, small, size)):
+            grey = cv2.cvtColor(
+                cv2.resize(picture, (32, 32), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY
+            )
+            found.append(
+                {
+                    "at": float((position + index * every) / rate),
+                    "faces": [
+                        (left / size[0], top / size[1], right / size[0], bottom / size[1])
+                        for left, top, right, bottom in _faces(picture)
+                    ],
+                    "light": grey,
+                }
+            )
+        position += frames
+    return found

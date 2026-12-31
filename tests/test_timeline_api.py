@@ -167,7 +167,7 @@ def test_render_uses_saved_timeline_and_ai_clip_creates_proposal(tmp_path, monke
     reels.mkdir()
     rendered_calls = []
 
-    def fake_render(video_path, timeline, lines=None, crops=None, output_name=None):
+    def fake_render(video_path, timeline, lines=None, crops=None, output_name=None, report=None):
         rendered_calls.append(timeline["clips"])
         out = reels / f"fake_{len(rendered_calls)}.mp4"
         out.write_bytes(b"mp4")

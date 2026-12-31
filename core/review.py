@@ -285,7 +285,8 @@ def make_proposal(
             problems.append(f"{edit['label']}: {exc}")
             continue
         if changed["clips"] == draft["clips"] and all(
-            changed.get(key) == draft.get(key) for key in ("captions", "shape", "crop_x")
+            changed.get(key) == draft.get(key)
+            for key in ("captions", "caption_style", "shape", "crop_x")
         ):
             continue
         old, new = heard(draft, lines), heard(changed, lines)

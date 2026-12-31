@@ -156,11 +156,13 @@ export default function App() {
             throw new Error(data?.error || 'Could not save this edit.');
           }
           applyTimelineState(data);
+          return true;
         } catch (problem) {
           if (!unmounted.current) setError(problem.message);
         } finally {
           if (!unmounted.current) setEditBusy(false);
         }
+        return false;
       });
     return editQueueRef.current;
   }, [applyTimelineState, openProject]);
@@ -928,6 +930,10 @@ export default function App() {
                 history: result.edit_requests ?? [],
                 hasTimeline: Boolean(result.timeline),
                 onSuggest: suggestEdits,
+                projectId: result.id,
+                editFrame,
+                onSetCaptions: (settings) => sendEdit({ type: 'set', ...settings }),
+                onUndo: sendUndo,
                 onCancel: cancelJob,
                 onToggleProposal: toggleProposal,
                 onMoveProposalEdge: moveProposalEdge,

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { Download, Send } from 'lucide-react';
+import CaptionDialog from './CaptionDialog';
 import ExportDialog from './ExportDialog';
 import FindBox from './FindBox';
 import Markdown from './Markdown';
@@ -250,12 +251,15 @@ function NotesTab({ result, onLook, lookBusy, lookJob, onSeek }) {
 }
 
 const EXAMPLES = [
+  '/caption',
   'Cut the part about ...',
   'Keep only the opening and the ending',
   'Remove pauses and ums',
   'Add captions',
   'Make it vertical',
 ];
+
+const CAPTION_COMMAND = /^\/captions?$/i;
 
 function EditTab({
   busy,
@@ -280,11 +284,45 @@ function EditTab({
   onDiscardProposal,
   onAskAgain,
   meaning,
+  projectId,
+  editFrame,
+  onSetCaptions,
+  onUndo,
 }) {
   const [request, setRequest] = useState('');
+  const [captionsOpen, setCaptionsOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [undoable, setUndoable] = useState(false);
+  const inputRef = useRef(null);
+
+  const openCaptions = () => {
+    setRequest('');
+    setNote('');
+    setUndoable(false);
+    setCaptionsOpen(true);
+  };
+  // The window opens as soon as the whole command is there.
+  const type = (text) => {
+    if (hasTimeline && CAPTION_COMMAND.test(text.trim())) openCaptions();
+    else setRequest(text);
+  };
   const submit = (event) => {
     event.preventDefault();
-    if (request.trim() && !busy) onSuggest(request.trim());
+    const text = request.trim();
+    if (!text || busy) return;
+    if (text.startsWith('/')) {
+      setNote(`Relent does not know ${text.split(/\s/)[0]}. You can use /caption.`);
+      setUndoable(false);
+      return;
+    }
+    setNote('');
+    onSuggest(text);
+  };
+  const applyCaptions = async (settings, label) => {
+    // When it did not work, the page shows the reason at the top.
+    if (!(await onSetCaptions(settings))) return;
+    setNote(settings.captions ? `Captions: ${label}, on the whole edit. Choose "Make video" in the Clip tab to get it.` : 'Captions are off.');
+    setUndoable(true);
   };
 
   if (proposal) {
@@ -319,11 +357,12 @@ function EditTab({
         <label htmlFor="edit-chat-input">What should Relent change?</label>
         <textarea
           id="edit-chat-input"
+          ref={inputRef}
           rows="3"
           maxLength={500}
           value={request}
-          onChange={(event) => setRequest(event.target.value)}
-          placeholder="Describe an edit"
+          onChange={(event) => type(event.target.value)}
+          placeholder="Describe an edit, or write /caption"
         />
         <p className="hint">Relent can cut, bring back, keep and reorder parts, remove pauses and ums, add captions and change the shape.</p>
         <button className="button" disabled={!request.trim() || busy || !hasTimeline}>
@@ -336,7 +375,8 @@ function EditTab({
             key={example}
             type="button"
             className="button quiet tl-btn"
-            onClick={() => setRequest(example)}
+            disabled={!hasTimeline && example === '/caption'}
+            onClick={() => type(example)}
           >
             {example}
           </button>
@@ -348,6 +388,23 @@ function EditTab({
           <p className="hint">{job.stage || 'Planning edits.'}</p>
           <button type="button" className="button quiet tl-btn" onClick={() => onCancel(job.id)}>Cancel</button>
         </div>
+      )}
+      {note && (
+        <div className="applied-bar" role="status">
+          <span>{note}</span>
+          {undoable && (
+            <button type="button" className="button quiet tl-btn" onClick={() => { setNote(''); onUndo(); }}>Undo</button>
+          )}
+        </div>
+      )}
+      {captionsOpen && (
+        <CaptionDialog
+          projectId={projectId}
+          timeline={timeline}
+          editFrame={editFrame}
+          onApply={applyCaptions}
+          onClose={() => { setCaptionsOpen(false); inputRef.current?.focus(); }}
+        />
       )}
       {message && <p className="hint" role="status">{message}</p>}
       {error && <p className="problem" role="alert">{error}</p>}

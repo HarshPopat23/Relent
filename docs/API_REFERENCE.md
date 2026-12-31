@@ -111,6 +111,9 @@ Downloads FCP7 XML (`xmeml` v4) for Premiere Pro using the project's saved timel
 ### `GET /api/projects/{id}/export/timeline.fcpxml`
 Downloads the same edit as FCPXML 1.9 for DaVinci Resolve. Resolve 21 does not find the sound of an FCP7 XML.
 
+### `POST /api/projects/{id}/caption-preview`
+Body: `{"style": "big_small" | "clean", "at": 0}`. Starts a job that shows a caption style on 5 seconds of the edit, from the first word after frame `at`. The result of the job has `preview_url`. The edit does not change. To use a style, send the edit `{"type": "set", "captions": true, "caption_style": "big_small"}`.
+
 ### `GET /api/projects/{id}/export/captions.srt`
 Downloads UTF-8 SRT captions aligned to the saved timeline.
 

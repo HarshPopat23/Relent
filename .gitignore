@@ -22,6 +22,8 @@ downloads/*
 clips/*.mp4
 clips/*.wav
 clips/*.json
+clips/*.ass
+clips/fonts/
 !clips/.gitkeep
 
 reels/*.mp4
