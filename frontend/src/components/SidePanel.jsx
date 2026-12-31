@@ -292,13 +292,13 @@ function EditTab({
   const [request, setRequest] = useState('');
   const [captionsOpen, setCaptionsOpen] = useState(false);
   const [note, setNote] = useState('');
-  const [undoable, setUndoable] = useState(false);
+  // The message belongs to one state of the edit. After any other change its Undo would undo that.
+  const [noteFor, setNoteFor] = useState(null);
   const inputRef = useRef(null);
 
   const openCaptions = () => {
     setRequest('');
     setNote('');
-    setUndoable(false);
     setCaptionsOpen(true);
   };
   // The window opens as soon as the whole command is there.
@@ -312,7 +312,7 @@ function EditTab({
     if (!text || busy) return;
     if (text.startsWith('/')) {
       setNote(`Relent does not know ${text.split(/\s/)[0]}. You can use /caption.`);
-      setUndoable(false);
+      setNoteFor(null);
       return;
     }
     setNote('');
@@ -320,9 +320,10 @@ function EditTab({
   };
   const applyCaptions = async (settings, label) => {
     // When it did not work, the page shows the reason at the top.
-    if (!(await onSetCaptions(settings))) return;
+    const saved = await onSetCaptions(settings);
+    if (!saved) return;
     setNote(settings.captions ? `Captions: ${label}, on the whole edit. Choose "Make video" in the Clip tab to get it.` : 'Captions are off.');
-    setUndoable(true);
+    setNoteFor(saved.revision);
   };
 
   if (proposal) {
@@ -389,10 +390,10 @@ function EditTab({
           <button type="button" className="button quiet tl-btn" onClick={() => onCancel(job.id)}>Cancel</button>
         </div>
       )}
-      {note && (
+      {note && (noteFor === null || noteFor === revision) && (
         <div className="applied-bar" role="status">
           <span>{note}</span>
-          {undoable && (
+          {noteFor !== null && (
             <button type="button" className="button quiet tl-btn" onClick={() => { setNote(''); onUndo(); }}>Undo</button>
           )}
         </div>

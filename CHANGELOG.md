@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The player shows the "Big and small" captions live, with the same words, sizes and places as the finished video. For a vertical or square video it also shows the real crop. Relent keeps the plan in `data/captions`, so "Make video" does not look for faces again.
+- "Big and small" is easier to read: the big word stays for about 0.6 seconds also when someone talks fast, small words such as "to" do not stand alone, and words are not placed on charts or on the people of a table. On a white slide the letters are dark. In a crowd the words keep their size.
+- The message after `/caption` goes away when the edit changes, so its Undo cannot undo something else.
 - `/caption` in the Edit tab opens a window with caption styles. You see a style on 5 seconds of your own video first, and use it on the whole edit with one click. Undo takes it back.
 - The caption style "Big and small": white words of two sizes, above and below the face. Every word comes when it is said, and the face stays free. It needs no AI model. The old style is now called "Clean" and did not change.
 - `scripts/caption_test.py` makes a short test video of the caption styles from one of your projects.

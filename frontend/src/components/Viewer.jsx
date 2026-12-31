@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import CaptionLayer from './CaptionLayer';
 import Timeline from './Timeline';
 import {
   automaticCrop,
   cropBox,
   framesToSeconds,
   nextPlaybackTarget,
+  plannedCenter,
   secondsToFrames,
   sourceFrameToEdit,
 } from '../timelineMath';
@@ -22,6 +24,7 @@ export default function Viewer({
   onRestoreVersion,
   timeline,
   proposal,
+  captionPlan,
   time,
   onTime,
   onSeek,
@@ -141,10 +144,11 @@ export default function Viewer({
   const shape = timeline?.shape || 'source';
   const frameNow = timeline ? secondsToFrames(timeline, time) : 0;
   const pieceNow = timeline?.clips?.find((clip) => frameNow >= clip.in && frameNow < clip.out) || timeline?.clips?.[0];
-  const cropCenter = cropDrag ?? timeline?.crop_x ?? automaticCrop(timeline, pieceNow, seen);
+  const cropCenter = cropDrag ?? timeline?.crop_x ?? plannedCenter(timeline, captionPlan?.crops, frameNow) ?? automaticCrop(timeline, pieceNow, seen);
   const crop = cropBox(shape, cropCenter, picture.width, picture.height);
   const showCaptions = Boolean(timeline?.captions && !showRendered);
-  const currentCaption = showCaptions
+  const styled = showCaptions && timeline.caption_style === 'big_small';
+  const currentCaption = showCaptions && !(styled && captionPlan)
     ? segments.find((line) => time >= line.start && time <= line.end)?.text || ''
     : '';
   const showOverlayHint = Boolean(!showRendered && (timeline?.captions || shape !== 'source'));
@@ -167,8 +171,8 @@ export default function Viewer({
           )}
           {showOverlayHint && (
             <p className="hint switch-hint">
-              {timeline?.captions && timeline.caption_style === 'big_small'
-                ? 'The finished video shows the captions in the "Big and small" style. Write /caption in the Edit tab to see it.'
+              {styled && !captionPlan
+                ? 'Finding a place for the words. Until then you see simple captions.'
                 : 'Preview. The finished video can look slightly different.'}
             </p>
           )}
@@ -205,6 +209,9 @@ export default function Viewer({
               d={`M0 0H${picture.width}V${picture.height}H0Z M${(crop.left * picture.width) / 100} ${(crop.top * picture.height) / 100}h${(crop.width * picture.width) / 100}v${(crop.height * picture.height) / 100}h${(-crop.width * picture.width) / 100}Z`}
             />
           </svg>
+        )}
+        {styled && captionPlan && (
+          <CaptionLayer video={video} timeline={timeline} plan={captionPlan} picture={picture} />
         )}
         {showCaptions && currentCaption && (
           <div className="caption-overlay" aria-hidden="true">{currentCaption}</div>

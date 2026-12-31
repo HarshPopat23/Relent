@@ -117,6 +117,23 @@ export function cropBox(shape, center, width, height) {
   return { left: left * 100, top: ((1 - h) / 2) * 100, width: w * 100, height: h * 100 };
 }
 
+/** The second of the edit that shows this moment of the original, or null when it is cut out. */
+export function editSecond(timeline, sourceSecond) {
+  const { fps } = parseRate(timeline?.rate);
+  const frame = sourceSecond * fps;
+  const item = clipLayouts(timeline).find((clip) => frame >= clip.in - 0.01 && frame < clip.out);
+  return item ? (item.editStart + frame - item.in) / fps : null;
+}
+
+/** The crop center that the finished video has at this frame of the original, or null. */
+export function plannedCenter(timeline, crops, sourceFrame) {
+  const index = timeline?.clips?.findIndex((clip) => sourceFrame >= clip.in && sourceFrame < clip.out) ?? -1;
+  const steps = crops?.[index];
+  if (!steps?.length) return null;
+  const inside = sourceFrame - timeline.clips[index].in;
+  return (steps.findLast(([first]) => first <= inside) ?? steps[0])[1];
+}
+
 /** Same rule as crop_for in core/vision.py: the middle face position in one piece. */
 export function automaticCrop(timeline, clip, seen = []) {
   if (!clip) return 0.5;

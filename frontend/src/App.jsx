@@ -7,6 +7,7 @@ import Viewer from './components/Viewer';
 import Working from './components/Working';
 import { deleteJson, getJson, patchJson, postJson } from './api';
 import { cutPlaces, editFrameToSource, framesToSeconds, parseRate, secondsToFrames, totalFrames } from './timelineMath';
+import { useCaptionPlan } from './captionPlan';
 import { uploadVideo } from './upload';
 
 const AUTO_CHECKS = 12;
@@ -156,13 +157,13 @@ export default function App() {
             throw new Error(data?.error || 'Could not save this edit.');
           }
           applyTimelineState(data);
-          return true;
+          return data;
         } catch (problem) {
           if (!unmounted.current) setError(problem.message);
         } finally {
           if (!unmounted.current) setEditBusy(false);
         }
-        return false;
+        return null;
       });
     return editQueueRef.current;
   }, [applyTimelineState, openProject]);
@@ -811,6 +812,7 @@ export default function App() {
       ? null
       : { cuts, at: tourAt, playing: tourPlaying, timeline: result?.timeline, onPlay: playCut, onStop: stopTour },
   };
+  const captionPlan = useCaptionPlan(working ? null : result);
   const heardSet = useMemo(() => new Set(result?.heard ?? []), [result?.heard]);
 
   return (
@@ -853,6 +855,7 @@ export default function App() {
               video={video}
               videoUrl={result.video_url}
               clipUrl={clip.data?.reel_url}
+              captionPlan={previewTimeline ? null : captionPlan}
               view={view}
               onView={setView}
               segments={result.segments ?? []}

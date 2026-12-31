@@ -242,7 +242,7 @@ SHAPES = {"vertical": (1080, 1920), "square": (1080, 1080)}
 CAPTION_CHARACTERS = {"source": 42, "square": 30, "vertical": 24}
 
 
-def _crop(shape: str, steps: list[tuple[int, float]], resize: bool = True) -> str:
+def _crop(shape: str, steps: list[tuple[int, float]]) -> str:
     """steps: (first frame, crop center) for each camera shot of this piece, in order."""
     if shape not in SHAPES:
         return ""
@@ -250,11 +250,11 @@ def _crop(shape: str, steps: list[tuple[int, float]], resize: bool = True) -> st
     center = f"{steps[-1][1]:.4f}"
     for (_, value), (until, _) in reversed(list(zip(steps, steps[1:], strict=False))):
         center = f"if(lt(n,{until}),{value:.4f},{center})"
-    crop = (
+    return (
         f",crop=w='min(iw,ih*{width}/{height})':h='min(ih,iw*{height}/{width})'"
         f":x='max(0,min(iw-ow,iw*{center}-ow/2))':y='(ih-oh)/2'"
+        f",scale={width}:{height},setsar=1"
     )
-    return f"{crop},scale={width}:{height},setsar=1" if resize else crop
 
 
 def _short_captions(cues: list[dict], shape: str) -> list[dict]:
@@ -308,26 +308,46 @@ def _crop_steps(timeline: dict, crops: list | None, number: int) -> list[tuple[i
     return crops[number]
 
 
-def _big_small(
-    video_path: str, timeline: dict, lines: list[dict], crops: list | None, report=None
-) -> tuple[list[dict], tuple[int, int]]:
-    """Every word of the edit with its size and place, and the size of the picture."""
-    shape = timeline["shape"]
-    size = SHAPES.get(shape)
-    if size is None:
-        info = media_info(video_path)
-        size = (info["width"] or 1920, info["height"] or 1080)
+def crop_box(shape: str, center: float, width: int, height: int) -> tuple:
+    """Left, top, right and bottom edge (0 to 1) of the part of the picture that stays."""
+    if shape not in SHAPES:
+        return 0.0, 0.0, 1.0, 1.0
+    ratio = SHAPES[shape][0] / SHAPES[shape][1]
+    wide = min(1.0, height * ratio / width)
+    high = min(1.0, width / ratio / height)
+    left = min(1 - wide, max(0.0, center - wide / 2))
+    return left, (1 - high) / 2, left + wide, (1 + high) / 2
+
+
+def plan_captions(
+    video_path: str,
+    timeline: dict,
+    lines: list[dict],
+    crops: list | None = None,
+    looks: dict | None = None,
+    report=None,
+) -> dict:
+    """Every word of the edit with its size, place and time, and the size of the picture.
+
+    The finished video and the player of the app both use this plan, so they show the same.
+    looks: what vision.look_at_pieces already found. New pictures are added to it.
+    """
+    shape, info = timeline["shape"], media_info(video_path)
+    width, height = info["width"] or 1920, info["height"] or 1080
+    size = SHAPES.get(shape, (width, height))
     found = big_small.phrases(output_words(timeline, lines))
     if not found:
-        return [], size
-    views = [
-        _crop(shape, _crop_steps(timeline, crops, number), resize=False)
+        return {"words": [], "size": size}
+    boxes = [
+        [
+            (first, crop_box(shape, center, width, height))
+            for first, center in _crop_steps(timeline, crops, number)
+        ]
         for number in range(len(timeline["clips"]))
     ]
-    part = 640 / max(size)
-    small = tuple(max(2, round(side * part / 2) * 2) for side in size)
-    seen = vision.heads_in_edit(video_path, timeline, views, small, report)
-    return big_small.place(found, seen, *size), size
+    looks = vision.look_at_pieces(video_path, timeline, looks, report)
+    seen = vision.seen_in_edit(timeline, looks, boxes)
+    return {"words": big_small.place(found, seen, *size), "size": size}
 
 
 def render_timeline(
@@ -337,10 +357,12 @@ def render_timeline(
     crops: list[list[tuple[int, float]]] | None = None,
     output_name: str | None = None,
     report=None,
+    plan: dict | None = None,
 ) -> str:
     """Render an edit exactly as it is: no padding, no merging, in the order it has.
 
     lines: the transcript, needed for captions. crops: for each piece, the result of vision.follow_faces.
+    plan: the result of plan_captions, when it is known already.
     """
     if not video_path or not os.path.exists(video_path):
         raise FileNotFoundError("The source video of this project is missing.")
@@ -353,7 +375,8 @@ def render_timeline(
     captions, position = _short_captions(captions, timeline["shape"]), 0.0
     words, size = [], (0, 0)
     if styled:
-        words, size = _big_small(video_path, timeline, lines or [], crops, report)
+        plan = plan or plan_captions(video_path, timeline, lines or [], crops, report=report)
+        words, size = plan["words"], plan["size"]
         if report:
             report("Rendering video", 0.4)
     try:

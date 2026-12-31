@@ -40,7 +40,8 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import cleanup, finder, judge, meaning, vector_store, vision, voices
+from core import caption_plan, cleanup, finder, judge, meaning, vector_store, vision, voices
+from core.captions import FONT_FILE
 from core.edges import clip_versions
 from core.edit_chat import plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
@@ -639,6 +640,7 @@ async def api_delete_project(request: Request):
     shots_dir = request.app.state.data_dir / "shots" / project_id
     if shots_dir.is_dir():
         shutil.rmtree(shots_dir, ignore_errors=True)
+    shutil.rmtree(request.app.state.data_dir / "captions" / project_id, ignore_errors=True)
     store.delete_project(project_id)
     return JSONResponse({"deleted": True, "id": project_id})
 
@@ -883,6 +885,33 @@ async def api_project_caption_preview(request: Request):
     runner: JobRunner = request.app.state.runner
     job_id = runner.start("caption_preview", {"style": style, "at": at}, project_id=project["id"])
     return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_project_caption_plan(request: Request):
+    """Where the caption words stand in the edit, for the player. Starts a job to find it."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    timeline, source = project["timeline"], project.get("video_path")
+    if not caption_plan.needed(timeline) or not source or not os.path.isfile(source):
+        return JSONResponse({"plan": None})
+    lines = (project.get("result") or {}).get("segments", [])
+    folder = request.app.state.data_dir / "captions" / project["id"]
+    plan = caption_plan.saved(folder, source, timeline, lines)
+    if plan:
+        return JSONResponse({"plan": plan})
+    runner: JobRunner = request.app.state.runner
+    # A job that waits or runs may belong to an older edit. The player asks again after it.
+    job_id = runner.active("caption_plan", project["id"]) or runner.start(
+        "caption_plan", {}, project_id=project["id"]
+    )
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_caption_font(request: Request):
+    return FileResponse(
+        FONT_FILE, media_type="font/otf", headers={"Cache-Control": "max-age=86400"}
+    )
 
 
 def _delete_caption_previews(project_id: str) -> None:
@@ -1863,16 +1892,34 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
                 return {"project_id": project_id, "reel_url": None, "meaning": len(found)}
         result = project.get("result") or {}
         segments = result.get("segments", [])
-        crops = None
-        if timeline.get("shape") != "source" and timeline.get("crop_x") is None:
-            crops = vision.follow_faces(project.get("video_path"), timeline, report)
+        source, crops, plan = project.get("video_path"), None, None
+        if caption_plan.needed(timeline):
+            # The same plan as in the player. When the player has it already, this takes no time.
+            plan = caption_plan.make(
+                data_dir / "captions" / project_id, source, timeline, segments, report
+            )
+            crops = plan["crops"]
+        elif timeline.get("shape") != "source" and timeline.get("crop_x") is None:
+            crops = vision.follow_faces(source, timeline, report)
         report("Rendering video", 0.4)
         reel_path = render_timeline(
-            project.get("video_path"), timeline, segments, crops=crops, report=report
+            source, timeline, segments, crops=crops, report=report, plan=plan
         )
         report("Saving video", 0.9)
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
         return {"project_id": project_id, "reel_url": reel_url, "revision": revision}
+
+    def handle_caption_plan(job: dict, report) -> dict:
+        project_id = job.get("project_id")
+        project = store.project(project_id) if project_id and _valid_id(project_id) else None
+        if not project or not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        if caption_plan.needed(project["timeline"]):
+            lines = (project.get("result") or {}).get("segments", [])
+            folder = data_dir / "captions" / project_id
+            source = project.get("video_path")
+            caption_plan.make(folder, source, project["timeline"], lines, report)
+        return {"project_id": project_id}
 
     def handle_caption_preview(job: dict, report) -> dict:
         project_id = job.get("project_id")
@@ -2136,6 +2183,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         "clip": handle_clip,
         "render": handle_render,
         "caption_preview": handle_caption_preview,
+        "caption_plan": handle_caption_plan,
         "edit": handle_edit,
         "editing_copy": handle_editing_copy,
         "look": handle_look,
@@ -2186,6 +2234,8 @@ def create_app(
         Route("/api/projects/{id}/proposal/preview", api_project_preview_proposal, methods=["GET"]),
         Route("/api/projects/{id}/proposal/apply", api_project_apply_proposal, methods=["POST"]),
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
+        Route("/api/projects/{id}/caption-plan", api_project_caption_plan, methods=["POST"]),
+        Route("/api/caption-font", api_caption_font, methods=["GET"]),
         Route("/api/projects/{id}/meaning", api_project_meaning, methods=["POST"]),
         Route("/api/projects/{id}/meaning/fine", api_project_meaning_fine, methods=["POST"]),
         Route("/api/projects/{id}/review-sheet", api_project_review_sheet, methods=["GET"]),

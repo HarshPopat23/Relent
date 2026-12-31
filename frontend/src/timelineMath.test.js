@@ -5,9 +5,11 @@ import {
   clampZoom,
   cutPlaces,
   editFrameToSource,
+  editSecond,
   nextPlaybackTarget,
   nextZoom,
   opRange,
+  plannedCenter,
   sourceFrameToEdit,
   totalFrames,
   automaticCrop,
@@ -92,4 +94,22 @@ test('cutPlaces finds every cut, and no cut where a piece was only split', () =>
     { frame: 300, from: 400, to: 50 },
   ]);
   assert.deepEqual(cutPlaces(null), []);
+});
+
+test('captions follow the edit, also after a cut', () => {
+  const timeline = { rate: '25/1', length: 500, clips: [{ id: 1, in: 100, out: 150 }, { id: 2, in: 50, out: 75 }] };
+  assert.equal(editSecond(timeline, 4), 0);
+  assert.equal(editSecond(timeline, 5), 1);
+  assert.equal(editSecond(timeline, 2), 2);
+  assert.equal(editSecond(timeline, 6), null);
+});
+
+test('the crop of the finished video, for each camera', () => {
+  const timeline = { rate: '25/1', length: 500, clips: [{ id: 1, in: 100, out: 150 }, { id: 2, in: 50, out: 75 }] };
+  const crops = [[[0, 0.2], [30, 0.7]], [[0, 0.5]]];
+  assert.equal(plannedCenter(timeline, crops, 110), 0.2);
+  assert.equal(plannedCenter(timeline, crops, 131), 0.7);
+  assert.equal(plannedCenter(timeline, crops, 60), 0.5);
+  assert.equal(plannedCenter(timeline, crops, 200), null);
+  assert.equal(plannedCenter(timeline, null, 110), null);
 });

@@ -197,6 +197,110 @@ def test_words_that_look_like_commands_are_only_text(tmp_path):
     assert "\\fs900" not in text and "\\N" not in text
 
 
+# A fast speaker. The second of each word is from a real talk.
+FAST = [
+    (0.0, "which"), (0.16, "means"), (0.4, "I"), (0.56, "had"), (0.64, "to"), (0.8, "write"),
+    (1.04, "a"), (1.12, "lot"), (1.28, "of"), (1.44, "papers."), (2.42, "Now"), (2.72, "when"),
+    (2.88, "a"), (2.96, "normal"), (3.2, "student"), (3.44, "writes"), (3.68, "a"),
+    (3.76, "paper,"), (4.0, "they"), (4.08, "might"), (4.24, "spread"), (4.48, "the"),
+    (4.64, "work"), (4.8, "out"), (5.0, "a"), (5.05, "little"), (5.28, "like"), (5.36, "this."),
+]  # fmt: skip
+
+
+def _fast():
+    ends = [at for at, _ in FAST[1:]] + [5.75]
+    words = [[at, min(end, at + 0.4), word] for (at, word), end in zip(FAST, ends, strict=True)]
+    return {"start": 0.0, "end": 5.75, "text": " ".join(w[2] for w in words), "words": words}
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
+def test_the_big_word_can_be_read_also_when_someone_talks_fast(size):
+    found = captions.phrases(output_words(_timeline(), [_fast()]))
+    placed = captions.place(found, _seen((0.4, 0.2, 0.55, 0.45)), *size)
+    assert len(placed) == len(FAST)
+    for phrase in found:
+        words = [word for word in placed if word["until"] == phrase["end"]]
+        assert phrase["end"] - phrase["start"] >= 0.78
+        lowest = max(word["y"] for word in words)
+        big = max(words, key=lambda word: (word["size"], word["y"] == lowest))
+        assert big["until"] - big["start"] >= 0.55, big["text"]
+        assert captions._plain(big["text"]) not in captions.SMALL_WORDS
+    # Words stay close to the sound, and in the same order.
+    for at, word in zip(
+        [at for at, _ in FAST], sorted(placed, key=lambda w: w["start"]), strict=True
+    ):
+        assert abs(word["start"] - at) <= 0.3, word["text"]
+
+
+def test_no_small_word_stands_alone_above():
+    for text in ("to hang with you", "from laughing at the stuff", "it's I laugh myself sick"):
+        found = captions.phrases(output_words(_timeline(), [_line(text)]))
+        assert 1 not in captions._upper_words(found[0]["words"]), text
+
+
+def test_get_waits_for_its_verb():
+    line = _line("when you come on the pod or even when I just get to hang with you", step=0.17)
+    found = captions.phrases(output_words(_timeline(), [line]))
+    assert all(phrase["words"][-1]["text"] != "get" for phrase in found)
+
+
+def test_a_stack_has_one_straight_side():
+    words = captions.tidy(
+        [
+            {"start": n, "end": n + 1, "text": t, "line": 0}
+            for n, t in enumerate("it's I laugh".split())
+        ]
+    )
+    for side in ("left", "right"):
+        block = captions._block(words, 90, 180, 900, 0, "stack", side)
+        rows = {}
+        for word in block["words"]:
+            rows.setdefault(word["y"], []).append(word)
+        # "I" is never alone in a row.
+        assert [[word["text"] for word in row] for row in rows.values()] == [
+            ["it\u2019s"],
+            ["I", "laugh"],
+        ]
+        edges = [
+            min(w["x"] for w in row) if side == "left" else max(w["x"] + w["width"] for w in row)
+            for row in rows.values()
+        ]
+        assert max(edges) - min(edges) < 1
+
+
+def _picture_with(busy, light, faces=(), seconds=4):
+    return [
+        {
+            "at": n / 3,
+            "faces": list(faces),
+            "light": light.astype("uint8"),
+            "busy": busy.astype("uint8"),
+        }
+        for n in range(seconds * 3)
+    ]
+
+
+def test_words_do_not_cover_a_chart():
+    busy, light = numpy.zeros((32, 32)), numpy.full((32, 32), 250)
+    busy[20:30, 3:30] = 120
+    found = captions.phrases(output_words(_timeline(), [_line("so you know the answer")]))
+    placed = captions.place(found, _picture_with(busy, light), 1280, 720)
+    assert max(box[3] for box in _boxes(placed)) <= 20 / 32 * 720
+    # White letters cannot be read on a white slide.
+    assert all(word["dark"] for word in placed)
+
+
+def test_a_crowd_does_not_make_the_words_small():
+    faces = [(n / 8, 0.7, n / 8 + 0.05, 0.8) for n in range(8)]
+    picture = numpy.full((32, 32), 40)
+    found = captions.phrases(output_words(_timeline(), [_line("they might spread the work out")]))
+    placed = captions.place(found, _picture_with(picture, picture, faces), 1280, 720)
+    assert max(word["size"] for word in placed) >= 0.84 * captions.SIZES["wide"][1] * 720
+    for x0, y0, x1, y1 in _boxes(placed):
+        for left, top, right, bottom in faces:
+            assert x1 < left * 1280 or x0 > right * 1280 or y1 < top * 720 or y0 > bottom * 720
+
+
 def test_part_of_an_edit():
     timeline = apply_op(_timeline(), {"type": "remove", "in": 100, "out": 200})
     part = part_of(timeline, 80, 50)
@@ -285,21 +389,33 @@ def test_ffmpeg_draws_the_words_where_they_were_planned(grey_video, monkeypatch,
 
 def test_the_clean_style_does_not_look_for_faces(grey_video, monkeypatch):
     monkeypatch.setenv("VIDEO_ENCODER", "cpu")
-    monkeypatch.setattr(vision, "heads_in_edit", lambda *a, **k: pytest.fail("not needed"))
+    monkeypatch.setattr(vision, "look_at_pieces", lambda *a, **k: pytest.fail("not needed"))
     path = video_clipper.render_timeline(
         grey_video, _timeline(6.0), [_line(TALK)], output_name="test_clean.mp4"
     )
     video_clipper.os.remove(path)
 
 
-def test_heads_are_found_in_the_picture_that_the_viewer_sees(grey_video, monkeypatch):
-    monkeypatch.setattr(vision, "_faces", lambda picture: [(36.0, 64.0, 72.0, 128.0)])
+def test_pictures_are_read_once_and_seen_as_the_viewer_sees_them(grey_video, monkeypatch):
+    # A face in the middle of the wide picture, 640 x 360.
+    monkeypatch.setattr(vision, "_faces", lambda picture: [(288.0, 72.0, 352.0, 144.0)])
     timeline = apply_op(_timeline(6.0), {"type": "remove", "in": 50, "out": 100})
-    views = [video_clipper._crop("vertical", [(0, 0.5)], resize=False)] * 2
-    seen = vision.heads_in_edit(grey_video, timeline, views, (180, 320))
-    assert seen[0]["faces"] == [(0.2, 0.2, 0.4, 0.4)]
-    times = [one["at"] for one in seen]
-    assert times == sorted(times) and 3.6 < times[-1] < 4.0
+    looks = vision.look_at_pieces(grey_video, timeline)
+    assert set(looks) == {*range(0, 50, 8), *range(104, 150, 8)}
+    pictures = vision._pictures
+    monkeypatch.setattr(vision, "_pictures", lambda *a: pytest.fail("read again"))
+    assert len(vision.look_at_pieces(grey_video, timeline, looks)) == len(looks)
+    monkeypatch.setattr(vision, "_pictures", pictures)
+    assert 72 in vision.look_at_pieces(grey_video, _timeline(6.0), looks)
+
+    whole = [[(0, (0.0, 0.0, 1.0, 1.0))]] * 2
+    seen = vision.seen_in_edit(timeline, looks, whole)
+    assert [one["at"] for one in seen] == sorted(one["at"] for one in seen)
+    assert seen[0]["faces"][0] == pytest.approx((0.45, 0.2, 0.55, 0.4))
+    tall = video_clipper.crop_box("vertical", 0.5, 640, 360)
+    seen = vision.seen_in_edit(timeline, looks, [[(0, tall)], [(0, (0.0, 0.0, 0.3, 1.0))]])
+    assert seen[0]["faces"][0] == pytest.approx((0.342, 0.2, 0.658, 0.4), abs=0.01)
+    assert seen[-1]["faces"] == []
 
 
 def test_preview_apply_and_undo(tmp_path, grey_video, monkeypatch):
@@ -351,3 +467,68 @@ def test_preview_apply_and_undo(tmp_path, grey_video, monkeypatch):
 
         assert client.delete(url).status_code == 200
         assert client.get(second["result"]["preview_url"]).status_code == 404
+
+
+def test_the_player_and_the_video_use_the_same_plan(tmp_path, grey_video, monkeypatch):
+    monkeypatch.setenv("VIDEO_ENCODER", "cpu")
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    project = app.state.store.create_project(
+        "Plan",
+        grey_video,
+        {"title": "c", "segments": [_line(TALK)]},
+        new_timeline(Fraction(25), 6),
+    )
+    url = f"/api/projects/{project}"
+    folder = tmp_path / "data" / "captions" / project
+    reads, plans = [], []
+    look, render = vision._pictures, server.render_timeline
+    monkeypatch.setattr(vision, "_pictures", lambda *a: reads.append(a) or look(*a))
+    monkeypatch.setattr(
+        server, "render_timeline", lambda *a, **k: plans.append(k["plan"]) or render(*a, **k)
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+
+        def finish(answer):
+            assert answer.status_code == 202, answer.json()
+            for _ in range(600):
+                job = client.get(f"/api/jobs/{answer.json()['job_id']}").json()
+                if job["status"] in {"done", "failed"}:
+                    assert job["status"] == "done", job
+                    return job
+                time.sleep(0.05)
+            raise AssertionError("The job did not end.")
+
+        def edit(**op):
+            revision = client.get(url).json()["revision"]
+            answer = client.post(f"{url}/edits", json={"revision": revision, "op": op})
+            assert answer.status_code == 200
+
+        # Without this style there is nothing to do.
+        assert client.post(f"{url}/caption-plan").json() == {"plan": None}
+        edit(type="set", captions=True, caption_style="big_small")
+        finish(client.post(f"{url}/caption-plan"))
+        plan = client.post(f"{url}/caption-plan").json()["plan"]
+        assert [word["text"] for word in plan["words"]][:3] == ["if", "you", "let"]
+        assert plan["size"] == [640, 360]
+        assert len(reads) == 1
+
+        # The video takes the same plan and does not look at the pictures again.
+        finish(client.post(f"{url}/render", json={"anyway": True}))
+        assert plans[0]["words"] == plan["words"] and len(reads) == 1
+
+        # After a cut there is a new plan, and only for known pictures nothing is read.
+        edit(type="remove", **{"in": 0, "out": 25})
+        finish(client.post(f"{url}/caption-plan"))
+        assert client.post(f"{url}/caption-plan").json()["plan"]["words"] != plan["words"]
+        assert len(reads) == 1
+
+        # A broken file is made again.
+        (folder / "plan.json").write_text("{", encoding="utf-8")
+        (folder / "looks.npz").write_bytes(b"no")
+        finish(client.post(f"{url}/caption-plan"))
+        assert client.post(f"{url}/caption-plan").json()["plan"]["words"]
+
+        font = client.get("/api/caption-font")
+        assert font.status_code == 200 and font.content[:4] == b"OTTO"
+        assert client.delete(url).status_code == 200
+        assert not folder.exists()

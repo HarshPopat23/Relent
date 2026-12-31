@@ -114,6 +114,9 @@ Downloads the same edit as FCPXML 1.9 for DaVinci Resolve. Resolve 21 does not f
 ### `POST /api/projects/{id}/caption-preview`
 Body: `{"style": "big_small" | "clean", "at": 0}`. Starts a job that shows a caption style on 5 seconds of the edit, from the first word after frame `at`. The result of the job has `preview_url`. The edit does not change. To use a style, send the edit `{"type": "set", "captions": true, "caption_style": "big_small"}`.
 
+### `POST /api/projects/{id}/caption-plan`
+The size, place and time of every caption word in the edit, for the player: `{"plan": {"words": [...], "size": [width, height], "crops": [...]}}`. When the plan is not there yet, it starts a job and returns `{"job_id": "..."}`. Ask again when the job is done. `{"plan": null}`: this edit has no captions of this kind.
+
 ### `GET /api/projects/{id}/export/captions.srt`
 Downloads UTF-8 SRT captions aligned to the saved timeline.
 

@@ -355,40 +355,118 @@ def crop_for(clip_start: float, clip_end: float, seen: list[dict]) -> float:
     return faces[len(faces) // 2] if faces else 0.5
 
 
-def heads_in_edit(
-    video_path: str, timeline: dict, views: list[str], size: tuple[int, int], report=None
-) -> list[dict]:
-    """Where the faces are in the finished edit, three times a second. Captions keep them free.
+# Small maps of the picture: how light it is, and how much there is to see (lines, letters, faces).
+MAP_WIDTH, MAP_HEIGHT = 64, 36
+LOOK_WIDTH = 800
 
-    views: for each piece, the FFmpeg crop that the finished video has. Every entry has the second
-    in the edit, the edges (0 to 1) of the clear faces, biggest first, and how light the picture is.
+
+def _maps(picture) -> tuple:
+    """Two small maps of one picture, 0 to 255: how light it is, and how many edges it has."""
+    import cv2
+    import numpy
+
+    grey = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY)
+    across = cv2.Sobel(grey, cv2.CV_32F, 1, 0)
+    down = cv2.Sobel(grey, cv2.CV_32F, 0, 1)
+    edges = numpy.minimum(cv2.magnitude(across, down), 255)
+    small = (MAP_WIDTH, MAP_HEIGHT)
+    light = cv2.resize(grey, small, interpolation=cv2.INTER_AREA)
+    busy = cv2.resize(edges, small, interpolation=cv2.INTER_AREA)
+    return light, numpy.clip(busy, 0, 255).astype(numpy.uint8)
+
+
+def look_at_pieces(
+    video_path: str, timeline: dict, known: dict | None = None, report=None
+) -> dict[int, dict]:
+    """Faces and maps of the whole picture, three times a second, by frame of the video.
+
+    The same frames count for every edit and every shape. So with the pictures that are known from
+    before, only new parts of the video are read.
     """
+    rate = Fraction(timeline["rate"])
+    every = max(1, round(rate / 3))
+    found = known if known is not None else {}
+    missing: list[list[int]] = []
+    for clip in timeline["clips"]:
+        first = -(-clip["in"] // every)
+        for number in range(first * every, max(clip["out"], first * every + 1), every):
+            if number in found:
+                continue
+            if missing and missing[-1][1] == number - every:
+                missing[-1][1] = number
+            else:
+                missing.append([number, number])
+    if not missing:
+        return found
+    info = media_info(video_path)
+    width, height = info["width"] or 1920, info["height"] or 1080
+    part = min(1, LOOK_WIDTH / max(width, height))
+    size = tuple(max(2, round(side * part / 2) * 2) for side in (width, height))
+    view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
+    total, done = sum((last - first) // every + 1 for first, last in missing), 0
+    for first, last in missing:
+        start = max(0.0, float((first - Fraction(1, 4)) / rate))
+        pictures = _pictures(video_path, start, rate, last - first + 1, view, size)
+        for index, picture in enumerate(pictures):
+            if report and done % 15 == 0:
+                report("Finding a place for the captions", 0.05 + 0.3 * done / total)
+            done += 1
+            light, busy = _maps(picture)
+            faces = [
+                (left / size[0], top / size[1], right / size[0], bottom / size[1])
+                for left, top, right, bottom in _faces(picture)
+            ]
+            found[first + index * every] = {"faces": faces, "light": light, "busy": busy}
+    return found
+
+
+def _part_of_map(values, left: float, top: float, right: float, bottom: float):
     import cv2
 
+    rows, columns = values.shape
+    x0, x1 = int(left * columns), max(int(left * columns) + 1, round(right * columns))
+    y0, y1 = int(top * rows), max(int(top * rows) + 1, round(bottom * rows))
+    return cv2.resize(values[y0:y1, x0:x1], (32, 32), interpolation=cv2.INTER_AREA)
+
+
+def seen_in_edit(
+    timeline: dict, looks: dict[int, dict], boxes: list[list[tuple[int, tuple]]]
+) -> list[dict]:
+    """What the viewer sees in the finished edit: the second, the faces and the maps.
+
+    boxes: for each piece, (first frame in the piece, (left, top, right, bottom) of the crop).
+    """
     rate = Fraction(timeline["rate"])
     every = max(1, round(rate / 3))
     found, position = [], 0
-    for number, (clip, view) in enumerate(zip(timeline["clips"], views, strict=True)):
-        if report:
-            report("Finding a place for the captions", 0.05 + 0.3 * number / len(views))
-        frames = clip["out"] - clip["in"]
-        start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
-        small = (
-            f"{view.strip(',') or 'null'},select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
-        )
-        for index, picture in enumerate(_pictures(video_path, start, rate, frames, small, size)):
-            grey = cv2.cvtColor(
-                cv2.resize(picture, (32, 32), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY
+    for clip, steps in zip(timeline["clips"], boxes, strict=True):
+        first = -(-clip["in"] // every) * every
+        for number in range(first, max(clip["out"], first + 1), every):
+            one = looks.get(number)
+            if one is None:
+                continue
+            inside = min(number, clip["out"] - 1) - clip["in"]
+            left, top, right, bottom = next(
+                box for frame, box in reversed(steps) if frame <= max(0, inside)
             )
+            wide, high = right - left, bottom - top
+            faces = []
+            for x0, y0, x1, y1 in one["faces"]:
+                seen = max(0, min(x1, right) - max(x0, left)) * max(
+                    0, min(y1, bottom) - max(y0, top)
+                )
+                if seen < 0.4 * (x1 - x0) * (y1 - y0):
+                    continue
+                faces.append(
+                    ((x0 - left) / wide, (y0 - top) / high, (x1 - left) / wide, (y1 - top) / high)
+                )
             found.append(
                 {
-                    "at": float((position + index * every) / rate),
-                    "faces": [
-                        (left / size[0], top / size[1], right / size[0], bottom / size[1])
-                        for left, top, right, bottom in _faces(picture)
-                    ],
-                    "light": grey,
+                    "at": float((position + max(0, inside)) / rate),
+                    "faces": faces,
+                    "light": _part_of_map(one["light"], left, top, right, bottom),
+                    "busy": _part_of_map(one["busy"], left, top, right, bottom),
                 }
             )
-        position += frames
+        position += clip["out"] - clip["in"]
     return found
