@@ -9,7 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Zooms move like a camera. The picture goes to the face and not only closer, it starts and stops softly, and it still comes a little closer while it stays. In the middle of a shot it goes back slowly and does not jump. The usual sizes are a little stronger.
+- When several people sit in one wide picture, automatic zooms and "Camera angles" show the person who speaks, like a second camera, and the wide picture comes back in between. Each zoom block has a choice for who is in it. It works on your computer, with the speaker model that vertical videos use already.
+- A zoomed picture is a little sharper, and zooms in vertical videos take about half as long to make.
+
 ### Fixed
+- A vertical video stands still when the same person only moves. Before, it jumped in dark pictures, and zooms ended there.
+- Shirts and hands do not count as titles any more, so zooms are not small because of them.
+- A zoom ends when a new picture starts to come in, for example as a growing circle.
 - Zooms end at real camera cuts only. Before, a hand or a head that moves in a dark picture counted as a new camera, so zooms stopped there and many places were refused. Slow fades between two cameras count as a cut too.
 - Automatic zooms, and "Camera angles", give about as many zooms as you ask for. Long parts without a zoom get one, and another camera distance can start with the cut itself.
 - A zoom never pushes a title out of the picture, also a small one such as a name, a place or a subtitle that comes and goes. It goes around another point, or less close.

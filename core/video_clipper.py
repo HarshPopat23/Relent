@@ -536,8 +536,9 @@ def render_timeline(
         words, size = plan["words"], plan["size"]
     if report and (styled or moves):
         report("Rendering video", 0.4)
-    # More pixels than the finished video has: then zoom first.
-    big = bool(moves) and (media_info(video_path)["height"] or 0) > 1920
+    # Zoom first, before a vertical or square picture gets its final size. From a big video nothing is
+    # lost then, and from a small one it is more than two times faster and looks the same.
+    big = bool(moves)
     try:
         for number, clip in enumerate(timeline["clips"]):
             # Start a quarter of a frame early, so rounding can never skip the first frame.

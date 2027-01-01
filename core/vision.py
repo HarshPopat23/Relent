@@ -423,13 +423,24 @@ def _camera_cuts(small: list, rate: Fraction) -> list[int]:
     values = numpy.stack(small).astype(numpy.float32).reshape(len(small), -1)
     steps = numpy.abs(values[1:] - values[:-1]).mean(axis=1)
     last, found = len(values) - 1, []
+    near_second = round(rate * 0.5)
     for frame in numpy.flatnonzero(steps > 4) + 1:
         near = numpy.concatenate([steps[max(0, frame - 9) : frame - 1], steps[frame : frame + 8]])
         usual = float(numpy.median(near)) if len(near) else 0.0
         # After a flash the old picture comes back.
         apart = numpy.abs(values[min(last, frame + 4)] - values[max(0, frame - 5)]).mean()
         if steps[frame - 1] > 6 * (usual + 0.3) and apart > 0.5 * steps[frame - 1]:
-            found.append(int(frame))
+            # When the new picture comes in as a growing circle or from the side, the change starts
+            # some frames earlier.
+            start = int(frame)
+            earlier = steps[max(0, frame - 1 - 3 * near_second) : max(0, frame - 1 - near_second)]
+            calm = float(numpy.median(earlier)) if len(earlier) else usual
+            while start > max(1, frame - near_second) and steps[start - 2] > 4 * (calm + 0.5):
+                start -= 1
+            if found and (steps[found[-1] : frame - 1] > 4 * (calm + 0.5)).all():
+                # Still the same change.
+                continue
+            found.append(start if frame - start > 2 else int(frame))
     for half in (round(rate * 0.2), round(rate * 0.4)):
         half = max(2, half)
         if len(values) <= 2 * half:
@@ -447,6 +458,64 @@ def _camera_cuts(small: list, rate: Fraction) -> list[int]:
             if apart[place] >= best and all(abs(frame - one) > 2 * half for one in found):
                 found.append(frame)
     return sorted(found)
+
+
+def speakers(video_path: str, timeline: dict, looks: dict[int, dict], report=None) -> list[dict]:
+    """Who speaks when, in shots that show several people next to each other.
+
+    Each part has in and out (frames of the source) and who (the place of the speaker, 0 to 1 from
+    left to right). Shots where this is not clear are not in the list.
+    """
+    rate, info = Fraction(timeline["rate"]), media_info(video_path)
+    if not info["width"]:
+        return []
+    size = (800, max(2, round(800 * info["height"] / info["width"] / 2) * 2))
+    cuts = sorted(look["camera"] for look in looks.values() if look.get("camera", -1) >= 0)
+
+    def several(look: dict) -> bool:
+        faces = look["faces"]
+        tall = max((face[3] - face[1] for face in faces), default=0)
+        middles = [(f[0] + f[2]) / 2 for f in faces if f[3] - f[1] >= 0.6 * tall]
+        return len(middles) > 1 and max(middles) - min(middles) > 0.22
+
+    found = []
+    for clip in timeline["clips"]:
+        edges = [clip["in"], *(c for c in cuts if clip["in"] < c < clip["out"]), clip["out"]]
+        for first, last in zip(edges, edges[1:], strict=False):
+            here = [several(looks[n]) for n in looks if first <= n < last]
+            if last - first < 2 * rate or not here or sum(here) * 2 <= len(here):
+                continue
+            if report:
+                report("Finding out who is speaking", 0.6)
+            start = max(0.0, float((first - Fraction(1, 4)) / rate))
+            turns = _follow_speaker(video_path, start, float((last - first) / rate), size) or []
+            starts = [first + round(second * rate) for second, _ in turns]
+            found += [
+                {"in": begin, "out": end, "who": round(who, 3)}
+                for begin, end, (_, who) in zip(starts, [*starts[1:], last], turns, strict=False)
+            ]
+    return found
+
+
+def _real_edges(edges: list[int], cameras: list[int], biggest: list, every: int, rate) -> list[int]:
+    """Leave out edges where the same person only moved.
+
+    _shot_edges finds them in dark pictures. The crop would jump there, in the middle of a shot.
+    biggest: the biggest face in every picture, or None.
+    """
+    found, near = [0], max(1, round(rate * 0.75 / every))
+    for edge in edges[1:]:
+        place = -(-edge // every)
+        before = [face for face in biggest[max(0, place - near) : place] if face]
+        after = [face for face in biggest[place : place + near] if face]
+        if not any(abs(edge - cut) <= rate * 0.7 for cut in cameras) and before and after:
+            (left, right), (new_left, new_right) = before[-1], after[0]
+            wide, new_wide = right - left, new_right - new_left
+            moved = abs((left + right) - (new_left + new_right)) / 2
+            if moved < 0.9 * wide and 0.7 < new_wide / wide < 1.4:
+                continue
+        found.append(edge)
+    return found
 
 
 def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tuple]]:
@@ -488,7 +557,9 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
             biggest.append(people[0] if people else None)
             looks.append(columns)
         steps = []
-        edges = _shot_edges(small, rate)
+        edges = _real_edges(
+            _shot_edges(small, rate), _camera_cuts(small, rate), biggest, every, rate
+        )
         for first, last in zip(edges, [*edges[1:], frames], strict=True):
             # Leave out the edges of a shot, where a fade can still show the other picture.
             inside = [p for i, p in enumerate(places) if first + every <= i * every < last - every]
@@ -638,6 +709,32 @@ def _maps(picture, faces=()) -> tuple:
     return light, numpy.clip(busy, 0, 255).astype(numpy.uint8), written, lines
 
 
+def _with_last(pictures):
+    """(the picture before, this picture). The first one is its own "before"."""
+    before = None
+    for picture in pictures:
+        yield (picture if before is None else before), picture
+        before = picture
+
+
+def _stands_still(before, picture, line: tuple[int, int, int, int]) -> bool:
+    """True when the letters are at exactly the same pixels as in the picture before.
+
+    Folds of a shirt and fingers can look like letters too, but they move.
+    """
+    import cv2
+    import numpy
+
+    x0, y0, x1, y1 = line
+    old, new = (
+        cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(numpy.float32)
+        for image in (before, picture)
+    )
+    edges = cv2.magnitude(cv2.Sobel(new, cv2.CV_32F, 1, 0), cv2.Sobel(new, cv2.CV_32F, 0, 1))
+    letters = edges >= numpy.percentile(edges, 60)
+    return float(numpy.abs(new - old)[letters].mean()) < 0.2 * (float(new[letters].std()) + 5)
+
+
 def look_at_pieces(
     video_path: str, timeline: dict, known: dict | None = None, report=None
 ) -> dict[int, dict]:
@@ -645,7 +742,7 @@ def look_at_pieces(
 
     "cut" is the first frame of a new camera shot since the picture before it, or -1. "camera" is the
     same without places where somebody only moves. "far" are faces too small for captions, and
-    "lines" are lines of text. Only zooms use these three.
+    "lines" are lines of text that stand still, like a title. Only zooms use these three.
 
     The same frames count for every edit and every shape. So with the pictures that are known from
     before, only new parts of the video are read.
@@ -671,19 +768,21 @@ def look_at_pieces(
     size = tuple(max(2, round(side * part / 2) * 2) for side in (width, height))
     view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
 
-    def study(_, picture) -> tuple:
+    def study(_, pair) -> tuple:
+        before, picture = pair
         every_face = _faces(picture, FAR_FACE_HEIGHT)
         least = MIN_FACE_HEIGHT * picture.shape[0]
         here = [face for face in every_face if face[3] - face[1] >= least]
         far = [face for face in every_face if face[3] - face[1] < least]
-        return here, far, _maps(picture, here)
+        *maps, lines = _maps(picture, here)
+        return here, far, (*maps, [line for line in lines if _stands_still(before, picture, line)])
 
     total, done = sum((last - first) // every + 1 for first, last in missing), 0
     for first, last in missing:
         start = max(0.0, float((first - Fraction(1, 4)) / rate))
         tiny: list = []
         pictures = _pictures(video_path, start, rate, last - first + 1, view, size, tiny)
-        for index, (here, far, maps) in enumerate(_each(pictures, study)):
+        for index, (here, far, maps) in enumerate(_each(_with_last(pictures), study)):
             if report and done % 15 == 0:
                 report("Finding a place for the captions", 0.05 + 0.3 * done / total)
             done += 1

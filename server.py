@@ -2188,8 +2188,13 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             styled = timeline["captions"] and timeline.get("caption_style", "clean") != "clean"
             words = plan_captions(source, timeline, segments, crops, looks) if styled else None
             captions = caption_boxes(timeline, segments, words)
+            # A vertical video goes to the speaker already.
+            wide = timeline["shape"] == "source"
+            talks = (
+                caption_plan.speakers_of(folder, source, timeline, looks, report) if wide else []
+            )
             return zoom.plan(
-                timeline, segments, looks, boxes, sound, kind, strength, often, captions
+                timeline, segments, looks, boxes, sound, kind, strength, often, captions, talks
             )
 
     def handle_zoom_auto(job: dict, report) -> dict:

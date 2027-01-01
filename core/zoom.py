@@ -17,24 +17,33 @@ from core.captions import SMALL_WORDS, _plain, _weight
 
 # The strengths that the user can choose, for each kind. "angle" has a near and a nearer one.
 STRENGTHS = {
-    "soft": {"punch": 1.12, "smooth": 1.12, "push": 1.08, "angle": (1.12, 1.22), "pull": 1.2},
-    "normal": {"punch": 1.18, "smooth": 1.18, "push": 1.12, "angle": (1.18, 1.34), "pull": 1.3},
-    "strong": {"punch": 1.28, "smooth": 1.28, "push": 1.2, "angle": (1.28, 1.5), "pull": 1.45},
+    "soft": {"punch": 1.15, "smooth": 1.15, "push": 1.1, "angle": (1.15, 1.28), "pull": 1.2},
+    "normal": {"punch": 1.25, "smooth": 1.25, "push": 1.18, "angle": (1.25, 1.42), "pull": 1.3},
+    "strong": {"punch": 1.38, "smooth": 1.38, "push": 1.28, "angle": (1.38, 1.6), "pull": 1.45},
 }
 # About one zoom in this many seconds, and the shortest time between two zooms.
 OFTEN = {"few": (11.0, 4.0), "normal": (6.5, 1.8), "many": (4.0, 0.5)}
 # Shortest and longest zoom of each kind, in seconds.
 LENGTHS = {
     "punch": (0.8, 2.6),
-    "smooth": (1.3, 4.2),
+    "smooth": (1.8, 4.2),
     "push": (2.2, 9.0),
     "angle": (1.5, 5.0),
     "pull": (2.6, 5.0),
 }
+# A zoom that stays is best about this long.
+BEST_LENGTH = {"punch": 1.6, "smooth": 3.0}
 # A sentence of this many seconds is long enough for a slow push.
 CALM_LENGTH = 3.5
-# A smooth zoom needs this long to come and to go.
-GLIDE = 0.4
+# A smooth zoom needs this long to come, a punch this long, and every zoom this long to go.
+GLIDE, SNAP, BACK = 0.6, 0.28, 0.5
+# While a zoom stays, it still comes this part of the way closer. A picture that stands completely
+# still after a move looks like a machine.
+CREEP = 0.1
+# Where the middle of the face goes in a zoom, as parts of the picture.
+FACE_X, FACE_Y = 0.5, 0.38
+# In a picture of several people, the face of the speaker becomes this high. Never closer than this.
+SPEAKER_FACE, CLOSEST = {"soft": 0.3, "normal": 0.36, "strong": 0.42}, 1.8
 # A smaller zoom than this looks like a mistake. Then there is no zoom.
 SMALLEST = 1.04
 # Parts shorter than this are only a flash.
@@ -198,13 +207,21 @@ def _titles(
                 tracks.append([(index, line)])
     found = []
     for track in tracks:
-        if len(track) < 3:
+        if len(track) < 4:
             continue
         start, end = track[0][0], track[-1][0]
         boxes = sorted(line for _, line in track)
         box = boxes[len(boxes) // 2]
         if box[3] > 0.97:
             # A title is never cut by the edge of the picture. This is something on a table.
+            continue
+        again = sum(
+            any(_same_line(box, line) for line in looks[number].get("lines", []))
+            for index, number in enumerate(near)
+            if index < start - 1 or index > end + 1
+        )
+        if again > 1:
+            # It was there before, and somebody only stood in front of it: a sign or a cup.
             continue
         shots = [0, *(i for i, n in enumerate(near) if i and _between(cameras, near[i - 1], n))]
         here = [i for i in shots if start < i <= end]
@@ -251,11 +268,13 @@ def _inside(box: tuple, seen: tuple) -> tuple | None:
 
 
 def _seen_in(
-    timeline: dict, looks: dict[int, dict], cameras: set[int], boxes, captions, first, last
+    timeline: dict, looks: dict, cameras: set[int], boxes, captions, first, last, who=None
 ) -> list[dict]:
     """What the viewer sees in each picture of a part without a cut.
 
-    people: the faces. keep: what must stay in the picture too, such as a title. words: captions.
+    people: the faces that stay in the picture. others: faces that may leave it, when the zoom is
+    for one person. who: the place of this person from left to right, as a part of the source.
+    keep: what must stay in the picture too, such as a title. words: captions.
     """
     near = _around(timeline, looks, first, last)
     titles, far = _titles(looks, cameras, near), _far_person(looks, cameras, near, first, last)
@@ -272,8 +291,14 @@ def _seen_in(
             keep.append((x0 - 1.2 * wide, y0 - 0.4 * high, x1 + 1.2 * wide, y1 + 3 * high))
         # A word between two pictures counts for both.
         words = [w for w in captions if w["start"] - 0.2 < at < w["until"] + 0.2]
+        others = []
+        if who is not None and not small and len(people) > 1:
+            place = (who - box[0]) / (box[2] - box[0])
+            people = sorted(people, key=lambda face: abs((face[0] + face[2]) / 2 - place))
+            people, others = people[:1], people[1:]
         seen.append(
             {"frame": frame, "people": small or people, "far": bool(small), "keep": keep}
+            | {"others": others}
             | {"words": words, "look": look, "box": box}
         )
     return seen
@@ -340,15 +365,23 @@ def _hurts(words: list[dict], people: list[tuple], look: dict, box: tuple, zoome
     return worst
 
 
+def _share_seen(face: tuple, size: float, x: float) -> float:
+    """How much of a face is still in the picture from left to right, from 0 to 1."""
+    left, right = (x + (value - x) * size for value in (face[0], face[2]))
+    return max(0.0, min(1.0, right) - max(0.0, left)) / max(1e-6, right - left)
+
+
 def _focus(seen: list[dict], size: float) -> tuple[float, float, float]:
     """(size, x, y) for a part of the video. Hair and chin stay inside, and captions stay readable.
 
-    seen: see _seen_in. The words never move. When the zoom would push a face under them, it zooms
-    around another point, or less.
+    seen: see _seen_in. The picture goes to the face, like a camera does, not only closer. The words
+    never move. When the zoom would push a face under them, it zooms around another point, or less.
     """
     faces = [one["people"] for one in seen if one["people"]]
     every = [face for people in faces for face in people]
     keep = [box for one in seen for box in one["keep"]]
+    with_words = [one for one in seen if one["words"]]
+    others = [one["others"] for one in seen if one.get("others")]
     if every:
         sides = [(x1 - x0, y1 - y0) for x0, y0, x1, y1 in every]
         left = min(f[0] - 0.18 * s[0] for f, s in zip(every, sides, strict=True))
@@ -366,46 +399,60 @@ def _focus(seen: list[dict], size: float) -> tuple[float, float, float]:
         y0, y1 = min(f[1] for f in every), max(f[3] for f in every)
         x = middle(lambda p: min(f[0] for f in p), lambda p: max(f[2] for f in p))
         y = middle(lambda p: min(f[1] for f in p), lambda p: max(f[3] for f in p))
-        if all(one["far"] for one in seen if one["people"]) and size > 1.001:
-            # Someone far away comes to the middle when the picture goes closer.
-            x = min(1.0, max(0.0, (x * size - 0.5) / (size - 1)))
-            y = min(1.0, max(0.0, (y * size - 0.35) / (size - 1)))
-        # Around the chin, a face does not come nearer to the words below it. And so on.
-        points = [
-            (x, y),
-            (x, y1),
-            (x, y0),
-            (x0, y),
-            (x1, y),
-            (x0, y1),
-            (x1, y1),
-            (x0, y0),
-            (x1, y0),
-        ]
     else:
-        points, left, right, top, bottom = [(0.5, 0.45)], 0.5, 0.5, 0.45, 0.45
+        x, y = 0.5, 0.45
+        left, right, top, bottom = x, x, y, y
     if keep:
         left, right = min(left, *(k[0] for k in keep)), max(right, *(k[2] for k in keep))
         top, bottom = min(top, *(k[1] for k in keep)), max(bottom, *(k[3] for k in keep))
-    x, y = points[0]
-    size = min(_fixed_point(left, right, x, size)[0], _fixed_point(top, bottom, y, size)[0])
-    with_words = [one for one in seen if one["words"]]
+
+    def points(size: float) -> list[tuple]:
+        if not every:
+            return [(x, y)]
+        # The point to zoom around, so that the face arrives in the middle.
+        to_x, to_y = (x * size - FACE_X) / (size - 1), (y * size - FACE_Y) / (size - 1)
+        found = [(to_x, to_y), (x, to_y), (to_x, y)]
+        if others:
+            # A little to the side, so that the other person is not cut in two.
+            found += [(-99, to_y), (99, to_y)]
+        # Around the chin, a face does not come nearer to the words below it. And so on.
+        found += [(x, y), (x, y1), (x, y0), (x0, y), (x1, y)]
+        return found + [(x0, y1), (x1, y1), (x0, y0), (x1, y0)]
 
     def hurts(one: dict, zoomed: tuple) -> float:
-        return _hurts(one["words"], one["people"], one["look"], one["box"], zoomed)
+        people = [*one["people"], *one.get("others", [])]
+        return _hurts(one["words"], people, one["look"], one["box"], zoomed)
 
     before = [hurts(one, (1.0, 0.5, 0.5)) for one in with_words]
-    while size >= SMALLEST:
-        for wish_x, wish_y in points:
-            x, y = (
-                _fixed_point(left, right, wish_x, size)[1],
-                _fixed_point(top, bottom, wish_y, size)[1],
-            )
+
+    def good(size: float, whole: bool) -> tuple[float, float] | None:
+        for wish in points(size):
+            x = _fixed_point(left, right, wish[0], size)[1]
+            y = _fixed_point(top, bottom, wish[1], size)[1]
+            shares = [_share_seen(face, size, x) for faces in others for face in faces]
+            cut = sum(0.1 < share < 0.95 for share in shares)
+            if whole and cut * 8 > len(shares):
+                continue
             if all(
                 hurts(one, (size, x, y)) <= old + COVERED
                 for one, old in zip(with_words, before, strict=True)
             ):
-                return size, x, y
+                return x, y
+        return None
+
+    def possible(size: float) -> float:
+        return min(_fixed_point(left, right, x, size)[0], _fixed_point(top, bottom, y, size)[0])
+
+    if others:
+        # A little closer is better than half of another face at the edge.
+        for closer in range(9):
+            asked = min(CLOSEST, size + 0.05 * closer)
+            if possible(asked) >= asked - 0.001 and (place := good(asked, True)):
+                return asked, *place
+    size = possible(size)
+    while size >= SMALLEST:
+        if place := good(size, False):
+            return size, *place
         size -= 0.02
     return 1.0, 0.5, 0.5
 
@@ -437,11 +484,13 @@ def moves(timeline: dict, looks: dict[int, dict], boxes, captions: list[dict] = 
     captions: the words of the finished edit: start, until, box (parts of the picture) and dark.
     They are fixed. A zoom that would make one of them hard to read gets another point or is smaller.
     Each move: in, out, size, x and y (the point that stays, as a part of the picture that is
-    seen), curve, and for the curve "hold" the frames to come and to go (rise, fall), or for the
-    others the part of the way at the start and at the end (begin, finish).
+    seen), fall (the frames to go back), and curve. For the curves "hold" and "snap" the frames to
+    come (rise), for "push" and "pull" the part of the way at the start and at the end (begin, finish).
     """
     rate, found = Fraction(timeline["rate"]), []
-    shortest, glide = round(SHORTEST_PART * rate), round(GLIDE * rate)
+    shortest = round(SHORTEST_PART * rate)
+    starts = {zoom["in"] for zoom in timeline.get("zooms", [])}
+    ends_of_runs = {last for _, last in _runs(timeline)}
     cuts, cameras = _cuts(looks, boxes), _cameras(looks)
     for zoom in timeline.get("zooms", []):
         # A new camera ends the zoom. When the zoom started just before it, the new camera has it.
@@ -455,7 +504,8 @@ def moves(timeline: dict, looks: dict[int, dict], boxes, captions: list[dict] = 
         whole = sum(last - first for first, last in parts)
         done = 0
         for number, (first, last) in enumerate(parts):
-            seen = _seen_in(timeline, looks, cameras, boxes, captions, first, last)
+            who = zoom.get("who")
+            seen = _seen_in(timeline, looks, cameras, boxes, captions, first, last, who)
             early = None
             if zoom["kind"] == "smooth" and len(parts) == 1:
                 enough = first + max(round(LENGTHS["smooth"][0] * rate), (last - first) * 2 // 3)
@@ -469,15 +519,19 @@ def moves(timeline: dict, looks: dict[int, dict], boxes, captions: list[dict] = 
                 continue
             move = {"zoom": zoom["id"], "in": first, "out": last, "size": round(size, 4)}
             move |= {"x": round(x, 4), "y": round(y, 4)}
-            if zoom["kind"] in ("push", "pull"):
-                move |= {"curve": zoom["kind"], "begin": round(begin, 4)}
+            kind = zoom["kind"]
+            # At a cut nothing goes back: the next picture is another one anyway. In the middle of a
+            # shot, a picture that jumps back looks like a mistake. Only another camera jumps.
+            at_cut = last in cameras or last in starts or last in ends_of_runs or last in cuts
+            back = 0 if at_cut or kind in ("angle", "pull") else round(BACK * rate)
+            move["fall"] = min(back, round(0.35 * length)) if number == len(parts) - 1 else 0
+            if kind in ("push", "pull"):
+                move |= {"curve": kind, "begin": round(begin, 4)}
                 move["finish"] = round(done / whole, 4)
             else:
-                slow = min(glide, round(0.3 * length)) if zoom["kind"] == "smooth" else 0
-                # At a cut nothing glides: the new picture is another one anyway.
-                move |= {"curve": "hold", "rise": slow if number == 0 else 0}
-                ends = number == len(parts) - 1 and (early or last == zoom["out"])
-                move["fall"] = slow if ends else 0
+                come = {"smooth": GLIDE, "punch": SNAP}.get(kind, 0)
+                come = min(round(come * rate), round(0.35 * length)) if number == 0 else 0
+                move |= {"curve": "snap" if kind == "punch" else "hold", "rise": come}
             found.append(move)
     return sorted(found, key=lambda move: move["in"])
 
@@ -487,13 +541,15 @@ def part_at(move: dict, number: int) -> float:
     first, last = move["in"], move["out"]
     if not first <= number < last:
         return 0.0
-    if move["curve"] == "hold":
-        rise = (number - first + 1) / move["rise"] if move["rise"] else 1
-        fall = (last - number) / move["fall"] if move["fall"] else 1
-        return vision.glide_part(min(rise, fall))
+    gone = vision.glide_part((last - number) / move["fall"]) if move["fall"] else 1.0
     way = (number - first) / max(1, last - first - 1)
-    way = move["begin"] + (move["finish"] - move["begin"]) * way
-    return way if move["curve"] == "push" else 1 - vision.glide_part(way)
+    if move["curve"] in ("hold", "snap"):
+        come = min(1.0, (number - first + 1) / move["rise"]) if move["rise"] else 1.0
+        # A punch starts fast and stops softly.
+        come = 1 - (1 - come) ** 3 if move["curve"] == "snap" else vision.glide_part(come)
+        return come * gone * (1 - CREEP + CREEP * way)
+    way = vision.glide_part(move["begin"] + (move["finish"] - move["begin"]) * way)
+    return gone * (way if move["curve"] == "push" else 1 - way)
 
 
 def box_at(found: list[dict], number: int) -> tuple | None:
@@ -521,21 +577,24 @@ def filters(found: list[dict], first: int, last: int) -> str:
         # n is 0 at the first frame of the move.
         n = f"(in{first - move['in'] - 1:+d})"
         length = move["out"] - move["in"]
-        if move["curve"] == "hold":
-            ways = []
-            if move["rise"]:
-                ways.append(f"({n}+1)/{move['rise']}")
-            if move["fall"]:
-                ways.append(f"({length}-{n})/{move['fall']}")
-            way = f"min({','.join(ways)})" if len(ways) == 2 else "".join(ways)
-            part = f"(0.5-0.5*cos(PI*min(1,{way})))" if ways else ""
+        glide = "(0.5-0.5*cos(PI*min(1,{})))"
+        way = f"{n}/{max(1, length - 1)}"
+        if move["curve"] in ("hold", "snap"):
+            come = f"({n}+1)/{move['rise']}" if move["rise"] else ""
+            if come and move["curve"] == "snap":
+                come = f"(1-pow(1-min(1,{come}),3))"
+            elif come:
+                come = glide.format(come)
+            part = f"({1 - CREEP}+{CREEP}*{way})" + (f"*{come}" if come else "")
         else:
-            step = (move["finish"] - move["begin"]) / max(1, length - 1)
-            way = f"({move['begin']}+{step:.8f}*{n})"
-            part = way if move["curve"] == "push" else f"(0.5+0.5*cos(PI*{way}))"
+            step = move["finish"] - move["begin"]
+            part = glide.format(f"{move['begin']}+{step:.6f}*{way}")
+            part = part if move["curve"] == "push" else f"(1-{part})"
+        if move["fall"]:
+            part += "*" + glide.format(f"({length}-{n})/{move['fall']}")
 
         def edge(side: str, at: int, share: float, part=part, away=away) -> str:
-            value = f"{share * away:.6f}" + (f"*{part}" if part else "")
+            value = f"{share * away:.6f}*{part}"
             return f"'{side}*(1-{value})'" if at else f"'{side}*{value}'"
 
         x, y = move["x"], move["y"]
@@ -543,9 +602,16 @@ def filters(found: list[dict], first: int, last: int) -> str:
         top, bottom = edge("H", 0, y), edge("H", 1, 1 - y)
         chain += (
             f",perspective=x0={left}:y0={top}:x1={right}:y1={top}:x2={left}:y2={bottom}"
-            f":x3={right}:y3={bottom}:interpolation=cubic:eval={'frame' if part else 'init'}"
+            f":x3={right}:y3={bottom}:interpolation=cubic:eval=frame"
             f":enable='between(n,{start - first},{end - first - 1})'"
         )
+        # A bigger picture is softer. This gives back the edges that were there before.
+        if move["size"] > 1.1:
+            sharp = min(0.7, 1.4 * (move["size"] - 1))
+            chain += (
+                f",unsharp=5:5:{sharp:.2f}:5:5:0"
+                f":enable='between(n,{start - first},{end - first - 1})'"
+            )
     return chain
 
 
@@ -594,19 +660,26 @@ def heard_words(timeline: dict, lines: list[dict]) -> list[dict]:
     return found
 
 
-def _stages(timeline: dict, looks: dict[int, dict], boxes) -> list[dict]:
+def _stages(timeline: dict, looks: dict[int, dict], boxes, turns: list = ()) -> list[dict]:
     """Parts without a cut, in frames of the source, with what is good or bad for a zoom there.
 
     "new": it starts with another camera, not only with a jump in the same picture. "far": the person
     is far away. "looks": (frame, there is a face, there is no sheet or full picture of text).
+    "who": the speaker in a picture of several people, or None. turns: see _turns.
     """
     found = []
     cuts, cameras = _cuts(looks, boxes), _cameras(looks)
     usual = []
     for number, (first, last) in enumerate(_runs(timeline)):
-        edges = [first, *(cut for cut in cuts if first < cut < last), last]
+        marks = {cut for cut in cuts if first < cut < last}
+        marks |= {
+            edge for turn in turns for edge in (turn["in"], turn["out"]) if first < edge < last
+        }
+        edges = [first, *sorted(marks), last]
         for start, end in zip(edges, edges[1:], strict=False):
             here = []
+            middle = (start + end) / 2
+            who = next((turn["who"] for turn in turns if turn["in"] <= middle < turn["out"]), None)
             far = _far_person(looks, cameras, _around(timeline, looks, start, end), start, end)
             for frame, look in _looks_in(looks, start, end):
                 box = _base_box(timeline, frame, boxes)
@@ -618,10 +691,33 @@ def _stages(timeline: dict, looks: dict[int, dict], boxes) -> list[dict]:
                 if face:
                     usual.append(text)
             new = start in cuts or number == 0
-            found.append({"in": start, "out": end, "looks": here, "new": new, "far": bool(far)})
+            stage = {"in": start, "out": end, "looks": here, "new": new, "far": bool(far)}
+            found.append(stage | {"who": None if far else who})
     limit = min(MUCH_TEXT, (sorted(usual)[len(usual) // 2] if usual else 0) + MORE_TEXT)
     for stage in found:
         stage["looks"] = [(frame, face, text < limit) for frame, face, text in stage["looks"]]
+    return found
+
+
+def _turns(talks: list[dict], words: list[dict], rate: Fraction) -> list[dict]:
+    """The turns of the speakers, moved to the word with which the new person starts.
+
+    talks: see vision.speakers. It hears only whole seconds.
+    """
+    found: list[dict] = []
+    starts = [word["start"] * rate for word in words]
+    for talk in talks:
+        talk = dict(talk)
+        if found and found[-1]["out"] == talk["in"]:
+            near = []
+            for number, start in enumerate(starts):
+                if abs(start - talk["in"]) <= 1.3 * rate:
+                    fresh = not number or words[number - 1]["ends"]
+                    near.append((not fresh, abs(start - talk["in"]), start))
+            if near:
+                edge = max(found[-1]["in"] + 1, min(talk["out"] - 1, round(min(near)[2]) - 2))
+                found[-1]["out"] = talk["in"] = edge
+        found.append(talk)
     return found
 
 
@@ -650,10 +746,11 @@ class _Places:
 
     def __init__(self, timeline, words, stages, strength: str, often: str, reach):
         self.timeline, self.words, self.stages = timeline, words, stages
-        self.sizes, self.reach = STRENGTHS[strength], reach
+        self.sizes, self.reach, self.strength = STRENGTHS[strength], reach, strength
         self.every, self.gap = OFTEN[often]
         self.rate = Fraction(timeline["rate"])
         self.chosen: list[dict] = []
+        self.auto = False
         # So much of the wished zoom has to be possible at a place.
         self.need, self.longest = 0.75, 1.3
         marks = sum(bool(re.search(r"[.?!,;:]", word["text"])) for word in words)
@@ -689,12 +786,19 @@ class _Places:
             # The opening starts with the first picture, not with the first word.
             first = stage["in"]
         room, last = self._room(first, stage, gap, kind), stage["out"]
+        who = stage["who"]
+        if self.auto and who is not None and kind != "angle":
+            # So much closer, a cut to another camera looks calmer than a move.
+            return self.add("angle", number, None, gap)
         if room is None:
             return False
         size = size or self.sizes[kind]
         size = size[0] if isinstance(size, tuple) else size
         if stage["far"]:
             size = round(min(max(size, FAR_MOST), 1 + FAR_MORE * (size - 1)), 2)
+        if who is not None:
+            # Like a second camera that shows only the person who speaks.
+            size = round(max(size, self.near_size(stage, first)), 2)
         ends: dict[int, int] = {}
         for second, quality in _ends_after(self.words, number):
             end = round(second * self.rate)
@@ -711,17 +815,24 @@ class _Places:
 
         def order(end: int) -> tuple:
             long = end - first
-            return long > most, -ends[end], -long if slow else long
+            best = BEST_LENGTH.get(kind, 0) * self.rate
+            return long > most, -ends[end], -long if slow else abs(long - best)
 
         for end in sorted(fits, key=order)[:4]:
             if not _is_good(stage, first, end):
                 continue
             # Would the face, a title or the captions make it too small to see?
-            if self.reach(kind, first, end, size) < 1 + self.need * (size - 1):
+            if self.reach(kind, first, end, size, who) < 1 + self.need * (size - 1):
                 continue
-            self.chosen.append({"in": first, "out": end, "kind": kind, "size": size})
+            new = {"in": first, "out": end, "kind": kind, "size": size}
+            self.chosen.append(new if who is None else new | {"who": who})
             return True
         return False
+
+    def near_size(self, stage: dict, first: int) -> float:
+        """So close that the speaker fills the picture like in a shot of one person."""
+        high = self.face_high(stage, first)
+        return min(CLOSEST, max(1.35, SPEAKER_FACE[self.strength] / max(0.05, high)))
 
     def _room(self, first: int, stage: dict, gap: float, kind: str) -> int | None:
         """The last frame where a zoom from here can end, or None when another one is too close."""
@@ -729,6 +840,12 @@ class _Places:
         for zoom in self.chosen:
             # With a cut between them, two zooms can be closer.
             same = stage["in"] <= zoom["in"] < stage["out"]
+            if not same and (stage["who"] is not None or zoom.get("who") is not None):
+                # The next person speaks: straight from one to the other.
+                if zoom["in"] <= first < zoom["out"]:
+                    return None
+                room = min(room, zoom["in"]) if zoom["in"] > first else room
+                continue
             one, two = (zoom["kind"], kind) if zoom["in"] <= first else (kind, zoom["kind"])
             if self.gap < 0.6 and one in ("smooth", "pull") and two in ("smooth", "push"):
                 # The first goes back slowly and the second comes slowly. They can touch.
@@ -793,10 +910,12 @@ def plan(
     strength: str = "normal",
     often: str = "normal",
     captions: list[dict] = (),
+    talks: list[dict] = (),
 ) -> list[dict]:
     """Zooms for the whole edit: in, out, kind and size. Empty when no place is good.
 
     captions: see moves(). With them, a place is only taken when the words leave room for the zoom.
+    talks: who speaks when in pictures of several people, see vision.speakers.
     """
     words = heard_words(timeline, lines)
     if not words:
@@ -804,22 +923,32 @@ def plan(
     if sound is not None and len(sound):
         _loudness(sound, words)
     every = OFTEN[often][0]
-    stages = _stages(timeline, looks, boxes)
+    turns = _turns(talks, words, Fraction(timeline["rate"])) if talks else []
+    stages = _stages(timeline, looks, boxes, turns)
     cameras = _cameras(looks)
 
-    def reach(which: str, first: int, last: int, size: float) -> float:
-        seen = _seen_in(timeline, looks, cameras, boxes, captions, first, last)
+    def reach(which: str, first: int, last: int, size: float, who=None) -> float:
+        seen = _seen_in(timeline, looks, cameras, boxes, captions, first, last, who)
         if which != "smooth":
             return _focus(seen, size)[0]
         rate = Fraction(timeline["rate"])
         enough = first + max(round(LENGTHS["smooth"][0] * rate), (last - first) * 2 // 3)
         return _without_end(seen, size, enough)[0][0]
 
+    def face_high(stage: dict, first: int) -> float:
+        high = []
+        for one in _seen_in(timeline, looks, cameras, boxes, (), first, stage["out"], stage["who"]):
+            high += [face[3] - face[1] for face in one["people"]]
+        return sorted(high)[len(high) // 2] if high else 0.2
+
     places = _Places(timeline, words, stages, strength, often, reach)
+    places.face_high, places.auto = face_high, kind == "auto"
     rate = places.rate
     seconds = float(sum(s["out"] - s["in"] for s in stages) / rate)
     wanted = max(1, round(seconds / every))
     sentences = _sentences(words)
+    if kind in ("auto", "angle"):
+        _speakers(places, words, kind)
     if kind in ("auto", "pull"):
         places.add("pull", 0)
     if kind in ("auto", "push"):
@@ -842,6 +971,36 @@ def _one_camera(stages: list[dict], rate: Fraction) -> bool:
     whole = sum(stage["out"] - stage["in"] for stage in stages)
     long = sum(s["out"] - s["in"] for s in stages if s["out"] - s["in"] > 12 * rate)
     return long * 2 > whole
+
+
+def _speakers(places: _Places, words: list[dict], kind: str) -> None:
+    """One wide picture of several people looks like several cameras: each one on who speaks.
+
+    Now and then the wide picture stays, so that it is clear who sits where.
+    """
+
+    def frame(word: dict) -> int:
+        return round((word["start"] - 0.05) * places.rate)
+
+    row = 0
+    for stage in places.stages:
+        if kind == "auto" and stage["far"]:
+            # Someone far away on a stage. Another camera would show them nearer.
+            inside = [n for n, word in enumerate(words) if places.stage_at(frame(word)) is stage]
+            any(places.add("angle", number) for number in inside[:12])
+            row = 0
+            continue
+        if stage["who"] is None or stage["out"] - stage["in"] < 1.5 * places.rate:
+            row = 0
+            continue
+        if row == 3:
+            row = 0
+            continue
+        inside = (
+            number for number, word in enumerate(words) if stage["in"] <= frame(word) < stage["out"]
+        )
+        first = next(inside, None)
+        row = row + 1 if first is not None and places.add("angle", first) else 0
 
 
 def _calm(places: _Places, words: list[dict], sentences: list, most: int) -> None:

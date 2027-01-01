@@ -125,7 +125,7 @@ The plan also has `"moves"`: what each zoom does in the edit. Each move has `in`
 ### `POST /api/projects/{id}/zoom-auto`
 Body: `{"kind": "auto" | "punch" | "smooth" | "push" | "angle" | "pull", "strength": "soft" | "normal" | "strong", "often": "few" | "normal" | "many"}`. Starts a job that chooses zooms for the whole edit. The result of the job has `zooms`. The edit does not change until you send them as an edit.
 
-Edits for zooms, in frames of the source video: `{"type": "zoom_add", "in": 100, "out": 160, "kind": "punch", "size": 1.18}`, `{"type": "zoom_edit", "zoom": 7, ...}`, `{"type": "zoom_remove", "zoom": 7}`, and `{"type": "zoom_all", "zooms": [...]}` for all of them at once. `size` is from 1.05 to 1.6. Two zooms cannot be at the same place.
+Edits for zooms, in frames of the source video: `{"type": "zoom_add", "in": 100, "out": 160, "kind": "punch", "size": 1.18}`, `{"type": "zoom_edit", "zoom": 7, ...}`, `{"type": "zoom_remove", "zoom": 7}`, and `{"type": "zoom_all", "zooms": [...]}` for all of them at once. `size` is from 1.05 to 1.8. `who` is for a zoom on one person in a picture of several: the place from left (0) to right (1), or null for everybody. Two zooms cannot be at the same place.
 
 ### `GET /api/projects/{id}/export/captions.srt`
 Downloads UTF-8 SRT captions aligned to the saved timeline.

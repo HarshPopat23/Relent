@@ -3,28 +3,45 @@
 import { clipLayouts, editFrameToSource, parseRate } from './timelineMath.js';
 
 export const ZOOM_KINDS = {
-  punch: { name: 'Punch', size: 1.18, seconds: 1.5 },
-  smooth: { name: 'Smooth', size: 1.18, seconds: 2.5 },
-  push: { name: 'Slow push', size: 1.12, seconds: 4 },
-  angle: { name: 'Camera angle', size: 1.18, seconds: 3 },
+  punch: { name: 'Punch', size: 1.25, seconds: 1.5 },
+  smooth: { name: 'Smooth', size: 1.25, seconds: 2.5 },
+  push: { name: 'Slow push', size: 1.18, seconds: 4 },
+  angle: { name: 'Camera angle', size: 1.25, seconds: 3 },
   pull: { name: 'Pull back', size: 1.3, seconds: 3 },
 };
 export const SMALLEST_ZOOM = 1.05;
-export const BIGGEST_ZOOM = 1.6;
+export const BIGGEST_ZOOM = 1.8;
+// While a zoom stays, it still comes this part of the way closer.
+const CREEP = 0.1;
+
+/** Who a zoom shows when several people are in the picture. at: the place from left (0) to right (1).
+ * The zoom goes to the face that is nearest to it. */
+export const WHO = {
+  all: { name: 'Everybody', at: null },
+  left: { name: 'Person on the left', at: 0 },
+  middle: { name: 'Person in the middle', at: 0.5 },
+  right: { name: 'Person on the right', at: 1 },
+};
+export function whoOf(zoom) {
+  if (zoom.who === undefined || zoom.who === null) return 'all';
+  if (zoom.who < 0.42) return 'left';
+  return zoom.who > 0.58 ? 'right' : 'middle';
+}
 
 const glide = (way) => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, way)));
 
 /** How much of a zoom is there at this frame of the original: 0 is nothing, 1 is all. */
 export function part(move, frame) {
   if (frame < move.in || frame >= move.out) return 0;
-  if (move.curve === 'hold') {
-    const rise = move.rise ? (frame - move.in + 1) / move.rise : 1;
-    const fall = move.fall ? (move.out - frame) / move.fall : 1;
-    return glide(Math.min(rise, fall));
-  }
+  const gone = move.fall ? glide((move.out - frame) / move.fall) : 1;
   const step = (frame - move.in) / Math.max(1, move.out - move.in - 1);
-  const way = move.begin + (move.finish - move.begin) * step;
-  return move.curve === 'push' ? way : 1 - glide(way);
+  if (move.curve === 'hold' || move.curve === 'snap') {
+    const come = move.rise ? Math.min(1, (frame - move.in + 1) / move.rise) : 1;
+    const near = move.curve === 'snap' ? 1 - (1 - come) ** 3 : glide(come);
+    return near * gone * (1 - CREEP + CREEP * step);
+  }
+  const way = glide(move.begin + (move.finish - move.begin) * step);
+  return gone * (move.curve === 'push' ? way : 1 - way);
 }
 
 /** {scale, x, y}: how much bigger the picture is, and the point that stays. null without a zoom. */

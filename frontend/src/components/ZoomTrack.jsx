@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { clock } from '../time';
 import { framesToSeconds, parseRate, totalFrames } from '../timelineMath';
-import { BIGGEST_ZOOM, SMALLEST_ZOOM, ZOOM_KINDS, dragZoom, zoomBlocks } from '../zoom';
+import { BIGGEST_ZOOM, SMALLEST_ZOOM, WHO, ZOOM_KINDS, dragZoom, whoOf, zoomBlocks } from '../zoom';
 
 const percent = (size) => `${Math.round(size * 100)}%`;
 
@@ -103,6 +103,10 @@ export function ZoomSettings({ timeline, zoom, moves, onEdit, onClose, busy }) {
       <label className="hidden" htmlFor="zoom-kind">Kind of zoom</label>
       <select id="zoom-kind" className="tl-select" value={zoom.kind} disabled={busy} onChange={(event) => change({ kind: event.target.value })}>
         {Object.entries(ZOOM_KINDS).map(([id, { name }]) => <option key={id} value={id}>{name}</option>)}
+      </select>
+      <label className="hidden" htmlFor="zoom-who">Who is in the zoom</label>
+      <select id="zoom-who" className="tl-select" value={whoOf(zoom)} disabled={busy} onChange={(event) => change({ who: WHO[event.target.value].at })}>
+        {Object.entries(WHO).map(([id, { name }]) => <option key={id} value={id}>{name}</option>)}
       </select>
       <label htmlFor="zoom-size">Size {percent(now)}</label>
       <input

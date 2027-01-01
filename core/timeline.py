@@ -17,8 +17,8 @@ CAPTION_COLORS = ("yellow", "green", "white")
 # A zoom is a part of the source video with a kind and a size, see core/zoom.py. "angle" is what the
 # user calls "Camera angles": the picture stays closer for a whole sentence.
 ZOOM_KINDS = ("punch", "smooth", "push", "angle", "pull")
-ZOOM_SIZES = {"punch": 1.18, "smooth": 1.18, "push": 1.12, "angle": 1.18, "pull": 1.3}
-SMALLEST_ZOOM, BIGGEST_ZOOM = 1.05, 1.6
+ZOOM_SIZES = {"punch": 1.25, "smooth": 1.25, "push": 1.18, "angle": 1.25, "pull": 1.3}
+SMALLEST_ZOOM, BIGGEST_ZOOM = 1.05, 1.8
 MAX_ZOOMS = 400
 MIN_CLIP_SECONDS = 0.4
 MAX_PARTS = 5000
@@ -201,8 +201,15 @@ def _zoom(timeline: dict, op: dict, old: dict) -> dict:
     if isinstance(size, bool) or not isinstance(size, int | float):
         raise EditError("The size of a zoom must be a number.")
     if not SMALLEST_ZOOM <= size <= BIGGEST_ZOOM:
-        raise EditError("A zoom can be from 105% to 160%.")
-    return {"in": start, "out": end, "kind": kind, "size": round(float(size), 2)}
+        raise EditError("A zoom can be from 105% to 180%.")
+    zoom = {"in": start, "out": end, "kind": kind, "size": round(float(size), 2)}
+    # The one person this zoom is for: the place from left (0) to right (1). None is everybody.
+    who = op.get("who", old.get("who"))
+    if who is not None:
+        if isinstance(who, bool) or not isinstance(who, int | float) or not 0 <= who <= 1:
+            raise EditError("Choose the person for this zoom.")
+        zoom["who"] = round(float(who), 3)
+    return zoom
 
 
 def _save_zooms(timeline: dict, zooms: list[dict]) -> None:

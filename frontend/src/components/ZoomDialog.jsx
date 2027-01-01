@@ -3,11 +3,11 @@ import { getJson, postJson } from '../api';
 
 // The ids are the same as ZOOM_KINDS in core/timeline.py. "auto" mixes them.
 const CHOICES = [
-  { id: 'auto', name: 'Automatic', about: 'Relent picks the important words, and the zoom that fits each one.' },
-  { id: 'punch', name: 'Punch', about: 'Jumps in on a key word.' },
+  { id: 'auto', name: 'Automatic', about: 'Relent picks the important words. With several people, it shows who speaks.' },
+  { id: 'punch', name: 'Punch', about: 'Goes in fast on a key word.' },
   { id: 'smooth', name: 'Smooth', about: 'Glides in, stays, glides out.' },
   { id: 'push', name: 'Slow push', about: 'Slowly closer, for a long calm sentence.' },
-  { id: 'angle', name: 'Camera angles', about: 'One camera looks like three.' },
+  { id: 'angle', name: 'Camera angles', about: 'One camera looks like three, on the person who speaks.' },
   { id: 'pull', name: 'Pull back', about: 'Starts close, then opens.' },
 ];
 const STRENGTHS = { soft: 'Soft', normal: 'Normal', strong: 'Strong' };
@@ -118,7 +118,7 @@ export default function ZoomDialog({ projectId, timeline, onApply, onClose }) {
         <p className="hint">You can move, change or delete each zoom on the timeline after this. The face always stays in the picture, and captions never change.</p>
         {count > 0 && <p className="hint">New zooms take the place of the {count} that {count === 1 ? 'is' : 'are'} there now. Undo brings them back.</p>}
         <div aria-live="polite">
-          {stage && <p className="hint">{stage}. The first time in a video can take half a minute.</p>}
+          {stage && <p className="hint">{stage}. The first time in a video can take a minute.</p>}
           {error && <p className="problem" role="alert">{error}</p>}
         </div>
         <div className="review-footer">

@@ -15,9 +15,9 @@ from core import vision
 from core.video_clipper import plan_all
 
 # A higher number makes all plans new, for example after a change in core/captions.py.
-VERSION = 4
+VERSION = 5
 # The same for what the pictures show. To read them again takes the longest.
-LOOKS_VERSION = 3
+LOOKS_VERSION = 4
 
 
 def needed(timeline: dict) -> bool:
@@ -156,6 +156,16 @@ def crops_of(folder: Path, video_path: str, timeline: dict, report=None) -> list
     crops = vision.follow_faces(video_path, timeline, report)
     _write(folder / "crops.json", {"key": key, "crops": crops})
     return crops
+
+
+def speakers_of(folder: Path, video_path: str, timeline: dict, looks: dict, report=None) -> list:
+    """Who speaks when, in pictures of several people, see vision.speakers."""
+    key = _key(_crop_key(video_path, {**timeline, "shape": "source"}), "speakers")
+    data = _read(folder / "speakers.json", key)
+    if data is None:
+        data = {"key": key, "parts": vision.speakers(video_path, timeline, looks, report)}
+        _write(folder / "speakers.json", data)
+    return data["parts"]
 
 
 @contextmanager

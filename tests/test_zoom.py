@@ -56,12 +56,12 @@ def _line(text, start=0.0, step=0.4):
 def test_add_change_and_delete_a_zoom():
     timeline = _timeline(40, (100, 150, "punch"))
     one = timeline["zooms"][0]
-    assert (one["kind"], one["size"]) == ("punch", 1.18)
+    assert (one["kind"], one["size"]) == ("punch", 1.25)
     changed = apply_op(timeline, {"type": "zoom_edit", "zoom": one["id"], "in": 120, "size": 1.3})
     assert changed["zooms"][0] | {"in": 120, "out": 150, "size": 1.3} == changed["zooms"][0]
     # Another kind has its own usual size.
     pulled = apply_op(changed, {"type": "zoom_edit", "zoom": one["id"], "kind": "push"})
-    assert pulled["zooms"][0]["size"] == 1.12
+    assert pulled["zooms"][0]["size"] == 1.18
     assert apply_op(changed, {"type": "zoom_remove", "zoom": one["id"]})["zooms"] == []
     assert timeline["zooms"][0]["in"] == 100
 
@@ -108,12 +108,132 @@ def test_the_shape_of_each_zoom():
         40, (0, 100, "punch"), (100, 200, "smooth"), (200, 300, "push"), (300, 400, "pull")
     )
     punch, smooth, push, pull = zoom.moves(timeline, _looks(), _Boxes())
-    assert {zoom.part_at(punch, n) for n in range(100)} == {1}
+    # A punch is there after a moment, a smooth zoom takes longer. Both stop softly, and then they
+    # still come closer, very slowly.
+    ways = [zoom.part_at(punch, n) for n in range(100)]
+    assert ways[0] < 0.5 and ways[7] > 0.89 and ways == sorted(ways) and ways[-1] == 1
     ways = [zoom.part_at(smooth, n) for n in range(99, 201)]
-    assert ways[0] == 0 and ways[50] == 1 and ways[-1] == 0
-    assert 0 < ways[1] < 0.1 and ways[1] == pytest.approx(ways[-2])
+    assert ways[0] == 0 and ways[7] < 0.5 and ways[16] > 0.89 and ways[-1] == 0
     assert zoom.part_at(push, 200) == 0 and zoom.part_at(push, 299) == pytest.approx(1)
     assert zoom.part_at(pull, 300) == 1 and zoom.part_at(pull, 399) == pytest.approx(0)
+
+
+def test_only_another_camera_jumps_back():
+    for kind, slow in (("punch", True), ("smooth", True), ("push", True), ("angle", False)):
+        (move,) = zoom.moves(_timeline(40, (100, 200, kind)), _looks(), _Boxes())
+        assert bool(move["fall"]) == slow
+        # Nobody sees a move back when a new camera comes at this moment.
+        (move,) = zoom.moves(_timeline(40, (100, 200, kind)), _looks(cuts=(200,)), _Boxes())
+        assert move["fall"] == 0
+
+
+def test_the_picture_goes_to_the_face():
+    timeline = _timeline(40, (0, 100, "angle"))
+    timeline["zooms"][0]["size"] = 1.5
+    for face in ((0.6, 0.15, 0.72, 0.35), (0.25, 0.15, 0.37, 0.35)):
+        (move,) = zoom.moves(timeline, _looks(face=face), _Boxes())
+        left, _, right, _ = zoom.box_at([move], 99)
+        middle = (face[0] + face[2]) / 2
+        assert abs((middle - left) / (right - left) - 0.5) < abs(middle - 0.5) * 0.6
+
+
+NEIL, CHUCK = (0.13, 0.08, 0.21, 0.27), (0.68, 0.08, 0.77, 0.27)
+TALKS = [{"in": 0, "out": 325, "who": 0.17}, {"in": 325, "out": 650, "who": 0.725}]
+
+
+def test_a_zoom_on_one_person_leaves_the_other_one_out():
+    looks = _looks(40, faces=lambda _: [NEIL, CHUCK])
+    timeline = _timeline(40, (0, 100, "angle"))
+    timeline["zooms"][0] |= {"size": 1.6}
+    both = zoom.moves(timeline, looks, _Boxes())[0]
+    assert both["size"] < 1.5
+    for who, face, other in ((0.17, NEIL, CHUCK), (1, CHUCK, NEIL)):
+        timeline["zooms"][0]["who"] = who
+        (move,) = zoom.moves(timeline, looks, _Boxes())
+        assert move["size"] >= 1.6
+        left, top, right, bottom = zoom.box_at([move], 99)
+        assert left <= face[0] and right >= face[2] and top <= face[1] and bottom >= face[3]
+        assert other[0] >= right or other[2] <= left
+
+
+def test_each_speaker_gets_a_camera():
+    looks = _looks(26, faces=lambda _: [NEIL, CHUCK])
+    for kind in ("auto", "angle"):
+        found = zoom.plan(
+            _timeline(26), LINES, looks, _Boxes(), None, kind, "normal", "normal", (), TALKS
+        )
+        assert {one["who"] for one in found} == {0.17, 0.725}
+        turn = next(one["in"] for one in found if one["who"] == 0.725)
+        for one in found:
+            assert one["kind"] == "angle" and one["size"] >= 1.35
+            # No zoom goes on when the other person speaks.
+            assert one["out"] <= turn or one["in"] >= turn
+        assert apply_op(_timeline(26), {"type": "zoom_all", "zooms": found})["zooms"]
+    # Without knowing who speaks, everybody stays in the picture.
+    found = zoom.plan(_timeline(26), LINES, looks, _Boxes())
+    assert found and not any("who" in one for one in found)
+
+
+def test_a_new_speaker_starts_with_a_word():
+    words = [
+        {"start": 1.0, "end": 1.9, "ends": True},
+        {"start": 2.4, "end": 3.0, "ends": False},
+        {"start": 3.1, "end": 5.0, "ends": True},
+    ]
+    talks = [{"in": 0, "out": 75, "who": 0.2}, {"in": 75, "out": 200, "who": 0.8}]
+    first, second = zoom._turns(talks, words, Fraction(25))
+    # The model hears whole seconds. Second 2.4 is where the new sentence starts.
+    assert first["out"] == second["in"] == 58
+    assert talks[0]["out"] == 75
+
+
+def test_the_person_of_a_zoom_can_change():
+    timeline = _timeline(40, (100, 150, "angle"))
+    op = {"type": "zoom_edit", "zoom": timeline["zooms"][0]["id"]}
+    left = apply_op(timeline, {**op, "who": 0})
+    assert left["zooms"][0]["who"] == 0
+    assert apply_op(left, {**op, "size": 1.5})["zooms"][0]["who"] == 0
+    assert "who" not in apply_op(left, {**op, "who": None})["zooms"][0]
+    for bad in (2, -1, "left", True):
+        with pytest.raises(EditError):
+            apply_op(timeline, {**op, "who": bad})
+
+
+def test_the_crop_does_not_jump_when_the_same_person_moves():
+    here, there = (0.40, 0.50), (0.44, 0.54)
+    biggest = [here] * 8 + [there] * 8 + [(0.7, 0.8)] * 8
+    edges = [0, 48, 96]
+    # Frame 48 is only a movement. At 96 another face comes, and 48 counts when the camera changed.
+    assert vision._real_edges(edges, [], biggest, 6, Fraction(25)) == [0, 96]
+    assert vision._real_edges(edges, [48], biggest, 6, Fraction(25)) == edges
+    assert vision._real_edges(edges, [], [None] * 24, 6, Fraction(25)) == edges
+
+
+def test_a_title_stands_still_and_a_shirt_does_not():
+    rng = numpy.random.default_rng(2)
+    picture = rng.integers(0, 60, (90, 160, 3)).astype("uint8")
+    letters = (rng.random((10, 60)) > 0.5)[..., None] * numpy.uint8(200)
+    now, before = picture.copy(), picture[::-1].copy()
+    now[40:50, 50:110] = before[40:50, 50:110] = letters
+    assert vision._stands_still(before, now, (50, 40, 110, 50))
+    before[40:50, 50:110] = letters[:, ::-1]
+    assert not vision._stands_still(before, now, (50, 40, 110, 50))
+
+
+def test_a_zoom_ends_before_a_circle_that_grows():
+    rng = numpy.random.default_rng(3)
+    old, new = (rng.integers(0, 255, (18, 32, 3)).astype("uint8") for _ in range(2))
+    film = []
+    for number in range(100):
+        picture = old.copy() if number < 68 else new.copy()
+        if 60 <= number < 68:
+            half = number - 59
+            picture[9 - half : 9 + half, 16 - 2 * half : 16 + 2 * half] = new[
+                9 - half : 9 + half, 16 - 2 * half : 16 + 2 * half
+            ]
+        film.append(picture)
+    (cut,) = vision._camera_cuts(film, Fraction(25))
+    assert 58 <= cut <= 63
 
 
 @pytest.mark.parametrize(
@@ -267,7 +387,7 @@ def test_a_word_that_is_not_there_now_does_not_matter():
     timeline = _timeline(40, (0, 100, "punch"))
     later = {"start": 20.0, "until": 24.0, "box": (0.3, 0.4, 0.7, 0.5), "dark": False}
     (move,) = zoom.moves(timeline, _looks(), _Boxes(), [later])
-    assert move["size"] == 1.18
+    assert move["size"] == 1.25
 
 
 @pytest.mark.parametrize("style", ["big_small", "spotlight"])
@@ -531,7 +651,7 @@ def test_a_person_far_away_gets_a_bigger_zoom():
         look["far"] = [face] if number % 24 == 0 else []
     found = zoom.plan(_timeline(26), LINES, looks, _Boxes(), None, "smooth", "normal", "normal")
     assert len(found) >= 3
-    assert {one["size"] for one in found} == {1.31}
+    assert {one["size"] for one in found} == {1.43}
     timeline = apply_op(_timeline(26), {"type": "zoom_all", "zooms": found})
     move = zoom.moves(timeline, looks, _Boxes())[0]
     left, top, right, bottom = zoom.box_at([move], (move["in"] + move["out"]) // 2)
@@ -628,9 +748,9 @@ def test_remove_and_change_one_zoom():
     }
     for request, kept in left.items():
         assert [one["id"] for one in _ask(request, timeline)[0]] == [ids[n] for n in kept], request
-    assert _ask("make the second zoom stronger", timeline)[0][1]["size"] == 1.27
+    assert _ask("make the second zoom stronger", timeline)[0][1]["size"] == 1.38
     assert _ask("change the first zoom to slow push", timeline)[0][0]["kind"] == "push"
-    assert all(one["size"] < 1.18 for one in _ask("make all zooms softer", timeline)[0])
+    assert all(one["size"] < 1.25 for one in _ask("make all zooms softer", timeline)[0])
     assert "3 zooms" in _ask("remove the ninth zoom", timeline)[1]
 
 
@@ -692,7 +812,7 @@ def test_zooms_in_the_app(dot_video, tmp_path, monkeypatch):
 
         finish(client.post(f"{url}/caption-plan"))
         plan = client.post(f"{url}/caption-plan").json()["plan"]
-        assert plan["words"] == [] and plan["moves"][0]["size"] == 1.18
+        assert plan["words"] == [] and plan["moves"][0]["size"] == 1.25
         made = finish(client.post(f"{url}/render", json={"anyway": True}))
         assert client.get(made["reel_url"]).status_code == 200
 

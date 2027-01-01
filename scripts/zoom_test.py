@@ -126,7 +126,10 @@ def main() -> None:
         styled = {**timeline, "captions": bool(style), "caption_style": style or "clean"}
         placed = video_clipper.plan_captions(path, styled, said, crops, looks) if style else None
         captions = video_clipper.caption_boxes(styled, said, placed)
-        zooms = zoom.plan(timeline, said, looks, boxes, sound, kind, strength, often, captions)
+        talks = vision.speakers(path, timeline, looks) if shape == "source" else []
+        zooms = zoom.plan(
+            timeline, said, looks, boxes, sound, kind, strength, often, captions, talks
+        )
         if not zooms:
             print(video, "no good place for a zoom")
             continue
@@ -157,6 +160,7 @@ def main() -> None:
                     "from": round(float((one["in"] - start) / rate), 2),
                     "to": round(float((one["out"] - start) / rate), 2),
                     "asked": one["size"],
+                    "who": one.get("who"),
                     "size": sizes,
                     "words": " ".join(here),
                 }
