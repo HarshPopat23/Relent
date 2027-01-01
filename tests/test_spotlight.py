@@ -144,7 +144,7 @@ def test_the_video_shows_the_word_that_is_said_in_color(grey_video, monkeypatch,
     monkeypatch.chdir(tmp_path)
     for folder in (video_clipper.CLIP_DIR, video_clipper.REEL_DIR):
         (tmp_path / folder).mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(vision, "_faces", lambda picture: [])
+    monkeypatch.setattr(vision, "_faces", lambda *_: [])
     timeline = new_timeline(Fraction(25), 4)
     change = {"type": "set", "captions": True, "caption_style": "spotlight", "caption_color": color}
     timeline = apply_op(timeline, change)

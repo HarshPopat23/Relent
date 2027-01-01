@@ -150,20 +150,22 @@ def _spoken_places(timeline: dict, lines: list[dict], phrase: str) -> list[dict]
         )
         if same and words[number]["run"] == words[number + len(asked) - 1]["run"]:
             last = words[number + len(asked) - 1]
-            ends = [end for end in zoom._ends_after(words, number) if end >= last["end"] - 0.01]
+            ends = [one for one in zoom._ends_after(words, number) if one[0] >= last["end"] - 0.01]
             found.append({"start": words[number]["start"], "said": last["end"], "ends": ends})
     return found
 
 
 def _block(
-    timeline: dict, kind: str, start: float, said: float, ends: list[float]
+    timeline: dict, kind: str, start: float, said: float, ends: list[tuple[float, int]]
 ) -> tuple[int, int]:
     """First and last frame for a zoom on words that are said from start to said."""
     rate = Fraction(timeline["rate"])
     least, most = LONG[kind], zoom.LENGTHS[kind][1]
     lead = 0.3 if kind == "smooth" else 0.04
     begin = max(0.0, start - lead)
-    good = [end for end in ends if least <= end - begin <= most]
+    fits = [(end, quality) for end, quality in ends if least <= end - begin <= most]
+    # After a sentence or a comma. Only when there is none, at a short rest.
+    good = [end for end, quality in fits if quality] or [end for end, _ in fits]
     end = good[0] if good else max(said + 0.2, begin + least)
     return round(begin * rate), min(timeline["length"], round(end * rate))
 

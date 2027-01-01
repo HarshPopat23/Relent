@@ -82,6 +82,14 @@ export function sourceFrameToEdit(timeline, sourceFrame) {
   return null;
 }
 
+/** The frame of the video to show when "Your edit" opens, or null when the picture that is there
+ * already belongs to the edit. Without this, the first picture could be one that was cut away. */
+export function frameForEdit(timeline, sourceFrame, editFrame = 0) {
+  if (!timeline?.clips?.length) return null;
+  if (timeline.clips.some((clip) => sourceFrame >= clip.in && sourceFrame < clip.out)) return null;
+  return editFrameToSource(timeline, editFrame);
+}
+
 /** Decide whether preview playback keeps going, jumps to the next piece, or stops. */
 export function nextPlaybackTarget(timeline, currentSourceFrame, activeClipIndex = 0) {
   const clips = timeline?.clips ?? [];

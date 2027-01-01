@@ -533,7 +533,7 @@ def test_the_clean_style_does_not_look_for_faces(grey_video, monkeypatch):
 
 def test_pictures_are_read_once_and_seen_as_the_viewer_sees_them(grey_video, monkeypatch):
     # A face in the middle of the wide picture, 640 x 360.
-    monkeypatch.setattr(vision, "_faces", lambda picture: [(288.0, 72.0, 352.0, 144.0)])
+    monkeypatch.setattr(vision, "_faces", lambda *_: [(288.0, 72.0, 352.0, 144.0)])
     timeline = apply_op(_timeline(6.0), {"type": "remove", "in": 50, "out": 100})
     looks = vision.look_at_pieces(grey_video, timeline)
     assert set(looks) == {*range(0, 50, 8), *range(104, 150, 8)}

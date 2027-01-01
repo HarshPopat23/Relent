@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Zooms end at real camera cuts only. Before, a hand or a head that moves in a dark picture counted as a new camera, so zooms stopped there and many places were refused. Slow fades between two cameras count as a cut too.
+- Automatic zooms, and "Camera angles", give about as many zooms as you ask for. Long parts without a zoom get one, and another camera distance can start with the cut itself.
+- A zoom never pushes a title out of the picture, also a small one such as a name, a place or a subtitle that comes and goes. It goes around another point, or less close.
+- Someone far away on a stage gets a zoom too, a bigger one, and comes closer to the middle. A crowd does not.
+- Zooms end after a sentence, a comma, before a new part such as "because ...", or at a cut. Before, a short rest in the middle of a sentence was enough. Zooms on a word from the chat follow this too.
+- One moment at the end, for example when somebody bows, does not make the whole smooth zoom small any more. With captions, automatic zooms go to places where the words leave room. The captions did not change.
+- "Your edit" opens on the first picture of the edit, not on the start of the whole video, which was often black.
+
 ### Added
 - Zooms: `/zoom` in the Edit tab opens a window with Automatic, Punch, Smooth, Slow push, Camera angles and Pull back, how strong (soft, normal, strong) and how often (few, normal, many). Relent finds the important words without an AI model: numbers, names and strong words that are said louder than the words around them.
 - Every zoom is a block under the timeline. Move it, make it longer or shorter, change its kind and size, or delete it, each with Undo. "Add zoom" puts one at the playhead. A zoom stays with its words when you cut other parts.

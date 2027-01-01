@@ -15,9 +15,9 @@ from core import vision
 from core.video_clipper import plan_all
 
 # A higher number makes all plans new, for example after a change in core/captions.py.
-VERSION = 3
+VERSION = 4
 # The same for what the pictures show. To read them again takes the longest.
-LOOKS_VERSION = 2
+LOOKS_VERSION = 3
 
 
 def needed(timeline: dict) -> bool:
@@ -89,7 +89,12 @@ def read_looks(folder: Path, video_path: str, rate: str) -> dict[int, dict]:
             faces, first, found = data["faces"].tolist(), 0, {}
             rows = zip(data["frames"].tolist(), data["counts"].tolist(), strict=True)
             light, busy, text = data["light"], data["busy"], data["text"]
-            cuts = data["cuts"].tolist()
+            cuts, cameras = data["cuts"].tolist(), data["cameras"].tolist()
+            # Lists of boxes: how many each picture has, and all of them in one row.
+            more = {
+                name: (iter(data[f"{name}_counts"].tolist()), iter(data[name].tolist()))
+                for name in ("far", "lines")
+            }
             for number, (frame, count) in enumerate(rows):
                 here = [tuple(face) for face in faces[first : first + count]]
                 found[frame] = {
@@ -98,7 +103,10 @@ def read_looks(folder: Path, video_path: str, rate: str) -> dict[int, dict]:
                     "busy": busy[number],
                     "text": text[number],
                     "cut": cuts[number],
+                    "camera": cameras[number],
                 }
+                for name, (counts, boxes) in more.items():
+                    found[frame][name] = [tuple(next(boxes)) for _ in range(next(counts))]
                 first += count
             return found
     except Exception:
@@ -114,6 +122,12 @@ def write_looks(folder: Path, video_path: str, rate: str, looks: dict[int, dict]
     folder.mkdir(parents=True, exist_ok=True)
     frames = sorted(looks)
     faces = [face for frame in frames for face in looks[frame]["faces"]]
+    more = {}
+    for name in ("far", "lines"):
+        boxes = [looks[frame].get(name, []) for frame in frames]
+        more[f"{name}_counts"] = numpy.array([len(here) for here in boxes])
+        every = [box for here in boxes for box in here]
+        more[name] = numpy.array(every, dtype=float).reshape(-1, 4)
     new = folder / "looks.new.npz"
     numpy.savez_compressed(
         new,
@@ -122,6 +136,8 @@ def write_looks(folder: Path, video_path: str, rate: str, looks: dict[int, dict]
         counts=numpy.array([len(looks[frame]["faces"]) for frame in frames]),
         faces=numpy.array(faces, dtype=float).reshape(-1, 4),
         cuts=numpy.array([looks[frame]["cut"] for frame in frames]),
+        cameras=numpy.array([looks[frame].get("camera", looks[frame]["cut"]) for frame in frames]),
+        **more,
         light=numpy.stack([looks[frame]["light"] for frame in frames]),
         busy=numpy.stack([looks[frame]["busy"] for frame in frames]),
         text=numpy.stack([looks[frame]["text"] for frame in frames]),

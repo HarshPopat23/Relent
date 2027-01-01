@@ -6,6 +6,7 @@ import {
   cutPlaces,
   editFrameToSource,
   editSecond,
+  frameForEdit,
   nextPlaybackTarget,
   nextZoom,
   opRange,
@@ -112,4 +113,17 @@ test('the crop of the finished video, for each camera', () => {
   assert.equal(plannedCenter(timeline, crops, 60), 0.5);
   assert.equal(plannedCenter(timeline, crops, 200), null);
   assert.equal(plannedCenter(timeline, null, 110), null);
+});
+
+test('"Your edit" opens on a picture of the edit', () => {
+  const timeline = { rate: '25/1', length: 500, clips: [{ id: 1, in: 100, out: 150 }, { id: 2, in: 50, out: 75 }] };
+  // A project opens at 0:00 of the whole video, which was cut away.
+  assert.equal(frameForEdit(timeline, 0).sourceFrame, 100);
+  assert.equal(frameForEdit(timeline, 0).editFrame, 0);
+  // The picture that is there is part of the edit, so it stays.
+  assert.equal(frameForEdit(timeline, 120), null);
+  assert.equal(frameForEdit(timeline, 60), null);
+  // The piece at the playhead was deleted: stay at the same place of the edit.
+  assert.equal(frameForEdit(timeline, 300, 60).sourceFrame, 60);
+  assert.equal(frameForEdit({ clips: [] }, 0), null);
 });

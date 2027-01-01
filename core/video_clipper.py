@@ -374,7 +374,7 @@ class Boxes:
         return crop_box(self.shape, zoom.center_at(self.steps[number], inside), *self.size)
 
 
-def _caption_boxes(timeline: dict, lines: list[dict], plan: dict | None) -> list[dict]:
+def caption_boxes(timeline: dict, lines: list[dict], plan: dict | None) -> list[dict]:
     """Where the captions stand, as parts of the picture, with their seconds in the edit."""
     if not timeline["captions"]:
         return []
@@ -415,7 +415,9 @@ def find_moves(
     pieces = []
     for clip in timeline["clips"]:
         for one in zooms:
-            start, end = max(one["in"], clip["in"]), min(one["out"], clip["out"])
+            # Also a few seconds before and after it, to know what is a title. See zoom.AROUND.
+            wide = round(zoom.AROUND * Fraction(timeline["rate"]))
+            start, end = max(one["in"] - wide, clip["in"]), min(one["out"] + wide, clip["out"])
             if start < end:
                 pieces.append({"id": 0, "in": start, "out": end})
     if not pieces:
@@ -470,7 +472,7 @@ def plan_all(
     plan = {"words": [], "size": (1920, 1080)}
     if styled:
         plan = plan_captions(video_path, timeline, lines, crops, looks, report)
-    words = _caption_boxes(timeline, lines, plan)
+    words = caption_boxes(timeline, lines, plan)
     return {**plan, "moves": find_moves(video_path, timeline, crops, looks, report, words)}
 
 

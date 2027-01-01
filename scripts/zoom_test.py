@@ -64,6 +64,24 @@ def face_at_edge(video: str, moves: list[dict], timeline: dict) -> tuple[int, in
     return touched, checked
 
 
+def titles_cut(moves: list[dict], looks: dict, timeline: dict) -> int:
+    """Pictures where a zoom pushes a title or a name out of the picture. Only for wide videos."""
+    near, rate = sorted(looks), Fraction(timeline["rate"])
+    found = set()
+    for start, end, title in zoom._titles(looks, zoom._cameras(looks), near):
+        # At both ends the title is still half there.
+        for frame in range(start + round(rate / 4), end - round(rate / 4), 3):
+            box = zoom.box_at(moves, frame)
+            if box and (
+                title[0] < box[0] - 0.002
+                or title[1] < box[1] - 0.002
+                or title[2] > box[2] + 0.002
+                or title[3] > box[3] + 0.002
+            ):
+                found.add(frame)
+    return len(found)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder")
@@ -105,7 +123,10 @@ def main() -> None:
         timeline = {**part, "shape": shape}
         crops = vision.follow_faces(path, timeline) if shape != "source" else None
         boxes = video_clipper.Boxes(path, timeline, crops)
-        zooms = zoom.plan(timeline, said, looks, boxes, sound, kind, strength, often)
+        styled = {**timeline, "captions": bool(style), "caption_style": style or "clean"}
+        placed = video_clipper.plan_captions(path, styled, said, crops, looks) if style else None
+        captions = video_clipper.caption_boxes(styled, said, placed)
+        zooms = zoom.plan(timeline, said, looks, boxes, sound, kind, strength, often, captions)
         if not zooms:
             print(video, "no good place for a zoom")
             continue
@@ -144,6 +165,9 @@ def main() -> None:
             "seconds_to_make": took,
             "face_at_edge": touched,
             "pictures": checked,
+            "titles_cut": titles_cut(moves, looks, timeline) if shape == "source" else None,
+            "asked_for": round(options.seconds / zoom.OFTEN[often][0]),
+            "zooms_made": len(zooms),
             "caption_words": len(plan["words"]),
             "caption_words_changed_by_zoom": different,
             "zooms": entries,

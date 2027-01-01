@@ -6,6 +6,7 @@ import ZoomVideo from './ZoomVideo';
 import {
   automaticCrop,
   cropBox,
+  frameForEdit,
   framesToSeconds,
   nextPlaybackTarget,
   plannedCenter,
@@ -53,10 +54,28 @@ export default function Viewer({
   const [cropDrag, setCropDrag] = useState(null);
   const [failedUrl, setFailedUrl] = useState(null);
   const activePieceRef = useRef(0);
+  const editFrameRef = useRef(editFrame);
+  editFrameRef.current = editFrame;
   const showRendered = Boolean(view === 'clip' && clipUrl);
   const previewEdit = view === 'edit' && Boolean(timeline?.clips?.length);
 
   // Seamless-ish preview of "Your edit" without rendering (works out of source order).
+  // "Your edit" opens with a picture of the edit, not with the start of the whole video.
+  useEffect(() => {
+    const el = video.current;
+    if (!el || !previewEdit) return undefined;
+    const show = () => {
+      if (!el.paused) return;
+      const place = frameForEdit(timeline, secondsToFrames(timeline, el.currentTime), editFrameRef.current);
+      if (!place) return;
+      el.currentTime = framesToSeconds(timeline, place.sourceFrame);
+      onEditFrame(place.editFrame);
+    };
+    if (el.readyState >= 1) show();
+    else el.addEventListener('loadedmetadata', show, { once: true });
+    return () => el.removeEventListener('loadedmetadata', show);
+  }, [video, videoUrl, previewEdit, timeline, onEditFrame]);
+
   useEffect(() => {
     const el = video.current;
     if (!el || !previewEdit || !timeline?.clips?.length) return undefined;

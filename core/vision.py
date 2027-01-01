@@ -29,6 +29,8 @@ SCENE_CHANGE = 0.3
 # How alike two pictures of the same shot are, from -1 to 1, 0.6 seconds apart.
 NEW_PICTURE_LIKENESS = 0.8
 MIN_FACE_HEIGHT = 0.06
+# Someone far away on a stage. Only zooms use such small faces, see zoom.py.
+FAR_FACE_HEIGHT = 0.024
 # Pictures that are looked at together. The rest of the computer stays free.
 THREADS = max(1, min(4, os.cpu_count() or 1))
 _own = threading.local()
@@ -182,12 +184,12 @@ def _each(pictures, work):
                 task.cancel()
 
 
-def _faces(image) -> list[tuple[float, float, float, float]]:
+def _faces(image, least: float = MIN_FACE_HEIGHT) -> list[tuple[float, float, float, float]]:
     """Left, top, right and bottom edge in pixels of each clear face, biggest first."""
     height, width = image.shape[:2]
     _, faces = _finder(width, height).detect(image)
     faces = [] if faces is None else sorted(faces, key=lambda face: -face[2] * face[3])
-    faces = [face for face in faces if face[3] / height >= MIN_FACE_HEIGHT]
+    faces = [face for face in faces if face[3] / height >= least]
     return [
         tuple(map(float, (face[0], face[1], face[0] + face[2], face[1] + face[3])))
         for face in faces
@@ -406,6 +408,47 @@ def _shot_edges(small: list, rate: Fraction) -> list[int]:
     return edges
 
 
+def _camera_cuts(small: list, rate: Fraction) -> list[int]:
+    """First frame of each new camera, for zooms: a picture that is suddenly another one.
+
+    _shot_edges also finds places where somebody only moves, mostly in dark pictures. That does no
+    harm for captions. But a zoom has to end at a cut, so here only real cuts count. At a real cut
+    one step is many times bigger than all the steps around it. A slow fade is a mix of two
+    pictures. A movement is neither.
+    """
+    import numpy
+
+    if len(small) < 3:
+        return []
+    values = numpy.stack(small).astype(numpy.float32).reshape(len(small), -1)
+    steps = numpy.abs(values[1:] - values[:-1]).mean(axis=1)
+    last, found = len(values) - 1, []
+    for frame in numpy.flatnonzero(steps > 4) + 1:
+        near = numpy.concatenate([steps[max(0, frame - 9) : frame - 1], steps[frame : frame + 8]])
+        usual = float(numpy.median(near)) if len(near) else 0.0
+        # After a flash the old picture comes back.
+        apart = numpy.abs(values[min(last, frame + 4)] - values[max(0, frame - 5)]).mean()
+        if steps[frame - 1] > 6 * (usual + 0.3) and apart > 0.5 * steps[frame - 1]:
+            found.append(int(frame))
+    for half in (round(rate * 0.2), round(rate * 0.4)):
+        half = max(2, half)
+        if len(values) <= 2 * half:
+            continue
+        before, after = values[: -2 * half], values[2 * half :]
+        change = numpy.abs(after - before)
+        apart = change.mean(axis=1)
+        wrong = numpy.abs(values[half:-half] - (before + after) / 2)
+        # Most of the picture is exactly between the two. A person can move in the rest.
+        mixed = (wrong < 0.2 * change + 2).mean(axis=1)
+        good = (apart > 14) & (mixed > 0.7) & ((change > 8).mean(axis=1) > 0.5)
+        for place in numpy.flatnonzero(good):
+            frame = int(place) + half
+            best = apart[max(0, place - half) : place + half + 1].max()
+            if apart[place] >= best and all(abs(frame - one) > 2 * half for one in found):
+                found.append(frame)
+    return sorted(found)
+
+
 def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tuple]]:
     """For each piece: (first frame in the piece, crop center), one for each camera shot.
 
@@ -497,7 +540,7 @@ MAP_WIDTH, MAP_HEIGHT = 64, 36
 LOOK_WIDTH = 800
 
 
-def _text(grey) -> list[tuple[int, int, int, int]]:
+def _text(grey, straight: list | None = None) -> list[tuple[int, int, int, int]]:
     """Left, top, right and bottom of lines of text: a sign, a slide, a name title or a logo.
 
     Letters are thin and stand close together, dark on light or light on dark. This does not read
@@ -506,7 +549,7 @@ def _text(grey) -> list[tuple[int, int, int, int]]:
     import cv2
     import numpy
 
-    found = _text_lines(grey)
+    found = list(_text_lines(grey) if straight is None else straight)
     height, width = grey.shape
     for angle in (-14, 14):
         # A sheet in a hand is often not straight.
@@ -562,7 +605,10 @@ def _text_lines(grey) -> list[tuple[int, int, int, int]]:
 
 
 def _maps(picture, faces=()) -> tuple:
-    """Three small maps of one picture, 0 to 255: how light it is, its edges, and its text."""
+    """Three small maps of one picture, 0 to 255: how light it is, its edges, and its text.
+
+    And the straight lines of text in it: left, top, right and bottom in pixels.
+    """
     import cv2
     import numpy
 
@@ -574,16 +620,22 @@ def _maps(picture, faces=()) -> tuple:
     light = cv2.resize(grey, small, interpolation=cv2.INTER_AREA)
     busy = cv2.resize(edges, small, interpolation=cv2.INTER_AREA)
     text = numpy.zeros(grey.shape, numpy.uint8)
-    for x0, y0, x1, y1 in _text(grey):
-        middle = (x0 + x1) / 2, (y0 + y1) / 2
-        if any(f[0] <= middle[0] <= f[2] and f[1] <= middle[1] <= f[3] for f in faces):
-            # Eyebrows are not letters.
+
+    def on_face(line: tuple) -> bool:
+        # Eyebrows are not letters.
+        x, y = (line[0] + line[2]) / 2, (line[1] + line[3]) / 2
+        return any(face[0] <= x <= face[2] and face[1] <= y <= face[3] for face in faces)
+
+    lines = _text_lines(grey)
+    for x0, y0, x1, y1 in _text(grey, lines):
+        if on_face((x0, y0, x1, y1)):
             continue
         # Some air around it, so the lines of one sign become one area.
         air = round(0.7 * (y1 - y0)) + 2
         text[max(0, y0 - air) : y1 + air, max(0, x0 - air) : x1 + air] = 255
     written = cv2.resize(text, small, interpolation=cv2.INTER_AREA)
-    return light, numpy.clip(busy, 0, 255).astype(numpy.uint8), written
+    lines = [line for line in lines if not on_face(line)]
+    return light, numpy.clip(busy, 0, 255).astype(numpy.uint8), written, lines
 
 
 def look_at_pieces(
@@ -591,7 +643,9 @@ def look_at_pieces(
 ) -> dict[int, dict]:
     """Faces and maps of the whole picture, three times a second, by frame of the video.
 
-    "cut" is the first frame of a new camera shot since the picture before it, or -1.
+    "cut" is the first frame of a new camera shot since the picture before it, or -1. "camera" is the
+    same without places where somebody only moves. "far" are faces too small for captions, and
+    "lines" are lines of text. Only zooms use these three.
 
     The same frames count for every edit and every shape. So with the pictures that are known from
     before, only new parts of the video are read.
@@ -618,34 +672,47 @@ def look_at_pieces(
     view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
 
     def study(_, picture) -> tuple:
-        here = _faces(picture)
-        return here, _maps(picture, here)
+        every_face = _faces(picture, FAR_FACE_HEIGHT)
+        least = MIN_FACE_HEIGHT * picture.shape[0]
+        here = [face for face in every_face if face[3] - face[1] >= least]
+        far = [face for face in every_face if face[3] - face[1] < least]
+        return here, far, _maps(picture, here)
 
     total, done = sum((last - first) // every + 1 for first, last in missing), 0
     for first, last in missing:
         start = max(0.0, float((first - Fraction(1, 4)) / rate))
         tiny: list = []
         pictures = _pictures(video_path, start, rate, last - first + 1, view, size, tiny)
-        for index, (here, maps) in enumerate(_each(pictures, study)):
+        for index, (here, far, maps) in enumerate(_each(pictures, study)):
             if report and done % 15 == 0:
                 report("Finding a place for the captions", 0.05 + 0.3 * done / total)
             done += 1
-            light, busy, text = maps
-            faces = [
-                (left / size[0], top / size[1], right / size[0], bottom / size[1])
-                for left, top, right, bottom in here
-            ]
+            light, busy, text, lines = maps
+            faces, far, lines = (
+                [
+                    (left / size[0], top / size[1], right / size[0], bottom / size[1])
+                    for left, top, right, bottom in boxes
+                ]
+                for boxes in (here, far, lines)
+            )
             found[first + index * every] = {
                 "faces": faces,
+                "far": far,
+                "lines": lines,
                 "light": light,
                 "busy": busy,
                 "text": text,
                 "cut": -1,
+                "camera": -1,
             }
         for edge in _shot_edges(tiny, rate)[1:]:
             after = first + -(-edge // every) * every
             if after in found:
                 found[after]["cut"] = first + edge
+        for edge in _camera_cuts(tiny, rate):
+            after = first + -(-edge // every) * every
+            if after in found:
+                found[after]["camera"] = first + edge
     return found
 
 

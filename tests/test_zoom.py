@@ -397,7 +397,8 @@ def test_chosen_zooms_follow_the_rules(kind, often):
     assert found
     for one, after in zip(found, [*found[1:], None], strict=True):
         least, most = zoom.LENGTHS[one["kind"]]
-        assert least - 0.05 <= (one["out"] - one["in"]) / 25 <= most + 0.6
+        # A little longer is better than an end in the middle of a sentence.
+        assert least - 0.05 <= (one["out"] - one["in"]) / 25 <= 1.8 * most + 0.6
         # Never over a camera cut.
         assert one["out"] <= 375 or one["in"] >= 375
         assert after is None or after["in"] >= one["out"]
@@ -433,6 +434,143 @@ def test_no_zoom_without_a_face_or_on_a_new_title():
             look["text"] = numpy.full((36, 64), 120, "uint8")
     found = zoom.plan(_timeline(26), LINES, looks, _Boxes(), None, "auto", "normal", "many")
     assert found and all(one["out"] <= 345 for one in found)
+
+
+@pytest.mark.parametrize("kind", ["auto", "punch", "smooth", "angle"])
+@pytest.mark.parametrize("often", ["few", "normal", "many"])
+def test_there_are_about_as_many_zooms_as_asked(kind, often):
+    found = zoom.plan(_timeline(26), LINES, _looks(26), _Boxes(), None, kind, "normal", often)
+    wanted = 26 / zoom.OFTEN[often][0]
+    assert 0.6 * wanted <= len(found) <= wanted + 1
+
+
+def test_no_zoom_ends_in_the_middle_of_a_sentence():
+    lines = [_line("I was scared of it, and so I told my dad about the thing. It was hard.", 0)]
+    words = {word[2]: word for word in lines[0]["words"]}
+    lines[0]["words"] = [
+        # A rest after "told": people stop to think, and that is no end.
+        [a + (0.4 if a > words["told"][0] else 0), b + (0.4 if a > words["told"][0] else 0), w]
+        for a, b, w in lines[0]["words"]
+    ]
+    timeline = _timeline(8)
+    for kind in ("punch", "smooth", "push", "angle"):
+        found = zoom.plan(timeline, lines, _looks(8), _Boxes(), None, kind, "normal", "many")
+        heard = zoom.heard_words(timeline, lines)
+        assert found
+        for one in found:
+            last = [word["text"] for word in heard if word["start"] * 25 < one["out"] - 2][-1]
+            assert last in ("it,", "thing.", "hard.")
+
+
+def test_a_movement_is_no_cut_but_a_new_camera_and_a_slow_fade_are():
+    rng = numpy.random.default_rng(1)
+    rooms = [rng.integers(0, 90, (18, 32, 3)).astype("uint8") for _ in range(3)]
+    film = []
+    for number in range(150):
+        room = 0 if number < 60 else 1 if number < 110 else 2
+        picture = rooms[room].astype(float)
+        if 104 <= number < 116:
+            # Twelve pictures of a slow fade.
+            part = (number - 103) / 13
+            picture = rooms[1] * (1 - part) + rooms[2] * part
+        # Somebody light walks through the dark room.
+        left = 4 + abs((number % 40) - 20)
+        picture = picture.copy()
+        picture[6:14, left : left + 5] = 160
+        film.append(picture.astype("uint8"))
+    flash = [picture.copy() for picture in film]
+    flash[30] = numpy.full((18, 32, 3), 250, "uint8")
+    for pictures in (film, flash):
+        cuts = vision._camera_cuts(pictures, Fraction(25))
+        assert len(cuts) == 2
+        assert cuts[0] == 60
+        assert abs(cuts[1] - 110) <= 4
+
+
+TITLE = (0.3, 0.84, 0.6, 0.88)
+
+
+def _with_title(seconds, start, end, line=TITLE, **more):
+    looks = _looks(seconds, **more)
+    for number, look in looks.items():
+        there = start <= number < end
+        look["lines"] = [line] if there else []
+        look["busy"] = look["busy"].copy()
+        if there:
+            look["busy"][29:33, 18:40] = 120
+    return looks
+
+
+def test_a_title_stays_in_the_picture():
+    timeline = _timeline(12, (100, 200, "smooth"))
+    timeline["zooms"][0]["size"] = 1.5
+    free = zoom.moves(timeline, _looks(12), _Boxes())[0]
+    looks = _with_title(12, 120, 230)
+    move = zoom.moves(timeline, looks, _Boxes())[0]
+    assert move["size"] < free["size"]
+    left, top, right, bottom = zoom.box_at([move], 150)
+    assert left <= TITLE[0] and right >= TITLE[2] and top <= 0.2 and bottom >= TITLE[3] + 0.01
+    # A sign that is there all the time is part of the room.
+    move = zoom.moves(timeline, _with_title(12, 0, 300), _Boxes())[0]
+    assert move["size"] == free["size"]
+
+
+def test_a_cup_that_looks_like_letters_is_no_title():
+    looks = _with_title(12, 0, 300)
+    for number, look in looks.items():
+        # The finder of text sees it only sometimes, but the picture is the same.
+        look["lines"] = look["lines"] if 120 <= number < 200 else []
+    assert zoom._titles(looks, set(), sorted(looks)) == []
+
+
+def test_a_person_far_away_gets_a_bigger_zoom():
+    face = (0.66, 0.12, 0.69, 0.17)
+    looks = _looks(26, face=None)
+    for number, look in looks.items():
+        # She turns away again and again.
+        look["far"] = [face] if number % 24 == 0 else []
+    found = zoom.plan(_timeline(26), LINES, looks, _Boxes(), None, "smooth", "normal", "normal")
+    assert len(found) >= 3
+    assert {one["size"] for one in found} == {1.31}
+    timeline = apply_op(_timeline(26), {"type": "zoom_all", "zooms": found})
+    move = zoom.moves(timeline, looks, _Boxes())[0]
+    left, top, right, bottom = zoom.box_at([move], (move["in"] + move["out"]) // 2)
+    # She is in the picture with her arms, and closer to the middle than before.
+    assert left < 0.62 and right > 0.73 and top < 0.1 and bottom > 0.32
+    middle = (0.675 - left) / (right - left)
+    assert abs(middle - 0.5) < 0.675 - 0.5
+    # A crowd is not one person.
+    for look in looks.values():
+        look["far"] = [(x, 0.5, x + 0.03, 0.55) for x in (0.1, 0.3, 0.5, 0.7)]
+    assert zoom.plan(_timeline(26), LINES, looks, _Boxes()) == []
+
+
+def test_one_moment_at_the_end_does_not_make_the_whole_zoom_small():
+    def faces(number):
+        # He bows at the end of the shot.
+        return [(0.4, 0.2, 0.6, 0.5)] if number < 190 else [(0.4, 0.6, 0.6, 0.9)]
+
+    timeline = _timeline(10, (100, 200, "smooth"))
+    timeline["zooms"][0]["size"] = 1.3
+    move = zoom.moves(timeline, _looks(10, faces=faces), _Boxes())[0]
+    assert move["size"] == pytest.approx(1.3, abs=0.01)
+    assert 166 <= move["out"] < 200 and move["fall"]
+
+
+def test_what_the_pictures_show_is_saved_completely(tmp_path):
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x")
+    looks = _with_title(4, 20, 60)
+    for number, look in looks.items():
+        look["far"] = [(0.1, 0.2, 0.3, 0.4)] * (number % 3)
+        look["camera"] = 40 if number == 40 else -1
+    caption_plan.write_looks(tmp_path, str(video), "25/1", looks)
+    again = caption_plan.read_looks(tmp_path, str(video), "25/1")
+    assert sorted(again) == sorted(looks)
+    for number, look in looks.items():
+        for name in ("faces", "far", "lines", "cut", "camera"):
+            assert again[number][name] == look[name]
+        assert (again[number]["busy"] == look["busy"]).all()
 
 
 def test_a_silent_piece_is_no_problem():

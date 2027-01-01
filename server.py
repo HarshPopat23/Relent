@@ -100,7 +100,14 @@ from core.timeline import (
 from core.timeline import seconds as timeline_seconds
 from core.timeline_export import to_fcpxml, to_srt, to_xml
 from core.transcriber import SPEECH_MODEL
-from core.video_clipper import REEL_DIR, Boxes, kept_ranges, render_timeline
+from core.video_clipper import (
+    REEL_DIR,
+    Boxes,
+    caption_boxes,
+    kept_ranges,
+    plan_captions,
+    render_timeline,
+)
 from main import run_pipeline
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
 from utils.ffmpeg import ffmpeg_path, frame_rate, media_info, run_ffmpeg_on_video
@@ -2177,7 +2184,13 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             report("Choosing the words", 0.8)
             sound = read_sound(source, 0, timeline_seconds(timeline, timeline["length"]))
             boxes = Boxes(source, timeline, crops)
-            return zoom.plan(timeline, segments, looks, boxes, sound, kind, strength, often)
+            # Where the captions stand, so that a zoom goes where there is room for it.
+            styled = timeline["captions"] and timeline.get("caption_style", "clean") != "clean"
+            words = plan_captions(source, timeline, segments, crops, looks) if styled else None
+            captions = caption_boxes(timeline, segments, words)
+            return zoom.plan(
+                timeline, segments, looks, boxes, sound, kind, strength, often, captions
+            )
 
     def handle_zoom_auto(job: dict, report) -> dict:
         project_id, asked = job.get("project_id"), job["payload"]
