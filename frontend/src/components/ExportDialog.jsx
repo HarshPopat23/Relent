@@ -64,6 +64,7 @@ export default function ExportDialog({ open, projectId, timeline, meaning, onClo
   if (timeline?.captions) notIncluded.push('Captions (import the SRT file separately)');
   if (shape !== 'source') notIncluded.push(`Shape (${shape === 'vertical' ? 'Vertical 9:16' : 'Square 1:1'})`);
   if (!timeline?.captions) notIncluded.push('Captions');
+  if (timeline?.zooms?.length) notIncluded.push('Zooms');
   notIncluded.push('Loudness changes');
 
   return (

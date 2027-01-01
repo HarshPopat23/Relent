@@ -25,6 +25,14 @@ def ffmpeg_path() -> str:
         return "ffmpeg"
 
 
+@lru_cache(maxsize=1)
+def ffmpeg_version() -> int:
+    """The first number of the version. A build without a number is a new one."""
+    run = subprocess.run([ffmpeg_path(), "-version"], capture_output=True)
+    found = re.match(r"ffmpeg version n?(\d+)\.", run.stdout.decode("utf-8", "replace"))
+    return int(found[1]) if found else 99
+
+
 def run_ffmpeg(arguments: list[str], failure: str) -> None:
     """Run FFmpeg and raise MediaError with the last useful line when it fails."""
     command = [ffmpeg_path(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y", *arguments]

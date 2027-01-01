@@ -92,6 +92,8 @@ export default function App() {
   }, []);
 
   const applyTimelineState = useCallback((state) => {
+    // The next edit in the queue can start before the page is drawn again.
+    if (resultRef.current) resultRef.current = { ...resultRef.current, timeline: state.timeline, revision: state.revision };
     setResult((prev) => {
       if (!prev) return prev;
       return {
@@ -129,7 +131,7 @@ export default function App() {
       setChat({ busy: false, error: '', history: data.chat_history || [] });
       const latestClip = data.clips?.length ? data.clips[data.clips.length - 1] : null;
       setClip({ busy: false, error: '', data: latestClip });
-      setView('source');
+      setView(data.timeline?.zooms?.length ? 'edit' : 'source');
       setTime(0);
       if (pushUrl) setProjectParam(data.id);
     } catch (problem) {
@@ -614,6 +616,7 @@ export default function App() {
       setProposalSeconds(null);
       setAppliedBanner(true);
       applyTimelineState(data);
+      if (result.proposal.changes.some((change) => change.accepted && change.op?.type.startsWith('zoom_'))) setView('edit');
       setResult((prev) => (prev ? { ...prev, proposal: null } : prev));
       setClip((old) => ({ ...old, busy: false, error: '' }));
     } catch (problem) {
@@ -869,6 +872,7 @@ export default function App() {
               videoUrl={result.video_url}
               clipUrl={clip.data?.reel_url}
               captionPlan={previewTimeline ? null : captionPlan}
+              isTrial={Boolean(previewTimeline)}
               view={view}
               onView={setView}
               segments={result.segments ?? []}
@@ -890,7 +894,12 @@ export default function App() {
               onSeek={seek}
               selectedClipId={selectedClipId}
               onSelectClip={setSelectedClipId}
-              onEdit={sendEdit}
+              onEdit={async (op) => {
+                const saved = await sendEdit(op);
+                // Only "Your edit" shows the zooms.
+                if (saved && op.type.startsWith('zoom_') && view === 'source') setView('edit');
+                return saved;
+              }}
               canUndo={Boolean(result.can_undo)}
               canRedo={Boolean(result.can_redo)}
               undoLabel={result.undo_label}
@@ -949,6 +958,11 @@ export default function App() {
                 projectId: result.id,
                 editFrame,
                 onSetCaptions: (settings) => sendEdit({ type: 'set', ...settings }),
+                onSetZooms: async (zooms) => {
+                  const saved = await sendEdit({ type: 'zoom_all', zooms });
+                  if (saved && zooms.length) setView('edit');
+                  return saved;
+                },
                 onUndo: sendUndo,
                 onCancel: cancelJob,
                 onToggleProposal: toggleProposal,

@@ -1,28 +1,36 @@
-"""Keep the plan of the caption words, so the player and the finished video show the same.
+"""Keep the plan of captions and zooms, so the player and the finished video show the same.
 
 Three things are kept for each project, in data/captions: what the pictures show (faces, light and
-lines), where a vertical video looks, and the place of every word. A small edit reads only the new
+lines), where a vertical video looks, and the plan: the place of every word, and what the zooms do. A small edit reads only the new
 pictures. Everything here can be deleted. It is then made again.
 """
 
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from core import vision
-from core.video_clipper import plan_captions
+from core.video_clipper import plan_all
 
 # A higher number makes all plans new, for example after a change in core/captions.py.
-VERSION = 2
+VERSION = 3
+# The same for what the pictures show. To read them again takes the longest.
+LOOKS_VERSION = 2
 
 
 def needed(timeline: dict) -> bool:
+    """True when the player has to ask for a plan. Clean captions alone do not need one."""
+    return bool(timeline.get("zooms")) or _styled(timeline)
+
+
+def _styled(timeline: dict) -> bool:
     return bool(timeline.get("captions")) and timeline.get("caption_style", "clean") != "clean"
 
 
-def _key(*parts) -> str:
-    return hashlib.sha256(json.dumps([VERSION, *parts], sort_keys=True).encode()).hexdigest()
+def _key(*parts, version: int = VERSION) -> str:
+    return hashlib.sha256(json.dumps([version, *parts], sort_keys=True).encode()).hexdigest()
 
 
 def _video(path: str) -> list:
@@ -37,7 +45,11 @@ def _crop_key(video_path: str, timeline: dict) -> str:
 
 def _plan_key(video_path: str, timeline: dict, lines: list[dict]) -> str:
     said = [[line["start"], line["end"], line["text"], line.get("words")] for line in lines]
-    style = [timeline.get("caption_style"), timeline.get("crop_x")]
+    style = [
+        timeline["captions"] and timeline.get("caption_style", "clean"),
+        timeline.get("crop_x"),
+    ]
+    style.append(timeline.get("zooms", []))
     return _key(_crop_key(video_path, timeline), style, said)
 
 
@@ -62,13 +74,17 @@ def saved(folder: Path, video_path: str, timeline: dict, lines: list[dict]) -> d
     return _read(folder / "plan.json", _plan_key(video_path, timeline, lines))
 
 
+def _looks_key(video_path: str, rate: str) -> str:
+    return _key(_video(video_path), rate, version=LOOKS_VERSION)
+
+
 def read_looks(folder: Path, video_path: str, rate: str) -> dict[int, dict]:
     """What is known about the pictures of this video. {} when there is nothing to use."""
     import numpy
 
     try:
         with numpy.load(folder / "looks.npz") as data:
-            if str(data["key"]) != _key(_video(video_path), rate):
+            if str(data["key"]) != _looks_key(video_path, rate):
                 return {}
             faces, first, found = data["faces"].tolist(), 0, {}
             rows = zip(data["frames"].tolist(), data["counts"].tolist(), strict=True)
@@ -101,7 +117,7 @@ def write_looks(folder: Path, video_path: str, rate: str, looks: dict[int, dict]
     new = folder / "looks.new.npz"
     numpy.savez_compressed(
         new,
-        key=_key(_video(video_path), rate),
+        key=_looks_key(video_path, rate),
         frames=numpy.array(frames),
         counts=numpy.array([len(looks[frame]["faces"]) for frame in frames]),
         faces=numpy.array(faces, dtype=float).reshape(-1, 4),
@@ -113,31 +129,44 @@ def write_looks(folder: Path, video_path: str, rate: str, looks: dict[int, dict]
     os.replace(new, folder / "looks.npz")
 
 
+def crops_of(folder: Path, video_path: str, timeline: dict, report=None) -> list | None:
+    """Where a vertical or square video looks. None when the user chose it, or for the whole picture."""
+    if timeline["shape"] == "source" or timeline.get("crop_x") is not None:
+        return None
+    key = _crop_key(video_path, timeline)
+    old = _read(folder / "crops.json", key)
+    if old:
+        return old["crops"]
+    crops = vision.follow_faces(video_path, timeline, report)
+    _write(folder / "crops.json", {"key": key, "crops": crops})
+    return crops
+
+
+@contextmanager
+def open_looks(folder: Path, video_path: str, rate: str):
+    """What is known about the pictures. What is added is saved, also when the user cancels."""
+    looks = read_looks(folder, video_path, rate)
+    before = len(looks)
+    try:
+        yield looks
+    finally:
+        if len(looks) > before:
+            write_looks(folder, video_path, rate, looks)
+
+
 def make(folder: Path, video_path: str, timeline: dict, lines: list[dict], report=None) -> dict:
-    """The plan of this edit: words, size of the picture, and crops for a vertical video."""
+    """The plan of this edit: words, size of the picture, crops for a vertical video, and moves."""
     known = saved(folder, video_path, timeline, lines)
     if known:
         return known
-    crops = None
-    if timeline["shape"] != "source" and timeline.get("crop_x") is None:
-        key = _crop_key(video_path, timeline)
-        old = _read(folder / "crops.json", key)
-        crops = old["crops"] if old else vision.follow_faces(video_path, timeline, report)
-        if not old:
-            _write(folder / "crops.json", {"key": key, "crops": crops})
-    looks = read_looks(folder, video_path, timeline["rate"])
-    before = len(looks)
-    try:
-        plan = plan_captions(video_path, timeline, lines, crops, looks, report)
-    finally:
-        # Also when the user cancels: what was read does not have to be read again.
-        if len(looks) > before:
-            write_looks(folder, video_path, timeline["rate"], looks)
+    crops = crops_of(folder, video_path, timeline, report)
+    with open_looks(folder, video_path, timeline["rate"]) as looks:
+        plan = plan_all(video_path, timeline, lines, crops, looks, report)
     keys = ("text", "start", "until", "x", "y", "width", "size", "light", "dark", "still")
     # When a word has its color. Only the style "spotlight" has that.
     keys += ("on", "off") if plan["words"] and "on" in plan["words"][0] else ()
     words = [{key: _plain(word[key]) for key in keys} for word in plan["words"]]
-    plan = {"words": words, "size": list(plan["size"]), "crops": crops}
+    plan = {"words": words, "size": list(plan["size"]), "crops": crops, "moves": plan["moves"]}
     _write(folder / "plan.json", {"key": _plan_key(video_path, timeline, lines), **plan})
     return plan
 

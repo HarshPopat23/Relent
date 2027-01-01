@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isStyled } from '../captionPlan';
 import CaptionLayer from './CaptionLayer';
 import Timeline from './Timeline';
+import ZoomVideo from './ZoomVideo';
 import {
   automaticCrop,
   cropBox,
@@ -10,7 +11,11 @@ import {
   plannedCenter,
   secondsToFrames,
   sourceFrameToEdit,
+  totalFrames,
 } from '../timelineMath';
+
+// Until the server has found out what the zooms do.
+const NO_MOVES = { moves: [], crops: null };
 
 export default function Viewer({
   video,
@@ -26,6 +31,7 @@ export default function Viewer({
   timeline,
   proposal,
   captionPlan,
+  isTrial,
   time,
   onTime,
   onSeek,
@@ -152,7 +158,9 @@ export default function Viewer({
   const currentCaption = showCaptions && !(styled && captionPlan)
     ? segments.find((line) => time >= line.start && time <= line.end)?.text || ''
     : '';
-  const showOverlayHint = Boolean(!showRendered && (timeline?.captions || shape !== 'source'));
+  const showOverlayHint = Boolean(!showRendered && (timeline?.captions || shape !== 'source' || timeline?.zooms?.length));
+  // The whole video stays as it is. Only "Your edit" zooms.
+  const zooming = Boolean(previewEdit && timeline.zooms?.length);
 
   return (
     <section className="viewer" aria-label="Video">
@@ -172,9 +180,9 @@ export default function Viewer({
           )}
           {showOverlayHint && (
             <p className="hint switch-hint">
-              {styled && !captionPlan
-                ? 'Finding a place for the words. Until then you see simple captions.'
-                : 'Preview. The finished video can look slightly different.'}
+              {styled && !captionPlan && 'Finding a place for the words. Until then you see simple captions.'}
+              {!styled && timeline.zooms?.length > 0 && !captionPlan && (isTrial ? 'You see the zooms after you press Apply.' : 'Getting the zooms ready.')}
+              {(captionPlan || !(styled || timeline.zooms?.length)) && 'Preview. The finished video can look slightly different.'}
             </p>
           )}
         </div>
@@ -185,7 +193,7 @@ export default function Viewer({
           <video
             ref={video}
             src={videoUrl}
-            controls
+            controls={!zooming}
             hidden={Boolean(showRendered)}
             onLoadedMetadata={(event) => {
               if (Number.isFinite(event.target.duration)) setDuration(event.target.duration);
@@ -210,6 +218,17 @@ export default function Viewer({
               d={`M0 0H${picture.width}V${picture.height}H0Z M${(crop.left * picture.width) / 100} ${(crop.top * picture.height) / 100}h${(crop.width * picture.width) / 100}v${(crop.height * picture.height) / 100}h${(-crop.width * picture.width) / 100}Z`}
             />
           </svg>
+        )}
+        {zooming && (
+          <ZoomVideo
+            video={video}
+            timeline={timeline}
+            plan={captionPlan?.moves ? captionPlan : NO_MOVES}
+            picture={picture}
+            center={cropDrag}
+            editFrame={editFrame}
+            total={totalFrames(timeline)}
+          />
         )}
         {styled && captionPlan && (
           <CaptionLayer video={video} timeline={timeline} plan={captionPlan} picture={picture} />
@@ -242,6 +261,7 @@ export default function Viewer({
         versions={versions}
         onListVersions={onListVersions}
         onRestoreVersion={onRestoreVersion}
+        moves={captionPlan?.moves}
         cropCenter={cropCenter}
         cropDrag={cropDrag}
         onCropDrag={setCropDrag}

@@ -1,13 +1,15 @@
 import os
 import uuid
+from contextlib import contextmanager
 from fractions import Fraction
 from functools import lru_cache
 
 from core import captions as big_small
-from core import spotlight, vision
+from core import spotlight, vision, zoom
 from core.timeline import CAPTION_COLORS, output_captions, output_words, split_caption
 from utils.ffmpeg import (
     MediaError,
+    ffmpeg_version,
     frame_rate,
     media_info,
     run_ffmpeg,
@@ -33,6 +35,8 @@ LOUDNESS = (
     "alimiter=limit=0.76:level=disabled:attack=1:release=50"
 )
 
+# Windows takes commands of up to 32,767 letters.
+LONGEST_FILTER = 20000
 CPU_ENCODER = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
 NVENC_ENCODER = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
 
@@ -126,12 +130,31 @@ def _cut_clip(
     fades = (
         f"afade=t=in:d={FADE_SECONDS},afade=t=out:st={seconds - FADE_SECONDS:.3f}:d={FADE_SECONDS}"
     )
+    picture = f"fps={rate}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}{look}"
+    with _filter_option(picture) as filters:
+        _run_cut(video_path, start, filters, fades, samples, encoder, out_path)
+
+
+@contextmanager
+def _filter_option(picture: str):
+    """The option for FFmpeg. Windows does not take very long commands, so many zooms go in a file."""
+    if len(picture) < LONGEST_FILTER:
+        yield ["-vf", picture]
+        return
+    path = os.path.join(CLIP_DIR, f"filter_{uuid.uuid4().hex}.txt")
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(picture)
+    try:
+        # The name of the option changed in FFmpeg 7.
+        yield [f"-{'/filter' if ffmpeg_version() >= 7 else 'filter_script'}:v", path]
+    finally:
+        os.remove(path)
+
+
+def _run_cut(video_path, start, filters, fades, samples, encoder, out_path) -> None:
     run_ffmpeg_on_video(
         ["-ss", f"{start:.6f}", "-i", video_path, "-map", "0:v:0", "-map", "0:a:0?"]
-        + [
-            "-vf",
-            f"fps={rate}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}{look}",
-        ]
+        + filters
         + [
             "-af",
             f"aresample={AUDIO_RATE}:async=1:first_pts=0,{fades},apad,atrim=end_sample={samples}",
@@ -242,19 +265,29 @@ SHAPES = {"vertical": (1080, 1920), "square": (1080, 1080)}
 CAPTION_CHARACTERS = {"source": 42, "square": 30, "vertical": 24}
 
 
-def _crop(shape: str, steps: list[tuple[int, float]]) -> str:
-    """steps: (first frame, crop center) for each camera shot of this piece, in order."""
+def _crop(shape: str, steps: list[tuple], zooms: str = "", big: bool = False) -> str:
+    """steps: (first frame, crop center) for each camera shot of this piece, in order. A third value
+    is the number of frames in which the crop slides there.
+
+    zooms: the filters of the zooms in this piece. big: the crop has more pixels than the finished
+    video. Then the zoom comes before the picture gets smaller, so nothing of them is lost.
+    """
     if shape not in SHAPES:
-        return ""
+        return zooms
     width, height = SHAPES[shape]
-    center = f"{steps[-1][1]:.4f}"
-    for (_, value), (until, _) in reversed(list(zip(steps, steps[1:], strict=False))):
-        center = f"if(lt(n,{until}),{value:.4f},{center})"
+    center = ""
+    for number, (first, value, *slow) in reversed(list(enumerate(steps))):
+        here = f"{value:.4f}"
+        if number and slow:
+            before = steps[number - 1][1]
+            way = f"min(1,(n-{first}+1)/{slow[0]})"
+            here = f"({before:.4f}+{value - before:.4f}*(0.5-0.5*cos(PI*{way})))"
+        center = f"if(lt(n,{steps[number + 1][0]}),{here},{center})" if center else here
+    size = f",scale={width}:{height},setsar=1"
     return (
         f",crop=w='min(iw,ih*{width}/{height})':h='min(ih,iw*{height}/{width})'"
         f":x='max(0,min(iw-ow,iw*{center}-ow/2))':y='(ih-oh)/2'"
-        f",scale={width}:{height},setsar=1"
-    )
+    ) + (zooms + size if big else size + zooms)
 
 
 def _short_captions(cues: list[dict], shape: str) -> list[dict]:
@@ -319,6 +352,128 @@ def crop_box(shape: str, center: float, width: int, height: int) -> tuple:
     return left, (1 - high) / 2, left + wide, (1 + high) / 2
 
 
+class Boxes:
+    """The part of the picture that is seen at a frame of a piece, without a zoom.
+
+    jumps: frames of the source where a vertical or square video goes to another place at once.
+    """
+
+    def __init__(self, video_path: str, timeline: dict, crops: list | None):
+        info, count = media_info(video_path), range(len(timeline["clips"]))
+        self.size = info["width"] or 1920, info["height"] or 1080
+        self.shape = timeline["shape"]
+        self.steps = [_crop_steps(timeline, crops, number) for number in count]
+        self.jumps = [
+            clip["in"] + first
+            for clip, steps in zip(timeline["clips"], self.steps, strict=True)
+            for first, _, *slow in steps[1:]
+            if not slow
+        ]
+
+    def __call__(self, number: int, inside: int) -> tuple:
+        return crop_box(self.shape, zoom.center_at(self.steps[number], inside), *self.size)
+
+
+def _caption_boxes(timeline: dict, lines: list[dict], plan: dict | None) -> list[dict]:
+    """Where the captions stand, as parts of the picture, with their seconds in the edit."""
+    if not timeline["captions"]:
+        return []
+    if plan and plan["words"]:
+        width, height = plan["size"]
+        found = []
+        for word in plan["words"]:
+            top, bottom = word["y"] - 0.75 * word["size"], word["y"] + 0.2 * word["size"]
+            box = (
+                word["x"] / width,
+                top / height,
+                (word["x"] + word["width"]) / width,
+                bottom / height,
+            )
+            entry = {"start": word["start"], "until": word["until"], "box": box}
+            found.append({**entry, "dark": bool(word.get("dark"))})
+        return found
+    # Clean captions are one or two rows at the bottom, see _caption_file.
+    box = (0.1, 0.69, 0.9, 0.79) if timeline["shape"] == "vertical" else (0.2, 0.8, 0.8, 0.92)
+    return [
+        {"start": cue["start"], "until": cue["end"], "box": box}
+        for cue in output_captions(timeline, lines)
+    ]
+
+
+def find_moves(
+    video_path: str,
+    timeline: dict,
+    crops: list | None = None,
+    looks: dict | None = None,
+    report=None,
+    captions: list[dict] = (),
+) -> list[dict]:
+    """What the zooms of this edit do, see zoom.moves. New pictures are added to looks."""
+    zooms = timeline.get("zooms", [])
+    if not zooms:
+        return []
+    pieces = []
+    for clip in timeline["clips"]:
+        for one in zooms:
+            start, end = max(one["in"], clip["in"]), min(one["out"], clip["out"])
+            if start < end:
+                pieces.append({"id": 0, "in": start, "out": end})
+    if not pieces:
+        return []
+    looks = vision.look_at_pieces(video_path, {**timeline, "clips": pieces}, looks, report)
+    return zoom.moves(timeline, looks, Boxes(video_path, timeline, crops), captions)
+
+
+def _seen_boxes(timeline: dict, crops: list | None, width: int, height: int) -> list[list[tuple]]:
+    """For vision.seen_in_edit: the part of the picture that is seen from each frame of each piece."""
+    every = max(1, round(Fraction(timeline["rate"]) / 3))
+    shape, result = timeline["shape"], []
+    for number in range(len(timeline["clips"])):
+        steps = _crop_steps(timeline, crops, number)
+        found = [(first, crop_box(shape, center, width, height)) for first, center, *_ in steps]
+        # Where the crop only slides, no caption has to look for a new place.
+        slides = {
+            first + part
+            for first, _, *slow in steps
+            if slow
+            for part in range(0, slow[0] + every, every)
+        }
+        if slides:
+            still = [
+                (first, box)
+                for (first, box), step in zip(found, steps, strict=True)
+                if len(step) == 2
+            ]
+            moving = [
+                (inside, crop_box(shape, zoom.center_at(steps, inside), width, height), True)
+                for inside in sorted(slides)
+            ]
+            found = sorted([*still, *moving], key=lambda entry: entry[0])
+        result.append(found)
+    return result
+
+
+def plan_all(
+    video_path: str,
+    timeline: dict,
+    lines: list[dict],
+    crops: list | None = None,
+    looks: dict | None = None,
+    report=None,
+) -> dict:
+    """The plan of captions and zooms: words, size and moves.
+
+    The captions come first, and they are the same as without a zoom. The zooms respect them.
+    """
+    looks = {} if looks is None else looks
+    styled = timeline["captions"] and timeline.get("caption_style", "clean") != "clean"
+    plan = {"words": [], "size": (1920, 1080)}
+    if styled:
+        plan = plan_captions(video_path, timeline, lines, crops, looks, report)
+    words = _caption_boxes(timeline, lines, plan)
+    return {**plan, "moves": find_moves(video_path, timeline, crops, looks, report, words)}
+
+
 def plan_captions(
     video_path: str,
     timeline: dict,
@@ -342,13 +497,7 @@ def plan_captions(
         found, place = big_small.phrases(words), big_small.place
     if not found:
         return {"words": [], "size": size}
-    boxes = [
-        [
-            (first, crop_box(shape, center, width, height))
-            for first, center in _crop_steps(timeline, crops, number)
-        ]
-        for number in range(len(timeline["clips"]))
-    ]
+    boxes = _seen_boxes(timeline, crops, width, height)
     looks = vision.look_at_pieces(video_path, timeline, looks, report)
     seen = vision.seen_in_edit(timeline, looks, boxes)
     return {"words": place(found, seen, *size), "size": size}
@@ -358,7 +507,7 @@ def render_timeline(
     video_path: str,
     timeline: dict,
     lines: list[dict] | None = None,
-    crops: list[list[tuple[int, float]]] | None = None,
+    crops: list[list[tuple]] | None = None,
     output_name: str | None = None,
     report=None,
     plan: dict | None = None,
@@ -366,7 +515,7 @@ def render_timeline(
     """Render an edit exactly as it is: no padding, no merging, in the order it has.
 
     lines: the transcript, needed for captions. crops: for each piece, the result of vision.follow_faces.
-    plan: the result of plan_captions, when it is known already.
+    plan: words, size and moves, when they are known already, see core/caption_plan.py.
     """
     if not video_path or not os.path.exists(video_path):
         raise FileNotFoundError("The source video of this project is missing.")
@@ -377,18 +526,23 @@ def render_timeline(
     plain = timeline["captions"] and not styled
     captions = output_captions(timeline, lines or []) if plain else []
     captions, position = _short_captions(captions, timeline["shape"]), 0.0
-    words, size = [], (0, 0)
+    words, size, moves = [], (0, 0), []
+    if styled or timeline.get("zooms"):
+        plan = plan or plan_all(video_path, timeline, lines or [], crops, report=report)
+        moves = plan.get("moves", [])
     if styled:
-        plan = plan or plan_captions(video_path, timeline, lines or [], crops, report=report)
         words, size = plan["words"], plan["size"]
-        if report:
-            report("Rendering video", 0.4)
+    if report and (styled or moves):
+        report("Rendering video", 0.4)
+    # More pixels than the finished video has: then zoom first.
+    big = bool(moves) and (media_info(video_path)["height"] or 0) > 1920
     try:
         for number, clip in enumerate(timeline["clips"]):
             # Start a quarter of a frame early, so rounding can never skip the first frame.
             start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
             ranges.append((start, start + float((clip["out"] - clip["in"]) / rate)))
-            look = _crop(timeline["shape"], _crop_steps(timeline, crops, number))
+            zooms = zoom.filters(moves, clip["in"], clip["out"])
+            look = _crop(timeline["shape"], _crop_steps(timeline, crops, number), zooms, big)
             length = float((clip["out"] - clip["in"]) / rate)
             cues = [
                 {

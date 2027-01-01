@@ -120,6 +120,13 @@ Body: `{"style": "big_small" | "spotlight" | "clean", "color": "yellow" | "green
 ### `POST /api/projects/{id}/caption-plan`
 The size, place and time of every caption word in the edit, for the player: `{"plan": {"words": [...], "size": [width, height], "crops": [...]}}`. When the plan is not there yet, it starts a job and returns `{"job_id": "..."}`. Ask again when the job is done. `{"plan": null}`: this edit has no captions of this kind.
 
+The plan also has `"moves"`: what each zoom does in the edit. Each move has `in` and `out` (frames of the source), `size`, `x` and `y` (the point that stays in its place, as a part of the picture that is seen), and its curve. `words` is empty when only zooms need the plan.
+
+### `POST /api/projects/{id}/zoom-auto`
+Body: `{"kind": "auto" | "punch" | "smooth" | "push" | "angle" | "pull", "strength": "soft" | "normal" | "strong", "often": "few" | "normal" | "many"}`. Starts a job that chooses zooms for the whole edit. The result of the job has `zooms`. The edit does not change until you send them as an edit.
+
+Edits for zooms, in frames of the source video: `{"type": "zoom_add", "in": 100, "out": 160, "kind": "punch", "size": 1.18}`, `{"type": "zoom_edit", "zoom": 7, ...}`, `{"type": "zoom_remove", "zoom": 7}`, and `{"type": "zoom_all", "zooms": [...]}` for all of them at once. `size` is from 1.05 to 1.6. Two zooms cannot be at the same place.
+
 ### `GET /api/projects/{id}/export/captions.srt`
 Downloads UTF-8 SRT captions aligned to the saved timeline.
 

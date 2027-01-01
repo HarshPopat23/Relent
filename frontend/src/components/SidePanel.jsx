@@ -6,6 +6,7 @@ import FindBox from './FindBox';
 import Markdown from './Markdown';
 import MeaningPanel from './MeaningPanel';
 import ReviewPanel from './ReviewPanel';
+import ZoomDialog from './ZoomDialog';
 
 const LENGTHS = [['30 seconds', '30 second'], ['1 minute', '1 minute'], ['3 minutes', '3 minute']];
 const NOTES = [['summary', 'Summary'], ['action_items', 'Action items'], ['key_decisions', 'Decisions'], ['open_questions', 'Open questions']];
@@ -252,14 +253,17 @@ function NotesTab({ result, onLook, lookBusy, lookJob, onSeek }) {
 
 const EXAMPLES = [
   '/caption',
+  '/zoom',
   'Cut the part about ...',
   'Keep only the opening and the ending',
   'Remove pauses and ums',
+  'Zoom when he says ...',
   'Add captions',
   'Make it vertical',
 ];
 
 const CAPTION_COMMAND = /^\/captions?$/i;
+const ZOOM_COMMAND = /^\/zooms?$/i;
 
 function EditTab({
   busy,
@@ -287,10 +291,12 @@ function EditTab({
   projectId,
   editFrame,
   onSetCaptions,
+  onSetZooms,
   onUndo,
 }) {
   const [request, setRequest] = useState('');
   const [captionsOpen, setCaptionsOpen] = useState(false);
+  const [zoomsOpen, setZoomsOpen] = useState(false);
   const [note, setNote] = useState('');
   // The message belongs to one state of the edit. After any other change its Undo would undo that.
   const [noteFor, setNoteFor] = useState(null);
@@ -304,14 +310,18 @@ function EditTab({
   // The window opens as soon as the whole command is there.
   const type = (text) => {
     if (hasTimeline && CAPTION_COMMAND.test(text.trim())) openCaptions();
-    else setRequest(text);
+    else if (hasTimeline && ZOOM_COMMAND.test(text.trim())) {
+      setRequest('');
+      setNote('');
+      setZoomsOpen(true);
+    } else setRequest(text);
   };
   const submit = (event) => {
     event.preventDefault();
     const text = request.trim();
     if (!text || busy) return;
     if (text.startsWith('/')) {
-      setNote(`Relent does not know ${text.split(/\s/)[0]}. You can use /caption.`);
+      setNote(`Relent does not know ${text.split(/\s/)[0]}. You can use /caption and /zoom.`);
       setNoteFor(null);
       return;
     }
@@ -323,6 +333,14 @@ function EditTab({
     const saved = await onSetCaptions(settings);
     if (!saved) return;
     setNote(settings.captions ? `Captions: ${label}, on the whole edit. Choose "Make video" in the Clip tab to get it.` : 'Captions are off.');
+    setNoteFor(saved.revision);
+  };
+
+  const applyZooms = async (zooms, label) => {
+    const saved = await onSetZooms(zooms);
+    if (!saved) return;
+    const count = `${zooms.length} zoom${zooms.length === 1 ? '' : 's'}`;
+    setNote(zooms.length ? `${label}: ${count}. Play “Your edit” to see ${zooms.length === 1 ? 'it' : 'them'}. Click a zoom under the timeline to change it.` : 'There are no zooms now.');
     setNoteFor(saved.revision);
   };
 
@@ -363,9 +381,9 @@ function EditTab({
           maxLength={500}
           value={request}
           onChange={(event) => type(event.target.value)}
-          placeholder="Describe an edit, or write /caption"
+          placeholder="Describe an edit, or write /caption or /zoom"
         />
-        <p className="hint">Relent can cut, bring back, keep and reorder parts, remove pauses and ums, add captions and change the shape.</p>
+        <p className="hint">Relent can cut, bring back, keep and reorder parts, remove pauses and ums, add captions and zooms, and change the shape.</p>
         <button className="button" disabled={!request.trim() || busy || !hasTimeline}>
           {busy ? 'Planning edits' : 'Suggest edits'}
         </button>
@@ -376,7 +394,7 @@ function EditTab({
             key={example}
             type="button"
             className="button quiet tl-btn"
-            disabled={!hasTimeline && example === '/caption'}
+            disabled={!hasTimeline && example.startsWith('/')}
             onClick={() => type(example)}
           >
             {example}
@@ -397,6 +415,14 @@ function EditTab({
             <button type="button" className="button quiet tl-btn" onClick={() => { setNote(''); onUndo(); }}>Undo</button>
           )}
         </div>
+      )}
+      {zoomsOpen && (
+        <ZoomDialog
+          projectId={projectId}
+          timeline={timeline}
+          onApply={applyZooms}
+          onClose={() => { setZoomsOpen(false); inputRef.current?.focus(); }}
+        />
       )}
       {captionsOpen && (
         <CaptionDialog

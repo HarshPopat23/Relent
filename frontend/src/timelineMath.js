@@ -131,7 +131,12 @@ export function plannedCenter(timeline, crops, sourceFrame) {
   const steps = crops?.[index];
   if (!steps?.length) return null;
   const inside = sourceFrame - timeline.clips[index].in;
-  return (steps.findLast(([first]) => first <= inside) ?? steps[0])[1];
+  // A third number means that the crop slides there, in so many frames. Like center_at in core/zoom.py.
+  return steps.reduce((center, [first, next, slow]) => {
+    if (first > inside) return center;
+    const way = slow ? 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, (inside - first + 1) / slow)) : 1;
+    return center + (next - center) * way;
+  }, steps[0][1]);
 }
 
 /** Same rule as crop_for in core/vision.py: the middle face position in one piece. */

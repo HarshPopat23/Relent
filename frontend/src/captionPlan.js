@@ -13,13 +13,13 @@ export const CAPTION_COLORS = {
 // Several quick edits need only one plan.
 const WAIT = 600;
 
-/** The place of every caption word in the edit, or null until the server has found it. */
+/** The place of every caption word and what every zoom does, or null until the server has found it. */
 export function useCaptionPlan(result) {
   const id = result?.id;
   const revision = result?.revision;
   // A corrected word needs a new plan too.
   const lines = result?.segments;
-  const needed = Boolean(id && result.timeline?.captions && isStyled(result.timeline));
+  const needed = Boolean(id && ((result.timeline?.captions && isStyled(result.timeline)) || result.timeline?.zooms?.length));
   const [found, setFound] = useState(null);
 
   useEffect(() => {

@@ -51,10 +51,12 @@ from core import (
     vector_store,
     vision,
     voices,
+    zoom,
+    zoom_chat,
 )
 from core.captions import FONT_FILE
 from core.edges import clip_versions
-from core.edit_chat import plan_edits
+from core.edit_chat import is_command, plan_edits
 from core.llm import LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, _is_local
 from core.projects import JobCancelled, JobRunner, StaleEdit, Store, now
 from core.rag_engine import TranscriptChat, ask_question
@@ -86,6 +88,7 @@ from core.thoughts import also_kept
 from core.timeline import (
     CAPTION_COLORS,
     CAPTION_STYLES,
+    ZOOM_KINDS,
     EditError,
     apply_op,
     lines_in,
@@ -97,7 +100,7 @@ from core.timeline import (
 from core.timeline import seconds as timeline_seconds
 from core.timeline_export import to_fcpxml, to_srt, to_xml
 from core.transcriber import SPEECH_MODEL
-from core.video_clipper import REEL_DIR, kept_ranges, render_timeline
+from core.video_clipper import REEL_DIR, Boxes, kept_ranges, render_timeline
 from main import run_pipeline
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
 from utils.ffmpeg import ffmpeg_path, frame_rate, media_info, run_ffmpeg_on_video
@@ -380,6 +383,10 @@ def _op_label(op: dict) -> str:
         "add": "Bring back part",
         "keep_only": "Keep selection",
         "set": "Change settings",
+        "zoom_add": "Add zoom",
+        "zoom_edit": "Change zoom",
+        "zoom_remove": "Delete zoom",
+        "zoom_all": "Zooms",
     }
     return labels.get(kind, "Edit timeline")
 
@@ -1001,6 +1008,27 @@ async def api_project_caption_plan(request: Request):
     job_id = runner.active("caption_plan", project["id"]) or runner.start(
         "caption_plan", {}, project_id=project["id"]
     )
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_project_zoom_auto(request: Request):
+    """Choose zooms for the whole edit. The edit does not change: the page then sends "zoom_all"."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        kind, strength = body.get("kind", "auto"), body.get("strength", "normal")
+        often = body.get("often", "normal")
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if kind not in ("auto", *ZOOM_KINDS):
+        return JSONResponse({"error": "Relent does not have that zoom."}, status_code=422)
+    if strength not in zoom.STRENGTHS or often not in zoom.OFTEN:
+        return JSONResponse({"error": "Choose how strong and how often."}, status_code=422)
+    runner: JobRunner = request.app.state.runner
+    payload = {"kind": kind, "strength": strength, "often": often}
+    job_id = runner.start("zoom_auto", payload, project_id=project["id"])
     return JSONResponse({"job_id": job_id}, status_code=202)
 
 
@@ -2136,6 +2164,29 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         store.change_proposal(project["id"], newest)
         return {"project_id": project["id"], "note": note}
 
+    def choose_zooms(project: dict, kind: str, strength: str, often: str, report) -> list[dict]:
+        """The zooms that fit this edit best. What the pictures show is kept for captions too."""
+        source, timeline = project.get("video_path"), project["timeline"]
+        if not source or not os.path.isfile(source):
+            raise ValueError("The original video was moved or deleted.")
+        folder = data_dir / "captions" / project["id"]
+        segments = (project.get("result") or {}).get("segments", [])
+        crops = caption_plan.crops_of(folder, source, timeline, report)
+        with caption_plan.open_looks(folder, source, timeline["rate"]) as looks:
+            vision.look_at_pieces(source, timeline, looks, report)
+            report("Choosing the words", 0.8)
+            sound = read_sound(source, 0, timeline_seconds(timeline, timeline["length"]))
+            boxes = Boxes(source, timeline, crops)
+            return zoom.plan(timeline, segments, looks, boxes, sound, kind, strength, often)
+
+    def handle_zoom_auto(job: dict, report) -> dict:
+        project_id, asked = job.get("project_id"), job["payload"]
+        project = store.project(project_id) if project_id and _valid_id(project_id) else None
+        if not project or not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        zooms = choose_zooms(project, asked["kind"], asked["strength"], asked["often"], report)
+        return {"project_id": project_id, "zooms": zooms, "revision": project["revision"]}
+
     def handle_edit(job: dict, report) -> dict:
         project_id = job.get("project_id")
         if not project_id or not _valid_id(project_id):
@@ -2149,7 +2200,29 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         result = dict(project.get("result") or {})
         segments = result.get("segments", [])
         kinds = cleanup.wanted(user_request)
-        if kinds:
+        others, zoom_edits, zoom_reply = user_request, [], ""
+        if not kinds and zoom_chat.wanted(user_request):
+            report("Planning zooms", 0.1)
+            about_zooms, others = zoom_chat.split_request(user_request, is_command)
+            zoom_edits, zoom_reply = zoom_chat.plan_zooms(
+                about_zooms,
+                project["timeline"],
+                segments,
+                lambda kind, often: choose_zooms(project, kind, "normal", often, report),
+            )
+        if zoom_edits or zoom_reply:
+            edits, reply, refused = [], "", []
+            if others:
+                report("Planning edits", 0.5)
+                edits, reply, refused = plan_edits(
+                    others,
+                    project["timeline"],
+                    segments,
+                    seen=result.get("seen", []),
+                    video=about(project["name"], result.get("summary", "")),
+                )
+            edits, reply = [*edits, *zoom_edits], " ".join(filter(None, [reply, zoom_reply]))
+        elif kinds:
             source = project.get("video_path")
             if not source or not os.path.isfile(source):
                 raise ValueError("The original video was moved or deleted.")
@@ -2280,6 +2353,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         "render": handle_render,
         "caption_preview": handle_caption_preview,
         "caption_plan": handle_caption_plan,
+        "zoom_auto": handle_zoom_auto,
         "edit": handle_edit,
         "editing_copy": handle_editing_copy,
         "look": handle_look,
@@ -2332,6 +2406,7 @@ def create_app(
         Route("/api/projects/{id}/proposal/apply", api_project_apply_proposal, methods=["POST"]),
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
         Route("/api/projects/{id}/caption-plan", api_project_caption_plan, methods=["POST"]),
+        Route("/api/projects/{id}/zoom-auto", api_project_zoom_auto, methods=["POST"]),
         Route("/api/caption-font", api_caption_font, methods=["GET"]),
         Route("/api/caption-font/spotlight", api_caption_font, methods=["GET"]),
         Route("/api/projects/{id}/meaning", api_project_meaning, methods=["POST"]),

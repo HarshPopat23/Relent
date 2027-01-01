@@ -286,7 +286,7 @@ def make_proposal(
             continue
         if changed["clips"] == draft["clips"] and all(
             changed.get(key) == draft.get(key)
-            for key in ("captions", "caption_style", "shape", "crop_x")
+            for key in ("captions", "caption_style", "shape", "crop_x", "zooms")
         ):
             continue
         old, new = heard(draft, lines), heard(changed, lines)

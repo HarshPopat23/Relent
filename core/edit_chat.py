@@ -57,7 +57,7 @@ _SHAPES = (
     ),
 )
 _NOT_POSSIBLE = _words(
-    r"\b(?:music|songs?|sound effects?|zoom|transitions?|slow[- ]?motion|speed up|slow down|"
+    r"\b(?:music|songs?|sound effects?|transitions?|slow[- ]?motion|speed up|slow down|"
     r"colou?rs?|filters?|brightness|blur|emojis?|stickers?|logos?|voice-?overs?|b-?roll|animations?)\b"
 )
 
@@ -160,6 +160,11 @@ def _line_actions(request: str) -> list[str]:
     if _MOVE.search(text):
         actions.append("move_piece")
     return actions
+
+
+def is_command(text: str) -> bool:
+    """True for words that clearly ask for a cut, another order, captions or a shape."""
+    return bool(_line_actions(text) or _settings(text))
 
 
 def _size(lines: list[dict], numbers) -> int:
@@ -591,8 +596,8 @@ def plan_edits(
     refused = []
     if _NOT_POSSIBLE.search(request) and "remove_lines" not in actions:
         impossible = (
-            "Relent cannot add music, effects, zooms, colours or other extras yet. "
-            "It can cut, bring back, keep and reorder parts, add captions and change the shape."
+            "Relent cannot add music, effects, colours or other extras yet. It can cut, bring back, "
+            "keep and reorder parts, add captions and zooms, and change the shape."
         )
         if not settings and not actions:
             return [], impossible, []

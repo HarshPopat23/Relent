@@ -14,6 +14,12 @@ SHAPES = ("source", "vertical", "square")
 CAPTION_STYLES = ("clean", "big_small", "spotlight")
 # The color of the word that is said, in the style "spotlight". The first one is the usual one.
 CAPTION_COLORS = ("yellow", "green", "white")
+# A zoom is a part of the source video with a kind and a size, see core/zoom.py. "angle" is what the
+# user calls "Camera angles": the picture stays closer for a whole sentence.
+ZOOM_KINDS = ("punch", "smooth", "push", "angle", "pull")
+ZOOM_SIZES = {"punch": 1.18, "smooth": 1.18, "push": 1.12, "angle": 1.18, "pull": 1.3}
+SMALLEST_ZOOM, BIGGEST_ZOOM = 1.05, 1.6
+MAX_ZOOMS = 400
 MIN_CLIP_SECONDS = 0.4
 MAX_PARTS = 5000
 
@@ -182,6 +188,74 @@ def _set(timeline: dict, op: dict) -> None:
         timeline["crop_x"] = value
 
 
+def _zoom(timeline: dict, op: dict, old: dict) -> dict:
+    """The zoom that this change asks for. old: the values that the change does not name."""
+    start, end = _range(timeline, {**old, **op})
+    if end - start < _shortest(timeline):
+        raise EditError("A zoom must be at least 0.4 seconds long.")
+    kind = op.get("kind", old.get("kind", "smooth"))
+    if kind not in ZOOM_KINDS:
+        raise EditError("Relent does not have that zoom.")
+    usual = old["size"] if kind == old.get("kind") else ZOOM_SIZES[kind]
+    size = op.get("size", usual)
+    if isinstance(size, bool) or not isinstance(size, int | float):
+        raise EditError("The size of a zoom must be a number.")
+    if not SMALLEST_ZOOM <= size <= BIGGEST_ZOOM:
+        raise EditError("A zoom can be from 105% to 160%.")
+    return {"in": start, "out": end, "kind": kind, "size": round(float(size), 2)}
+
+
+def _save_zooms(timeline: dict, zooms: list[dict]) -> None:
+    zooms = sorted(zooms, key=lambda zoom: zoom["in"])
+    if len(zooms) > MAX_ZOOMS:
+        raise EditError("These are too many zooms.")
+    for zoom, after in zip(zooms, zooms[1:], strict=False):
+        if after["in"] < zoom["out"]:
+            raise EditError("Two zooms cannot be at the same place.")
+    timeline["zooms"] = zooms
+
+
+def _find_zoom(timeline: dict, zoom_id) -> dict:
+    for zoom in timeline.get("zooms", []):
+        if zoom["id"] == zoom_id:
+            return zoom
+    raise EditError("That zoom is no longer in the edit.")
+
+
+def _zoom_add(timeline: dict, op: dict) -> None:
+    """Add one zoom. It gets shorter when another zoom is in the way."""
+    others, new = timeline.get("zooms", []), _zoom(timeline, op, {})
+    if any(zoom["in"] <= new["in"] < zoom["out"] for zoom in others):
+        raise EditError("There is a zoom at this place already.")
+    after = [zoom["in"] for zoom in others if zoom["in"] > new["in"]]
+    new["out"] = min([new["out"], *after])
+    new = _zoom(timeline, new, {})
+    _save_zooms(timeline, [*others, {"id": timeline["next_id"], **new}])
+    timeline["next_id"] += 1
+
+
+def _zoom_edit(timeline: dict, op: dict) -> None:
+    old = _find_zoom(timeline, op.get("zoom"))
+    others = [zoom for zoom in timeline["zooms"] if zoom["id"] != old["id"]]
+    _save_zooms(timeline, [*others, {"id": old["id"], **_zoom(timeline, op, old)}])
+
+
+def _zoom_remove(timeline: dict, op: dict) -> None:
+    old = _find_zoom(timeline, op.get("zoom"))
+    timeline["zooms"] = [zoom for zoom in timeline["zooms"] if zoom["id"] != old["id"]]
+
+
+def _zoom_all(timeline: dict, op: dict) -> None:
+    """Put these zooms in the place of all zooms. An empty list takes all of them away."""
+    new = op.get("zooms")
+    if not isinstance(new, list) or not all(isinstance(zoom, dict) for zoom in new):
+        raise EditError("Choose the zooms.")
+    first = timeline["next_id"]
+    zooms = [{"id": first + i, **_zoom(timeline, zoom, {})} for i, zoom in enumerate(new)]
+    _save_zooms(timeline, zooms)
+    timeline["next_id"] += len(zooms)
+
+
 def _keep_only(timeline: dict, op: dict) -> None:
     timeline["clips"] = []
     for part in op.get("parts") or []:
@@ -198,6 +272,10 @@ OPS = {
     "add": _add,
     "keep_only": _keep_only,
     "set": _set,
+    "zoom_add": _zoom_add,
+    "zoom_edit": _zoom_edit,
+    "zoom_remove": _zoom_remove,
+    "zoom_all": _zoom_all,
 }
 
 

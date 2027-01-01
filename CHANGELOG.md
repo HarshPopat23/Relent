@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Zooms: `/zoom` in the Edit tab opens a window with Automatic, Punch, Smooth, Slow push, Camera angles and Pull back, how strong (soft, normal, strong) and how often (few, normal, many). Relent finds the important words without an AI model: numbers, names and strong words that are said louder than the words around them.
+- Every zoom is a block under the timeline. Move it, make it longer or shorter, change its kind and size, or delete it, each with Undo. "Add zoom" puts one at the playhead. A zoom stays with its words when you cut other parts.
+- Zooms in the chat: "zoom when he says important", "remove the second zoom", "make all zooms softer", "zoom at 0:12". They come as a suggestion first, like other edits.
+- The face stays in the picture in every zoom. A zoom ends when the camera changes. Automatic zooms never go on a picture without a face, such as a sheet or a full logo, or on a title that comes in. Zooms never change captions: every word keeps its place, size and time. When a zoom would push the face under a word, it goes closer around another point, or less.
+- The player shows zooms in "Your edit", with the same numbers as the finished video.
+- A vertical or square video follows a person who leaves the crop, with one short slide. Before, the face could be cut off. The crop stands still like before when nobody leaves it.
+- `scripts/zoom_test.py` makes test videos with zooms from one of your projects, and counts pictures where a face touches the edge.
 - Caption style "Spotlight": one or two bold rows, and the word that is said has a color. Yellow is the usual one, green and white are choices in the `/caption` window. It works in the player, the preview and the finished video.
 - Correct a word: select a line of the transcript, choose "Correct a word", click the wrong word and write the right one, also everywhere at once. Every caption style, the SRT file, the search and new clips use it. It has its own Undo.
 - The pictures for captions and for a vertical video are read faster: several processor cores work together, and one reading of the video is enough. The result is exactly the same.

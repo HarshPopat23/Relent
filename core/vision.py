@@ -1,6 +1,7 @@
 """Look at the picture: find shots, describe one frame of each, and find the speaker's face."""
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -249,6 +250,78 @@ def _best_place(found: list[tuple[float, float]], width: float) -> float:
     return near[len(near) // 2]
 
 
+def glide_part(way: float) -> float:
+    """0 to 1 for a slow move: it starts slowly, goes faster, and stops slowly."""
+    return 0.5 - 0.5 * math.cos(math.pi * min(1.0, max(0.0, way)))
+
+
+# When the crop has to move, the middle of the face stays this close to the middle of the crop. It is
+# a part of the width of the crop.
+FROM_MIDDLE = 0.15
+# The crop follows a face that leaves it in this time.
+FOLLOW_SECONDS = 0.5
+
+
+def _stay_inside(
+    faces: list[tuple[int, float, float]], first: int, last: int, center: float, width: float, rate
+) -> list[tuple]:
+    """Move the crop when the face of a shot would leave it: [(first frame, center, frames)].
+
+    faces: (frame, left edge, right edge) of the biggest face. Usually nothing has to move. Then the
+    answer is only the first place, and the picture stands still like before.
+    """
+
+    def places(left: float, right: float) -> tuple[float, float]:
+        # Near the middle, and never so near to the edge that it touches it.
+        free = max(0.0, (width - (right - left)) / 2)
+        side = min(free, FROM_MIDDLE * width)
+        middle = (left + right - width) / 2
+        return middle - side, middle + side
+
+    # Another face can be the biggest one for a moment. Nobody moves that fast.
+    path: list[tuple[int, float, float]] = []
+    strange = 0
+    for frame, left, right in faces:
+        if path:
+            away = abs((left + right) - (path[-1][1] + path[-1][2])) / 2
+            slow = max(1.0, float((frame - path[-1][0]) / rate) * 4)
+            if away > 0.9 * (right - left) * slow:
+                strange += 1
+                continue
+        path.append((frame, left, right))
+    still = [(first, center)]
+    if len(path) < 2 or strange * 4 > len(faces):
+        return still
+    here = min(1 - width, max(0.0, center - width / 2))
+    out = [left < here or right > here + width for _, left, right in path]
+    if not any(one and two for one, two in zip(out, out[1:], strict=False)):
+        return still
+    groups: list[list] = []
+    for frame, left, right in path:
+        low, high = places(left, right)
+        if groups and max(groups[-1][1], low) <= min(groups[-1][2], high):
+            groups[-1][1:3] = max(groups[-1][1], low), min(groups[-1][2], high)
+            groups[-1][3].append((left + right) / 2)
+        else:
+            groups.append([frame, low, high, [(left + right) / 2]])
+    steps: list[tuple] = []
+    for number, (frame, low, high, middles) in enumerate(groups):
+        end = groups[number + 1][0] if number + 1 < len(groups) else last
+        if number and end - frame < 0.4 * rate:
+            # Gone and back again. To follow that would look nervous.
+            continue
+        wish = center if number == 0 else sorted(middles)[len(middles) // 2]
+        left = min(1 - width, max(0.0, min(high, max(low, wish - width / 2))))
+        new = round(left + width / 2, 4)
+        if not steps:
+            steps.append((first, new))
+        elif abs(new - steps[-1][1]) >= 0.02:
+            slow = max(2, round(FOLLOW_SECONDS * rate))
+            start = max(frame - round(0.8 * slow), steps[-1][0] + (steps[-1][2:] or (1,))[0])
+            steps.append((start, new, slow))
+    return steps
+
+
 def _pictures(
     video_path: str, start: float, rate: Fraction, frames: int, view: str, size, tiny=None
 ):
@@ -333,11 +406,12 @@ def _shot_edges(small: list, rate: Fraction) -> list[int]:
     return edges
 
 
-def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tuple[int, float]]]:
+def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tuple]]:
     """For each piece: (first frame in the piece, crop center), one for each camera shot.
 
     The crop moves only where the picture changes anyway, or where another person starts to speak.
-    It never slides during a shot.
+    It slides only when the face would leave the picture. Such a step has a third number: how many
+    frames the slide takes.
     """
     rate = Fraction(timeline["rate"])
     info = media_info(video_path)
@@ -356,7 +430,7 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
         start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
         small: list = []
         view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
-        places, rivals, looks = [], [], []
+        places, rivals, looks, biggest = [], [], [], []
 
         def study(index: int, picture) -> tuple:
             people = _people(picture)
@@ -368,6 +442,7 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
         for people, columns in _each(pictures, study):
             places.append(_center(people, crop_width))
             rivals.append(_apart(people, crop_width))
+            biggest.append(people[0] if people else None)
             looks.append(columns)
         steps = []
         edges = _shot_edges(small, rate)
@@ -390,13 +465,19 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
             if talks:
                 moves = [(first + round(second * rate), center) for second, center in talks]
             elif enough:
-                moves = [(first, _best_place(found, crop_width))]
+                faces = [
+                    (i * every, *biggest[i])
+                    for i in shot
+                    if i < len(biggest) and biggest[i] is not None
+                ]
+                center = round(_best_place(found, crop_width), 4)
+                moves = _stay_inside(faces, first, last, center, crop_width, rate)
             else:
                 seen = [looks[i] for i in shot if i < len(looks) and looks[i] is not None]
                 moves = [(first, saliency.best_place(seen, crop_width))]
-            for frame, center in moves:
+            for frame, center, *slow in moves:
                 if not steps or abs(center - steps[-1][1]) >= 0.02:
-                    steps.append((frame, round(center, 4)))
+                    steps.append((frame, round(center, 4), *slow))
         result.append(steps)
     return result
 
@@ -595,7 +676,8 @@ def seen_in_edit(
     "new" is the second at which this picture became another one: another camera, another place of
     a vertical crop, or a cut to another scene. None when it is still the same one.
 
-    boxes: for each piece, (first frame in the piece, (left, top, right, bottom) of the crop).
+    boxes: for each piece, (first frame in the piece, (left, top, right, bottom) of the crop). A third
+    value True says that the picture only moves there, for example in a zoom. It is no new picture.
     """
     rate = Fraction(timeline["rate"])
     every = max(1, round(rate / 3))
@@ -603,7 +685,9 @@ def seen_in_edit(
     for clip, steps in zip(timeline["clips"], boxes, strict=True):
         first = -(-clip["in"] // every) * every
         moves = [
-            frame for (_, box), (frame, new) in zip(steps, steps[1:], strict=False) if box != new
+            frame
+            for (_, box, *_), (frame, new, *moving) in zip(steps, steps[1:], strict=False)
+            if box != new and not (moving and moving[0])
         ]
         before = clip["in"]
         for number in range(first, max(clip["out"], first + 1), every):
@@ -612,7 +696,7 @@ def seen_in_edit(
                 continue
             inside = min(number, clip["out"] - 1) - clip["in"]
             left, top, right, bottom = next(
-                box for frame, box in reversed(steps) if frame <= max(0, inside)
+                box for frame, box, *_ in reversed(steps) if frame <= max(0, inside)
             )
             wide, high = right - left, bottom - top
             faces = []

@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { clock } from '../time';
+import { newZoom } from '../zoom';
+import { ZoomSettings, ZoomTrack } from './ZoomTrack';
 import {
   clampTrim,
   clipLayouts,
@@ -31,6 +33,7 @@ export default function Timeline({
   versions = [],
   onListVersions,
   onRestoreVersion,
+  moves,
   cropCenter = 0.5,
   cropDrag,
   onCropDrag,
@@ -41,6 +44,7 @@ export default function Timeline({
   const [versionOpen, setVersionOpen] = useState(false);
   const [versionName, setVersionName] = useState('');
   const [reorderId, setReorderId] = useState(null);
+  const [zoomId, setZoomId] = useState(null);
   const trackRef = useRef(null);
 
   const layouts = useMemo(() => clipLayouts(timeline), [timeline]);
@@ -134,6 +138,14 @@ export default function Timeline({
       playheadAt.sourceFrame < activeClip.out - Math.round(0.4 * (timeline.length / fullSeconds)),
   );
 
+  const chosenZoom = timeline.zooms?.find((one) => one.id === zoomId);
+  const zoomHere = newZoom(timeline, editFrame);
+  const addZoom = async () => {
+    const known = new Set((timeline.zooms || []).map((one) => one.id));
+    const saved = await onEdit(zoomHere);
+    setZoomId(saved?.timeline?.zooms?.find((one) => !known.has(one.id))?.id ?? null);
+  };
+
   const submitVersion = async (event) => {
     event.preventDefault();
     const clean = versionName.trim();
@@ -213,6 +225,15 @@ export default function Timeline({
             onClick={() => activeClip && onEdit({ type: 'delete', clip: activeClip.id })}
           >
             Delete
+          </button>
+          <button
+            type="button"
+            className="button quiet tl-btn"
+            disabled={!zoomHere || busy}
+            title={zoomHere ? 'Add a zoom at the playhead' : 'There is a zoom here already, or too little room'}
+            onClick={addZoom}
+          >
+            Add zoom
           </button>
           <button
             type="button"
@@ -330,6 +351,10 @@ export default function Timeline({
         </p>
       )}
 
+      {chosenZoom && (
+        <ZoomSettings key={chosenZoom.id} timeline={timeline} zoom={chosenZoom} moves={moves} onEdit={onEdit} onClose={() => setZoomId(null)} busy={busy} />
+      )}
+
       <div className="tl-scroll">
         <div
           ref={trackRef}
@@ -396,6 +421,11 @@ export default function Timeline({
             />
           )}
         </div>
+        {timeline.zooms?.length > 0 && (
+          <div style={{ width: `${zoom * 100}%`, minWidth: '100%' }}>
+            <ZoomTrack timeline={timeline} chosen={zoomId} onChoose={setZoomId} onEdit={onEdit} onSeekEdit={onSeekEdit} busy={busy} />
+          </div>
+        )}
       </div>
 
       <p className="strip-times">
