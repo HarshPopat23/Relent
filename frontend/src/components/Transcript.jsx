@@ -1,10 +1,15 @@
 import { useDeferredValue, useState } from 'react';
 import { clock } from '../time';
+import { partsOf } from '../words';
+import WordFix from './WordFix';
 
-export default function Transcript({ segments, seen = [], heardSet, onSeek, onEditLines, canEdit }) {
+export default function Transcript({ segments, seen = [], heardSet, onSeek, onEditLines, onCorrect, canEdit }) {
   const [search, setSearch] = useState('');
   const [anchor, setAnchor] = useState(null);
   const [selected, setSelected] = useState([]);
+  // The line whose words are shown as buttons, and the message about the last correction.
+  const [fixing, setFixing] = useState(null);
+  const [fixed, setFixed] = useState(null);
   const term = useDeferredValue(search).trim().toLowerCase();
   const indexed = segments.map((line, index) => ({ ...line, index }));
   const shown = term
@@ -62,6 +67,20 @@ export default function Transcript({ segments, seen = [], heardSet, onSeek, onEd
   const anyHeard = hasSelection && selected.some((i) => heardSet.has(i));
   const anyCut = hasSelection && selected.some((i) => !heardSet.has(i));
 
+  const saveWord = async (body) => {
+    const data = await onCorrect(body);
+    setFixing(null);
+    if (data) setFixed({ was: partsOf(body.was)[1], text: body.text.trim(), count: data.changed, undo: data.undo });
+  };
+  const undoWord = async () => {
+    try {
+      await onCorrect({ changes: fixed.undo });
+      setFixed(null);
+    } catch (problem) {
+      setFixed((old) => ({ ...old, error: problem.message }));
+    }
+  };
+
   const runAction = (action) => {
     onEditLines({ action, first, last });
     setSelected([]);
@@ -78,6 +97,15 @@ export default function Transcript({ segments, seen = [], heardSet, onSeek, onEd
           <span className="hint">{selected.length === 1 ? `Line ${first + 1}` : `Lines ${first + 1}–${last + 1}`}</span>
           {anyHeard && <button type="button" className="button quiet tl-btn" onClick={() => runAction('remove')}>Cut</button>}
           {anyCut && <button type="button" className="button quiet tl-btn" onClick={() => runAction('add')}>Bring back</button>}
+          {selected.length === 1 && <button type="button" className="button quiet tl-btn" onClick={() => { setFixed(null); setFixing(first); }}>Correct a word</button>}
+        </div>
+      )}
+      {fixed && (
+        <div className="word-fixed" role="status">
+          <p>“{fixed.was}” is now “{fixed.text}”{fixed.count > 1 ? ` in ${fixed.count} places` : ''}. Every caption style uses it. A finished video needs “Make video” again.</p>
+          {fixed.error && <p className="problem">{fixed.error}</p>}
+          <button type="button" className="button quiet tl-btn" onClick={undoWord}>Undo</button>
+          <button type="button" className="button quiet tl-btn" onClick={() => setFixed(null)}>Close</button>
         </div>
       )}
       <ol>
@@ -101,6 +129,7 @@ export default function Transcript({ segments, seen = [], heardSet, onSeek, onEd
                 </span>
                 {isHeard && <b>Kept</b>}
               </button>
+              {fixing === line.index && <WordFix segments={segments} line={line.index} onSave={saveWord} onClose={() => setFixing(null)} />}
             </li>
           );
         })}

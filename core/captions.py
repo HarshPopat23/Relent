@@ -128,13 +128,39 @@ def _loudest(part: list[dict]) -> int:
     return max(range(len(part)), key=lambda number: (weights[number], number))
 
 
+def break_cost(words: list[dict], first: int, last: int) -> float:
+    """How bad it is when a phrase starts at first and ends before last. Every style uses this."""
+    if last == len(words):
+        return 0.0
+    part, cost = words[first:last], 0.0
+    left, right = _plain(part[-1]["text"]), _plain(words[last]["text"])
+    cost += 5 if left in OPEN_WORDS else 0
+    if right == "to" and left in BEFORE_TO:
+        # "want to be" is better than a very long phrase, but "get" alone means nothing.
+        cost += 2.5 if left in {"want", "wants", "wanted", "like", "need", "needs"} else 5
+    cost += 6 if left in BEFORE_NOUN and right in NOUN_STARTS else 0
+    cost += 4 if left in SMALL_PARTS and right in JOINS else 0
+    names = part[-1]["text"][:1], words[last]["text"][:1]
+    if all(letter.isupper() for letter in names) and left != "i" and not part[-1]["stop"]:
+        # "Daniel Radcliffe" is one name.
+        cost += 5
+    # "a lot of papers" stays together.
+    cost += 4 if right == "of" else 0
+    if last - first > 1 and _plain(part[-2]["text"]) in {"a", "an", "the", "this", "that"}:
+        # "a big" waits for its noun, but "the team and" may end at "team".
+        cost += 0 if right in SMALL_WORDS or part[-1]["stop"] else 2.5
+    cost -= 2 if part[-1]["stop"] or words[last]["start"] - part[-1]["end"] > 0.35 else 0
+    # A new part of the sentence often starts with a small word: "and", "of", "to".
+    cost -= 1 if right in OPEN_WORDS else 0
+    return cost
+
+
 def _phrase_cost(words: list[dict], first: int, last: int) -> float:
     """How bad words[first:last] would be as one phrase. Less is better."""
     part = words[first:last]
     count, letters = len(part), len(" ".join(word["text"] for word in part))
     if count > 1 and (count > MAX_WORDS or letters > MAX_LETTERS):
         return math.inf
-    ends = last == len(words)
     until = _stays(words, last)
     seconds = until - part[0]["start"]
     # Someone who talks fast says more words in the same time.
@@ -147,31 +173,14 @@ def _phrase_cost(words: list[dict], first: int, last: int) -> float:
     cost += 1.5 if max(_weights(part, until)) <= 0 else 0
     for word, after in zip(part, part[1:], strict=False):
         cost += 4 * word["stop"] + (4 if after["start"] - word["end"] > 0.6 else 0)
-    if not ends:
-        left, right = _plain(part[-1]["text"]), _plain(words[last]["text"])
-        cost += 5 if left in OPEN_WORDS else 0
-        if right == "to" and left in BEFORE_TO:
-            # "want to be" is better than a very long phrase, but "get" alone means nothing.
-            cost += 2.5 if left in {"want", "wants", "wanted", "like", "need", "needs"} else 5
-        cost += 6 if left in BEFORE_NOUN and right in NOUN_STARTS else 0
-        cost += 4 if left in SMALL_PARTS and right in JOINS else 0
-        names = part[-1]["text"][:1], words[last]["text"][:1]
-        if all(letter.isupper() for letter in names) and left != "i" and not part[-1]["stop"]:
-            # "Daniel Radcliffe" is one name.
-            cost += 5
-        # "a lot of papers" stays together.
-        cost += 4 if right == "of" else 0
-        if count > 1 and _plain(part[-2]["text"]) in {"a", "an", "the", "this", "that"}:
-            # "a big" waits for its noun, but "the team and" may end at "team".
-            cost += 0 if right in SMALL_WORDS or part[-1]["stop"] else 2.5
-        cost -= 2 if part[-1]["stop"] or words[last]["start"] - part[-1]["end"] > 0.35 else 0
-        # A new part of the sentence often starts with a small word: "and", "of", "to".
-        cost -= 1 if right in OPEN_WORDS else 0
-    return cost
+    return cost + break_cost(words, first, last)
 
 
-def phrases(words: list[dict]) -> list[dict]:
-    """Split the speech into phrases of about five words, where a speaker would also breathe."""
+def split(words: list[dict], cost_of, most: int) -> list[dict]:
+    """The phrases with the least cost in all, and no word before the word that it follows.
+
+    cost_of(words, first, last): how bad these words would be as one phrase. most: words in one.
+    """
     found, rest = [], tidy(words)
     while rest:
         # One line of the transcript, or one sentence, is never mixed with the next one.
@@ -187,8 +196,8 @@ def phrases(words: list[dict]) -> list[dict]:
         for last in range(1, len(run) + 1):
             best.append(
                 min(
-                    (best[first][0] + _phrase_cost(run, first, last), first)
-                    for first in range(max(0, last - MAX_WORDS), last)
+                    (best[first][0] + cost_of(run, first, last), first)
+                    for first in range(max(0, last - most), last)
                 )
             )
         cuts, last = [], len(run)
@@ -211,7 +220,12 @@ def phrases(words: list[dict]) -> list[dict]:
         if after:
             begins = after["words"][0]["start"]
             phrase["end"] = begins if begins - end < SHORT_PAUSE else min(phrase["end"], begins)
-    found = [phrase for phrase in found if phrase["end"] - phrase["start"] > 0.01]
+    return [phrase for phrase in found if phrase["end"] - phrase["start"] > 0.01]
+
+
+def phrases(words: list[dict]) -> list[dict]:
+    """Split the speech into phrases of about five words, where a speaker would also breathe."""
+    found = split(words, _phrase_cost, MAX_WORDS)
     for phrase, after in zip(found, [*found[1:], None], strict=False):
         _give_time(phrase, after)
         for word, weight in zip(
@@ -653,7 +667,8 @@ class _Free:
         return (wished, *wish) if wished <= found[0] + 0.02 else found
 
 
-def _format(width: int, height: int) -> str:
+def kind_of(width: int, height: int) -> str:
+    """A tall, wide or nearly square picture. Each has its own sizes and edges."""
     return "tall" if height > 1.2 * width else "wide" if width > 1.2 * height else "even"
 
 
@@ -666,9 +681,9 @@ def _above(
     middle = (head["top"] + head["chin"]) / 2
     best = None
     # In a wide picture there is room, so words that would get tiny go below instead.
-    loud = 0 if _format(free.width, free.height) == "tall" else 0.6 * big
+    loud = 0 if kind_of(free.width, free.height) == "tall" else 0.6 * big
     # Only a tall picture is so narrow that every word needs its own row.
-    narrow = "stack" if _format(free.width, free.height) == "tall" else "line"
+    narrow = "stack" if kind_of(free.width, free.height) == "tall" else "line"
     # First beside the hair. When the head fills the picture, over the hair but not the face.
     for hair, least in ((1.0, 0.6), (0.35, 0.7)):
         x_left = head["left"] - hair * head["hair"]
@@ -724,7 +739,7 @@ def _above(
 
 def place(found: list[dict], seen: list[dict], width: int, height: int) -> list[dict]:
     """Give every word of every phrase a size and a place in pixels. Faces stay free."""
-    kind, short = _format(width, height), min(width, height)
+    kind, short = kind_of(width, height), min(width, height)
     small, big = (round(part * short) for part in SIZES[kind][:2])
     widest = SIZES[kind][2] * short
     side_edge, top_edge, bottom_edge = EDGES[kind]
@@ -886,6 +901,19 @@ def _heights() -> tuple[float, float]:
     return (ascent + descent) / 1000, ascent / 1000
 
 
+def ass_head(width: int, height: int, font: str) -> str:
+    """The start of a caption file for FFmpeg. The words come after it."""
+    return (
+        f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\n"
+        "WrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold,"
+        " BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Words,{font},100,&H00FFFFFF,&H00000000,&H00000000,0,1,0,0,5,0,0,0,1\n"
+        "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV,"
+        " Effect, Text\n"
+    )
+
+
 def write(placed: list[dict], start: float, end: float, width: int, height: int, path: str) -> bool:
     """Write the words that are seen from start to end as an ASS file. False when there are none."""
     line, ascent = _heights()
@@ -927,22 +955,15 @@ def write(placed: list[dict], start: float, end: float, width: int, height: int,
     if not events:
         return False
     with open(path, "w", encoding="utf-8") as file:
-        file.write(
-            f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\n"
-            "WrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
-            "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold,"
-            " BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            f"Style: Words,{FONT_NAME},100,&H00FFFFFF,&H00000000,&H00000000,0,1,0,0,5,0,0,0,1\n"
-            "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV,"
-            " Effect, Text\n" + "\n".join(events) + "\n"
-        )
+        file.write(ass_head(width, height, FONT_NAME) + "\n".join(events) + "\n")
     return True
 
 
 def font_folder(folder: str) -> str:
-    """Copy the font next to the caption files. FFmpeg cannot open every Windows path."""
-    target = Path(folder) / "fonts" / FONT_FILE.name
-    if not target.is_file() or target.stat().st_size != FONT_FILE.stat().st_size:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(FONT_FILE, target)
+    """Copy the fonts next to the caption files. FFmpeg cannot open every Windows path."""
+    for file in FONT_FILE.parent.glob("*.otf"):
+        target = Path(folder) / "fonts" / file.name
+        if not target.is_file() or target.stat().st_size != file.stat().st_size:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, target)
     return f"{folder}/fonts"

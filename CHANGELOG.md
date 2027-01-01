@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Caption style "Spotlight": one or two bold rows, and the word that is said has a color. Yellow is the usual one, green and white are choices in the `/caption` window. It works in the player, the preview and the finished video.
+- Correct a word: select a line of the transcript, choose "Correct a word", click the wrong word and write the right one, also everywhere at once. Every caption style, the SRT file, the search and new clips use it. It has its own Undo.
+- The pictures for captions and for a vertical video are read faster: several processor cores work together, and one reading of the video is enough. The result is exactly the same.
 - "Big and small" is cleaner on difficult videos. Words do not stand on text in the picture (a sheet in the hands, a sign, a logo, a name title). When the camera changes in the middle of a phrase, the words get a new place at that exact picture. Sentences do not break inside a name or before "over the summer". On a white wall the letters are dark and have no shadow. Rows that follow each other start at the same place.
 - `scripts/caption_test.py` also counts how often a word stands on text in the picture.
 - The player shows the "Big and small" captions live, with the same words, sizes and places as the finished video. For a vertical or square video it also shows the real crop. Relent keeps the plan in `data/captions`, so "Make video" does not look for faces again.

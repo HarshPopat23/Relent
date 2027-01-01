@@ -4,8 +4,8 @@ from fractions import Fraction
 from functools import lru_cache
 
 from core import captions as big_small
-from core import vision
-from core.timeline import output_captions, output_words, split_caption
+from core import spotlight, vision
+from core.timeline import CAPTION_COLORS, output_captions, output_words, split_caption
 from utils.ffmpeg import (
     MediaError,
     frame_rate,
@@ -335,7 +335,11 @@ def plan_captions(
     shape, info = timeline["shape"], media_info(video_path)
     width, height = info["width"] or 1920, info["height"] or 1080
     size = SHAPES.get(shape, (width, height))
-    found = big_small.phrases(output_words(timeline, lines))
+    words = output_words(timeline, lines)
+    if timeline.get("caption_style") == "spotlight":
+        found, place = spotlight.phrases(words, big_small.kind_of(*size)), spotlight.place
+    else:
+        found, place = big_small.phrases(words), big_small.place
     if not found:
         return {"words": [], "size": size}
     boxes = [
@@ -347,7 +351,7 @@ def plan_captions(
     ]
     looks = vision.look_at_pieces(video_path, timeline, looks, report)
     seen = vision.seen_in_edit(timeline, looks, boxes)
-    return {"words": big_small.place(found, seen, *size), "size": size}
+    return {"words": place(found, seen, *size), "size": size}
 
 
 def render_timeline(
@@ -397,7 +401,13 @@ def render_timeline(
             ]
             if words:
                 path = os.path.join(CLIP_DIR, f"captions_{uuid.uuid4().hex}.ass")
-                if big_small.write(words, position, position + length, *size, path):
+                here = words, position, position + length, *size, path
+                if timeline["caption_style"] == "spotlight":
+                    color = timeline.get("caption_color") or CAPTION_COLORS[0]
+                    written = spotlight.write(*here, color)
+                else:
+                    written = big_small.write(*here)
+                if written:
                     files.append(path)
                     fonts = big_small.font_folder(CLIP_DIR)
                     look += f",ass=filename={CLIP_DIR}/{os.path.basename(path)}:fontsdir={fonts}"

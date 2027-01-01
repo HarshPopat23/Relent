@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isStyled } from '../captionPlan';
 import CaptionLayer from './CaptionLayer';
 import Timeline from './Timeline';
 import {
@@ -147,7 +148,7 @@ export default function Viewer({
   const cropCenter = cropDrag ?? timeline?.crop_x ?? plannedCenter(timeline, captionPlan?.crops, frameNow) ?? automaticCrop(timeline, pieceNow, seen);
   const crop = cropBox(shape, cropCenter, picture.width, picture.height);
   const showCaptions = Boolean(timeline?.captions && !showRendered);
-  const styled = showCaptions && timeline.caption_style === 'big_small';
+  const styled = showCaptions && isStyled(timeline);
   const currentCaption = showCaptions && !(styled && captionPlan)
     ? segments.find((line) => time >= line.start && time <= line.end)?.text || ''
     : '';

@@ -199,6 +199,17 @@ export default function App() {
     }),
   ), [enqueueEdit]);
 
+  // {line, word, was, text, everywhere}, or {changes} to take a correction back.
+  const correctWord = useCallback(async (body) => {
+    const current = resultRef.current;
+    if (!current?.id) return null;
+    const data = await postJson(`/api/projects/${encodeURIComponent(current.id)}/words`, body);
+    if (unmounted.current || resultRef.current?.id !== current.id) return null;
+    applyTimelineState(data);
+    setResult((prev) => (prev ? { ...prev, segments: data.segments } : prev));
+    return data;
+  }, [applyTimelineState]);
+
   const sendUndo = useCallback(() => enqueueEdit((current) =>
     fetch(`/api/projects/${encodeURIComponent(current.id)}/undo`, { method: 'POST' }),
   ), [enqueueEdit]);
@@ -844,11 +855,13 @@ export default function App() {
         {!working && result && (
           <div className="desk">
             <Transcript
+              key={result.id}
               segments={result.segments ?? []}
               seen={result.seen ?? []}
               heardSet={result.timeline ? heardSet : null}
               onSeek={seek}
               onEditLines={sendLineEdit}
+              onCorrect={correctWord}
               canEdit={Boolean(result.timeline)}
             />
             <Viewer

@@ -96,6 +96,9 @@ Discards the waiting suggestion.
 ### `POST /api/projects/{id}/edits`
 Applies one timeline edit (`{"revision", "op"}`) or line range edit (`{"revision", "lines": {"action": "remove" | "add", "first", "last"}}`). Returns `timeline`, `revision`, `can_undo`, `can_redo`, `undo_label`, `seconds`, and `heard`. Returns `422` for `EditError`, `409` for `StaleEdit` or projects without a picture.
 
+### `POST /api/projects/{id}/words`
+Corrects a word of the transcript. Body: `{"line": 0, "word": 4, "was": "Kane", "text": "Caine", "everywhere": true}`. `word` counts the words of the line from 0, and `was` is the word as it is now, with its signs. `everywhere` also changes the same word in other lines, and "Kane's". The answer has the new `segments`, `changed` (number of places) and `undo`. Send `{"changes": undo}` to take it back. `409`: the transcript changed in the meantime.
+
 ### `POST /api/projects/{id}/undo` & `POST /api/projects/{id}/redo`
 Steps backward or forward one edit in the project's undo history and returns the updated timeline state.
 
@@ -112,7 +115,7 @@ Downloads FCP7 XML (`xmeml` v4) for Premiere Pro using the project's saved timel
 Downloads the same edit as FCPXML 1.9 for DaVinci Resolve. Resolve 21 does not find the sound of an FCP7 XML.
 
 ### `POST /api/projects/{id}/caption-preview`
-Body: `{"style": "big_small" | "clean", "at": 0}`. Starts a job that shows a caption style on 5 seconds of the edit, from the first word after frame `at`. The result of the job has `preview_url`. The edit does not change. To use a style, send the edit `{"type": "set", "captions": true, "caption_style": "big_small"}`.
+Body: `{"style": "big_small" | "spotlight" | "clean", "color": "yellow" | "green" | "white", "at": 0}` (the color is only for `spotlight`). Starts a job that shows a caption style on 5 seconds of the edit, from the first word after frame `at`. The result of the job has `preview_url`. The edit does not change. To use a style, send the edit `{"type": "set", "captions": true, "caption_style": "big_small"}`, and for `spotlight` also `"caption_color"`.
 
 ### `POST /api/projects/{id}/caption-plan`
 The size, place and time of every caption word in the edit, for the player: `{"plan": {"words": [...], "size": [width, height], "crops": [...]}}`. When the plan is not there yet, it starts a job and returns `{"job_id": "..."}`. Ask again when the job is done. `{"plan": null}`: this edit has no captions of this kind.

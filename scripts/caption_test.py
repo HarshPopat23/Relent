@@ -1,9 +1,9 @@
-"""Make a short test video of the caption style "big and small" from one of your projects.
+"""Make short test videos of every caption style from one of your projects.
 
     python scripts/caption_test.py review_58 --list
     python scripts/caption_test.py review_58 --project "part of the name" --start 60 --seconds 10
 
-It makes a wide and a vertical video and writes captions.json: the time of each render, every word
+It makes a wide and a vertical video of each style and writes captions.json: the time of each render, every word
 with its place, and how often a word stands over a face or over text in the picture, for example a
 sign. Your project does not change.
 """
@@ -18,9 +18,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import captions, video_clipper, vision  # noqa: E402
+from core import captions, spotlight, video_clipper, vision  # noqa: E402
 from core.projects import Store  # noqa: E402
 from core.timeline import (  # noqa: E402
+    CAPTION_STYLES,
     apply_op,
     lines_in,
     new_timeline,
@@ -106,16 +107,19 @@ def main() -> None:
     if not output_words(part, said):
         raise SystemExit("Nobody speaks there. Choose another --start.")
     report = {"project": project["name"], "start": options.start, "seconds": options.seconds}
-    plans, place = [], captions.place
+    plans = []
 
-    def remember(found, seen, width, height):
-        words = place(found, seen, width, height)
-        plans.append((words, seen, width, height))
-        return words
+    def remembers(place):
+        def remember(found, seen, width, height):
+            words = place(found, seen, width, height)
+            plans.append((words, seen, width, height))
+            return words
 
-    captions.place = remember
+        return remember
+
+    captions.place, spotlight.place = remembers(captions.place), remembers(spotlight.place)
     for shape, name in (("source", "wide"), ("vertical", "vertical")):
-        for style in ("clean", "big_small"):
+        for style in CAPTION_STYLES:
             timeline = apply_op(
                 part, {"type": "set", "captions": True, "shape": shape, "caption_style": style}
             )
@@ -126,11 +130,12 @@ def main() -> None:
             target = folder / f"{name}_{style}.mp4"
             shutil.move(made, target)
             entry = {"seconds_to_make": took}
-            if style == "big_small":
+            if style != "clean":
                 words, seen, width, height = plans[-1]
                 entry |= over_faces(words, seen, width, height)
                 entry["word_over_text"] = over_text(words, seen, width, height)
                 keys = ("text", "start", "until", "x", "y", "size")
+                keys += ("on", "off") if style == "spotlight" else ()
                 entry["words"] = [
                     {k: w[k] if k == "text" else round(float(w[k]), 2) for k in keys}
                     | {"dark": bool(w["dark"])}

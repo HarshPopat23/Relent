@@ -1,9 +1,13 @@
 """Look at the picture: find shots, describe one frame of each, and find the speaker's face."""
 
 import json
+import os
 import re
 import subprocess
 import tempfile
+import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
@@ -24,6 +28,9 @@ SCENE_CHANGE = 0.3
 # How alike two pictures of the same shot are, from -1 to 1, 0.6 seconds apart.
 NEW_PICTURE_LIKENESS = 0.8
 MIN_FACE_HEIGHT = 0.06
+# Pictures that are looked at together. The rest of the computer stays free.
+THREADS = max(1, min(4, os.cpu_count() or 1))
+_own = threading.local()
 
 DESCRIPTION_SCHEMA = {
     "type": "object",
@@ -144,13 +151,40 @@ def look(video_path: str, length: float, report, describe: bool = True) -> list[
     return results
 
 
-def _faces(image) -> list[tuple[float, float, float, float]]:
-    """Left, top, right and bottom edge in pixels of each clear face, biggest first."""
+def _finder(width: int, height: int):
+    """The face model for pictures of this size. Each thread has its own, and keeps it."""
     import cv2
 
+    if getattr(_own, "size", None) != (width, height):
+        _own.finder = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", (width, height), 0.7)
+        _own.size = width, height
+    return _own.finder
+
+
+def _each(pictures, work):
+    """work(number, picture) of every picture, in order, on a few processor cores at once.
+
+    OpenCV and NumPy let other threads run while they count, so this is much faster.
+    """
+    waiting: deque = deque()
+    with ThreadPoolExecutor(THREADS, thread_name_prefix="relent-look") as pool:
+        try:
+            for number, picture in enumerate(pictures):
+                waiting.append(pool.submit(work, number, picture))
+                # A few pictures ahead are enough. More would only fill the memory.
+                if len(waiting) > 2 * THREADS:
+                    yield waiting.popleft().result()
+            while waiting:
+                yield waiting.popleft().result()
+        finally:
+            for task in waiting:
+                task.cancel()
+
+
+def _faces(image) -> list[tuple[float, float, float, float]]:
+    """Left, top, right and bottom edge in pixels of each clear face, biggest first."""
     height, width = image.shape[:2]
-    finder = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", (width, height), 0.7)
-    _, faces = finder.detect(image)
+    _, faces = _finder(width, height).detect(image)
     faces = [] if faces is None else sorted(faces, key=lambda face: -face[2] * face[3])
     faces = [face for face in faces if face[3] / height >= MIN_FACE_HEIGHT]
     return [
@@ -228,6 +262,10 @@ def _pictures(
     size_in_bytes, given = width * height * 3, 0
     ways = read_ways(video_path)
     way = next(ways)
+    tiny_view = "scale=32:18"
+    if tiny is not None and (media_info(video_path)["width"] or 0) > 1920:
+        # To make every frame of a 4K video tiny in one step takes longer than to read the video.
+        tiny_view = "scale=640:360:flags=fast_bilinear,scale=32:18"
     while way is not None:
         command = [ffmpeg_path(), "-v", "error", "-nostdin", "-ss", f"{start:.6f}", *way]
         command += ["-i", video_path, "-an"]
@@ -239,7 +277,7 @@ def _pictures(
             if tiny is None:
                 command += ["-vf", f"{cut},{view}", *raw, "-"]
             else:
-                both = f"[0:v:0]{cut},split[a][b];[a]{view}[big];[b]scale=32:18[tiny]"
+                both = f"[0:v:0]{cut},split[a][b];[a]{view}[big];[b]{tiny_view}[tiny]"
                 command += ["-filter_complex", both, "-map", "[big]", *raw, "-"]
                 command += ["-map", "[tiny]", *raw, str(every)]
             with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log) as process:
@@ -316,19 +354,21 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
         frames = clip["out"] - clip["in"]
         # The same start and frame rate as the finished cut, so the frame numbers agree.
         start = max(0.0, float((clip["in"] - Fraction(1, 4)) / rate))
-        small = [
-            picture.copy()
-            for picture in _pictures(video_path, start, rate, frames, "scale=32:18", (32, 18))
-        ]
+        small: list = []
         view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
         places, rivals, looks = [], [], []
-        for index, picture in enumerate(_pictures(video_path, start, rate, frames, view, size)):
+
+        def study(index: int, picture) -> tuple:
             people = _people(picture)
-            places.append(_center(people, crop_width))
-            rivals.append(_apart(people, crop_width))
             # One picture a second is enough to see where people look.
             empty = not people and index % 4 == 0 and crop_width < 1
-            looks.append(saliency.columns(picture) if empty else None)
+            return people, saliency.columns(picture) if empty else None
+
+        pictures = _pictures(video_path, start, rate, frames, view, size, small)
+        for people, columns in _each(pictures, study):
+            places.append(_center(people, crop_width))
+            rivals.append(_apart(people, crop_width))
+            looks.append(columns)
         steps = []
         edges = _shot_edges(small, rate)
         for first, last in zip(edges, [*edges[1:], frames], strict=True):
@@ -426,9 +466,11 @@ def _text_lines(grey) -> list[tuple[int, int, int, int]]:
         ink = (cv2.morphologyEx(grey, way, letter) > least).astype(numpy.uint8)
         joined = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, line)
         _, _, parts, _ = cv2.connectedComponentsWithStats(joined, connectivity=4)
-        for left, top, wide, high, _ in parts[1:]:
-            if not 5 <= high <= 45 or wide < max(24, 2.2 * high):
-                continue
+        # Most parts are much too small. Without them the loop is short.
+        wides, highs = parts[:, 2], parts[:, 3]
+        fits = (highs >= 5) & (highs <= 45) & (wides >= 24) & (wides >= 2.2 * highs)
+        fits[0] = False
+        for left, top, wide, high, _ in parts[fits]:
             part = ink[top : top + high, left : left + wide]
             middle = part[high // 4 : max(high // 4 + 1, 3 * high // 4)].astype(int)
             # How often ink starts or stops, for each piece as wide as the line is high.
@@ -493,17 +535,21 @@ def look_at_pieces(
     part = min(1, LOOK_WIDTH / max(width, height))
     size = tuple(max(2, round(side * part / 2) * 2) for side in (width, height))
     view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
+
+    def study(_, picture) -> tuple:
+        here = _faces(picture)
+        return here, _maps(picture, here)
+
     total, done = sum((last - first) // every + 1 for first, last in missing), 0
     for first, last in missing:
         start = max(0.0, float((first - Fraction(1, 4)) / rate))
         tiny: list = []
         pictures = _pictures(video_path, start, rate, last - first + 1, view, size, tiny)
-        for index, picture in enumerate(pictures):
+        for index, (here, maps) in enumerate(_each(pictures, study)):
             if report and done % 15 == 0:
                 report("Finding a place for the captions", 0.05 + 0.3 * done / total)
             done += 1
-            here = _faces(picture)
-            light, busy, text = _maps(picture, here)
+            light, busy, text = maps
             faces = [
                 (left / size[0], top / size[1], right / size[0], bottom / size[1])
                 for left, top, right, bottom in here

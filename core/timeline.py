@@ -9,8 +9,11 @@ from copy import deepcopy
 from fractions import Fraction
 
 SHAPES = ("source", "vertical", "square")
-# "clean" is one line at the bottom. The others are drawn by core/captions.py.
-CAPTION_STYLES = ("clean", "big_small")
+# "clean" is one line at the bottom. The others are drawn by core/captions.py and
+# core/spotlight.py.
+CAPTION_STYLES = ("clean", "big_small", "spotlight")
+# The color of the word that is said, in the style "spotlight". The first one is the usual one.
+CAPTION_COLORS = ("yellow", "green", "white")
 MIN_CLIP_SECONDS = 0.4
 MAX_PARTS = 5000
 
@@ -164,6 +167,10 @@ def _set(timeline: dict, op: dict) -> None:
         if op["caption_style"] not in CAPTION_STYLES:
             raise EditError("Relent does not have that caption style.")
         timeline["caption_style"] = op["caption_style"]
+    if "caption_color" in op:
+        if op["caption_color"] not in CAPTION_COLORS:
+            raise EditError("Choose yellow, green or white.")
+        timeline["caption_color"] = op["caption_color"]
     if "shape" in op:
         if op["shape"] not in SHAPES:
             raise EditError("Choose source, vertical or square.")

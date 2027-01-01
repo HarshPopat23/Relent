@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getJson, postJson } from '../api';
+import { CAPTION_COLORS } from '../captionPlan';
 
 // The ids are the same as CAPTION_STYLES in core/timeline.py.
 const STYLES = [
@@ -15,12 +16,22 @@ const STYLES = [
     ),
   },
   {
+    id: 'spotlight',
+    name: 'Spotlight',
+    about: 'Short bold lines. The word that is said gets a color.',
+    sample: (color) => {
+      const [bright, other] = CAPTION_COLORS[color];
+      return <span className="cap-spot" style={{ color: other }}>you know the<br />one <span style={{ color: bright }}>question</span></span>;
+    },
+  },
+  {
     id: 'clean',
     name: 'Clean',
     about: 'One line at the bottom, white with a black edge.',
     sample: <span className="cap-clean">You know the one question</span>,
   },
 ];
+const COLOR_NAMES = { yellow: 'Yellow', green: 'Green', white: 'White' };
 const ACTIVE = new Set(['waiting', 'running', 'cancelling']);
 
 /** Opened by /caption: pick a style, see it on five seconds of the video, then use it. */
@@ -29,6 +40,7 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
   const run = useRef({ number: 0, job: null });
   const now = timeline?.captions ? timeline.caption_style || 'clean' : null;
   const [style, setStyle] = useState(now || STYLES[0].id);
+  const [color, setColor] = useState(CAPTION_COLORS[timeline?.caption_color] ? timeline.caption_color : 'yellow');
   const [stage, setStage] = useState('');
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState('');
@@ -53,9 +65,10 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
     };
   }, []);
 
-  const choose = (id) => {
+  const choose = (id, nextColor = color) => {
     stop();
     setStyle(id);
+    setColor(nextColor);
     setPreview(null);
     setError('');
   };
@@ -70,7 +83,7 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
     try {
       const { job_id: id } = await postJson(
         `/api/projects/${encodeURIComponent(projectId)}/caption-preview`,
-        { style, at: Math.max(0, Math.round(editFrame || 0)) },
+        { style, color, at: Math.max(0, Math.round(editFrame || 0)) },
       );
       if (!here()) {
         postJson(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}).catch(() => {});
@@ -124,7 +137,7 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
                 checked={style === item.id}
                 onChange={() => choose(item.id)}
               />
-              <span className="caption-sample" aria-hidden="true">{item.sample}</span>
+              <span className="caption-sample" aria-hidden="true">{typeof item.sample === 'function' ? item.sample(color) : item.sample}</span>
               <span className="caption-name">
                 {item.name}
                 {now === item.id && <span className="review-tag">In use</span>}
@@ -133,6 +146,18 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
             </label>
           ))}
         </div>
+        {style === 'spotlight' && (
+          <fieldset className="caption-colors">
+            <legend>Color of the word</legend>
+            {Object.entries(COLOR_NAMES).map(([id, name]) => (
+              <label key={id}>
+                <input type="radio" name="caption-color" checked={color === id} onChange={() => choose(style, id)} />
+                <i style={{ background: CAPTION_COLORS[id][0] }} aria-hidden="true" />
+                {name}
+              </label>
+            ))}
+          </fieldset>
+        )}
         {preview && (
           <video key={preview} className="caption-preview" src={preview} controls autoPlay loop playsInline aria-label={`Preview of ${chosen.name}`} />
         )}
@@ -141,7 +166,7 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
           {error && <p className="problem" role="alert">{error}</p>}
         </div>
         <div className="review-footer">
-          <button type="button" className="button" disabled={saving} onClick={() => save({ captions: true, caption_style: style }, chosen.name)}>
+          <button type="button" className="button" disabled={saving} onClick={() => save({ captions: true, caption_style: style, ...(style === 'spotlight' ? { caption_color: color } : {}) }, chosen.name)}>
             Use on the whole video
           </button>
           <button type="button" className="button quiet" disabled={Boolean(stage) || saving} onClick={show}>

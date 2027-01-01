@@ -134,6 +134,8 @@ def make(folder: Path, video_path: str, timeline: dict, lines: list[dict], repor
         if len(looks) > before:
             write_looks(folder, video_path, timeline["rate"], looks)
     keys = ("text", "start", "until", "x", "y", "width", "size", "light", "dark", "still")
+    # When a word has its color. Only the style "spotlight" has that.
+    keys += ("on", "off") if plan["words"] and "on" in plan["words"][0] else ()
     words = [{key: _plain(word[key]) for key in keys} for word in plan["words"]]
     plan = {"words": words, "size": list(plan["size"]), "crops": crops}
     _write(folder / "plan.json", {"key": _plan_key(video_path, timeline, lines), **plan})

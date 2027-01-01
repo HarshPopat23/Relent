@@ -40,7 +40,18 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core import caption_plan, cleanup, finder, judge, meaning, vector_store, vision, voices
+from core import (
+    caption_plan,
+    cleanup,
+    corrections,
+    finder,
+    judge,
+    meaning,
+    spotlight,
+    vector_store,
+    vision,
+    voices,
+)
 from core.captions import FONT_FILE
 from core.edges import clip_versions
 from core.edit_chat import plan_edits
@@ -73,6 +84,7 @@ from core.speaker import read_sound
 from core.summarizer import about
 from core.thoughts import also_kept
 from core.timeline import (
+    CAPTION_COLORS,
     CAPTION_STYLES,
     EditError,
     apply_op,
@@ -372,15 +384,24 @@ def _op_label(op: dict) -> str:
     return labels.get(kind, "Edit timeline")
 
 
+def _shown_lines(result: dict) -> list[dict]:
+    """The transcript for the app. "tokens" are the words, only where the spaces do not show them."""
+    shown = []
+    for item in result.get("segments", []):
+        line = {key: item[key] for key in ("start", "end", "text", "speaker") if key in item}
+        words = corrections.words_of(item)
+        if words != item["text"].split():
+            line["tokens"] = words
+        shown.append(line)
+    return shown
+
+
 def _serialize_project(project: dict, store: Store | None = None) -> dict:
     """Return everything the UI needs for a project without exposing disk paths."""
     result = project.get("result") or {}
     video_path = project.get("video_path")
     has_video = bool(video_path and os.path.isfile(video_path))
-    segments = [
-        {key: item[key] for key in ("start", "end", "text", "speaker") if key in item}
-        for item in result.get("segments", [])
-    ]
+    segments = _shown_lines(result)
     clips = [
         {
             "script": clip.get("script", ""),
@@ -772,6 +793,77 @@ async def api_project_edit(request: Request):
     return JSONResponse(_timeline_state(store, refreshed))
 
 
+async def api_project_correct(request: Request):
+    """Correct a word of the transcript: {"line", "word", "was", "text", "everywhere"}.
+
+    {"changes": [...]} with the "undo" of an earlier answer takes a correction back.
+    """
+    store, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+
+    def whole(value) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    def fits(item) -> bool:
+        return (
+            isinstance(item, dict)
+            and whole(item.get("line"))
+            and whole(item.get("word"))
+            and isinstance(item.get("was"), str)
+            and isinstance(item.get("text"), str)
+            and len(item["text"]) <= 2 * corrections.MAX_LETTERS
+        )
+
+    listed = body.get("changes")
+    if listed is None:
+        good = fits(body) and isinstance(body.get("everywhere", False), bool)
+    else:
+        good = isinstance(listed, list) and 0 < len(listed) <= corrections.MAX_CHANGES
+        good = good and all(fits(item) and item["text"].strip() for item in listed)
+    if not good:
+        return JSONResponse({"error": "Choose a word and write the right one."}, status_code=422)
+    done: list[dict] = []
+
+    def change(result: dict) -> None:
+        lines = result.get("segments") or []
+        if listed is None:
+            where = body["line"], body["word"], body["was"], body["text"]
+            done.extend(corrections.changes_for(lines, *where, body.get("everywhere", False)))
+        else:
+            keys = ("line", "word", "was", "text")
+            done.extend({key: item[key] for key in keys} for item in listed)
+        corrections.apply(result, done)
+
+    try:
+        store.change_result(project["id"], change)
+    except corrections.OldWord as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except corrections.CorrectionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    # Questions search in their own copy of the words. It is made again at the next question.
+    try:
+        vector_store.delete_vector_store(project["id"])
+    except OSError:
+        # Windows does not delete a file that a question is using. Then only the search is old.
+        pass
+    fresh = store.project(project["id"])
+    return JSONResponse(
+        {
+            **_timeline_state(store, fresh),
+            "segments": _shown_lines(fresh["result"]),
+            "changed": len(done),
+            "undo": corrections.reverse(done),
+        }
+    )
+
+
 async def api_project_undo(request: Request):
     store, project, err = _load_editable_project(request)
     if err:
@@ -876,14 +968,18 @@ async def api_project_caption_preview(request: Request):
     try:
         body = await request.json()
         style, at = body.get("style"), body.get("at", 0)
+        color = body.get("color", CAPTION_COLORS[0])
     except Exception:
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
     if style not in CAPTION_STYLES:
         return JSONResponse({"error": "Relent does not have that caption style."}, status_code=422)
+    if color not in CAPTION_COLORS:
+        return JSONResponse({"error": "Choose yellow, green or white."}, status_code=422)
     if isinstance(at, bool) or not isinstance(at, int) or at < 0:
         return JSONResponse({"error": "The place must be a whole number."}, status_code=422)
     runner: JobRunner = request.app.state.runner
-    job_id = runner.start("caption_preview", {"style": style, "at": at}, project_id=project["id"])
+    payload = {"style": style, "color": color, "at": at}
+    job_id = runner.start("caption_preview", payload, project_id=project["id"])
     return JSONResponse({"job_id": job_id}, status_code=202)
 
 
@@ -909,9 +1005,8 @@ async def api_project_caption_plan(request: Request):
 
 
 async def api_caption_font(request: Request):
-    return FileResponse(
-        FONT_FILE, media_type="font/otf", headers={"Cache-Control": "max-age=86400"}
-    )
+    file = spotlight.FONT_FILE if request.url.path.endswith("/spotlight") else FONT_FILE
+    return FileResponse(file, media_type="font/otf", headers={"Cache-Control": "max-age=86400"})
 
 
 def _delete_caption_previews(project_id: str) -> None:
@@ -1938,6 +2033,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         first = min(spoken) if spoken else round(words[0]["start"] * rate)
         part = part_of(timeline, first - round(rate / 5), round(PREVIEW_SECONDS * rate))
         part |= {"captions": True, "caption_style": job["payload"]["style"]}
+        part["caption_color"] = job["payload"].get("color", CAPTION_COLORS[0])
         lines = lines_in(timeline, part, lines)
         source, crops = project.get("video_path"), None
         if part["shape"] != "source" and part.get("crop_x") is None:
@@ -2218,6 +2314,7 @@ def create_app(
         Route("/api/projects/{id}/reel", api_project_reel, methods=["POST"]),
         Route("/api/projects/{id}/edit-request", api_project_edit_request, methods=["POST"]),
         Route("/api/projects/{id}/edits", api_project_edit, methods=["POST"]),
+        Route("/api/projects/{id}/words", api_project_correct, methods=["POST"]),
         Route("/api/projects/{id}/undo", api_project_undo, methods=["POST"]),
         Route("/api/projects/{id}/redo", api_project_redo, methods=["POST"]),
         Route("/api/projects/{id}/versions", api_project_versions, methods=["GET"]),
@@ -2236,6 +2333,7 @@ def create_app(
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
         Route("/api/projects/{id}/caption-plan", api_project_caption_plan, methods=["POST"]),
         Route("/api/caption-font", api_caption_font, methods=["GET"]),
+        Route("/api/caption-font/spotlight", api_caption_font, methods=["GET"]),
         Route("/api/projects/{id}/meaning", api_project_meaning, methods=["POST"]),
         Route("/api/projects/{id}/meaning/fine", api_project_meaning_fine, methods=["POST"]),
         Route("/api/projects/{id}/review-sheet", api_project_review_sheet, methods=["GET"]),
