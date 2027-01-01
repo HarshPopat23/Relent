@@ -4,12 +4,17 @@ import { getJson, postJson } from './api';
 const ACTIVE = new Set(['waiting', 'running', 'cancelling']);
 /** True for a style whose words have their own places. "clean" is only one line at the bottom. */
 export const isStyled = (timeline) => (timeline?.caption_style || 'clean') !== 'clean';
+// The styles with a color, and the color that they have first. The same as in core/poster.py.
+export const FIRST_COLORS = { spotlight: 'yellow', signature: 'red', magazine: 'yellow' };
 // The color of the word that is said, and of the other words. The same as COLORS in core/spotlight.py.
 export const CAPTION_COLORS = {
   yellow: ['#FFD60A', '#FFFFFF'],
   green: ['#3DF07A', '#FFFFFF'],
   white: ['#FFFFFF', '#A9AFB6'],
+  red: ['#FF3B30', '#FFFFFF'],
 };
+/** The words that are seen, in the order in which they are painted: small letters over the large word. */
+export const paintOrder = (words, indexes) => [...indexes].sort((a, b) => Number(Boolean(words[b]?.key)) - Number(Boolean(words[a]?.key)));
 // Several quick edits need only one plan.
 const WAIT = 600;
 

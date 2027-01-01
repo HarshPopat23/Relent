@@ -207,15 +207,33 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 
 @font-face { font-family: 'Relent Captions'; src: url('/api/caption-font') format('opentype'); font-weight: 600; font-display: block; }
 @font-face { font-family: 'Relent Spotlight'; src: url('/api/caption-font/spotlight') format('opentype'); font-weight: 800; font-display: block; }
+@font-face { font-family: 'Relent sans'; src: url('/api/caption-font/sans') format('opentype'); font-display: block; }
+@font-face { font-family: 'Relent quiet'; src: url('/api/caption-font/quiet') format('opentype'); font-display: block; }
+@font-face { font-family: 'Relent slanted'; src: url('/api/caption-font/slanted') format('opentype'); font-display: block; }
+@font-face { font-family: 'Relent display'; src: url('/api/caption-font/display') format('truetype'); font-display: block; }
+@font-face { font-family: 'Relent serif'; src: url('/api/caption-font/serif') format('truetype'); font-display: block; }
+@font-face { font-family: 'Relent serif_bold'; src: url('/api/caption-font/serif_bold') format('truetype'); font-display: block; }
 .caption-layer { position: absolute; inset: 0; pointer-events: none; }
 .caption-layer text { font-family: 'Relent Captions', sans-serif; font-weight: 600; font-kerning: none; font-variant-ligatures: none; fill: #fff; transform-box: fill-box; transform-origin: center; animation: caption-word .13s ease-out; }
 .caption-layer text.is-dark { fill: #171a1e; }
 .caption-layer text.is-spotlight { font-family: 'Relent Spotlight', sans-serif; font-weight: 800; stroke: #0b0d0f; stroke-linejoin: round; paint-order: stroke; animation: caption-phrase .07s linear; transition: transform .09s linear; }
 .caption-layer text.is-said { transform: scale(1.05); }
 .caption-layer text.is-still { animation: none; }
+.caption-layer text.is-poster { font-weight: 400; }
+.caption-layer text.is-large { animation: caption-large .17s ease-out; }
+.caption-layer text.is-other { animation: caption-up .14s linear; }
+.caption-layer .poster-line { filter: drop-shadow(0 0 4px rgb(0 0 0 / .5)); }
+.caption-layer .poster-line polygon { transform-box: fill-box; animation: caption-draw .14s linear both; }
+.caption-layer .poster-line polygon:nth-child(2) { animation-name: caption-draw-back; animation-delay: .14s; }
+.caption-layer .poster-line polygon:nth-child(3) { animation-delay: .28s; }
+.caption-layer .poster-line.is-still polygon { animation: none; }
+@keyframes caption-large { from { opacity: 0; transform: scale(.84); } }
+@keyframes caption-up { from { opacity: 0; transform: translateY(22%); } }
+@keyframes caption-draw { from { clip-path: inset(-5% 100% -5% 0); } to { clip-path: inset(-5% 0 -5% 0); } }
+@keyframes caption-draw-back { from { clip-path: inset(-5% 0 -5% 100%); } to { clip-path: inset(-5% 0 -5% 0); } }
 @keyframes caption-phrase { from { opacity: 0; } }
 @keyframes caption-word { from { opacity: 0; transform: scale(.86); } }
-@media (prefers-reduced-motion: reduce) { .caption-layer text, .caption-layer text.is-spotlight { animation: none; transition: none; } }
+@media (prefers-reduced-motion: reduce) { .caption-layer text, .caption-layer text.is-spotlight, .caption-layer .poster-line polygon { animation: none; transition: none; } }
 .player-bar { position: absolute; left: .6rem; bottom: .6rem; display: flex; align-items: center; gap: .5rem; padding: .25rem .5rem; border-radius: 8px; background: rgb(10 12 13 / .78); color: #fff; font-size: .88rem; font-variant-numeric: tabular-nums; opacity: .25; transition: opacity .15s; }
 .screen:hover .player-bar, .player-bar:focus-within { opacity: 1; }
 .player-bar .button.icon { min-height: 2rem; width: 2rem; padding: 0; background: transparent; color: #fff; }
@@ -264,6 +282,15 @@ input:not([type]), input[type='url'], input[type='search'], textarea { width: 10
 .cap-low small { display: block; font-size: .52em; letter-spacing: -.045em; }
 .caption-sample > .cap-clean { left: 0; right: 0; bottom: 9%; text-align: center; font-size: .85rem; font-weight: 700; letter-spacing: 0; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
 .caption-sample > .cap-spot { left: 0; right: 0; bottom: 12%; text-align: center; font-size: 1.15rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.05; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000, 0 0 3px #000; }
+.caption-sample > .cap-sign, .caption-sample > .cap-mag { left: 0; right: 0; bottom: 5%; display: grid; justify-items: center; line-height: .78; text-shadow: 0 0 5px #0009; }
+.cap-sign > *, .cap-mag > * { font-weight: 400; font-style: normal; }
+.cap-sign b { font: 1.05rem/.8 'Relent slanted'; margin-left: -1.2rem; }
+.cap-sign em { font: 1.9rem/.75 'Relent display'; letter-spacing: -.03em; }
+.cap-sign strong { font: 1.1rem/.8 'Relent sans'; margin-left: .8rem; }
+.cap-sign svg { width: 4.6rem; margin-top: .3rem; fill: none; stroke: #fff; stroke-width: 1.5; stroke-linecap: round; }
+.cap-mag b { font: .72rem/1 'Relent slanted'; letter-spacing: -.03em; color: #fff8dc; }
+.cap-mag em { font: 2.9rem/.62 'Relent serif'; letter-spacing: -.02em; }
+.cap-mag strong { font: .9rem/1.1 'Relent serif_bold'; letter-spacing: -.01em; margin-top: .3rem; }
 .caption-colors { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0; padding: 0; border: 0; }
 .caption-colors legend { float: left; margin-right: .25rem; font-weight: 650; }
 .caption-colors label { display: inline-flex; align-items: center; gap: .45rem; padding: .35rem .7rem; border: 2px solid var(--line); border-radius: 8px; background: var(--raised); cursor: pointer; }

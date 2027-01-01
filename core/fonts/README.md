@@ -1,5 +1,15 @@
-# Font
+# Fonts
 
-`InterDisplay-SemiBold.otf` and `InterDisplay-ExtraBold.otf` are Inter Display, copyright 2016 The Inter Project Authors
-(https://github.com/rsms/inter). They are not changed. Their license is the SIL Open Font License 1.1, in
-`OFL.txt`. It allows use in a product that is sold. The fonts themselves may not be sold alone.
+All fonts here have the SIL Open Font License 1.1, in `OFL.txt`. It allows use in a product that is
+sold. The fonts themselves may not be sold alone.
+
+| File | Comes from | Changed |
+|---|---|---|
+| `InterDisplay-SemiBold.otf`, `InterDisplay-ExtraBold.otf` | Inter Display, copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) | No |
+| `RelentSlanted.otf` | Inter Display ExtraBold Italic, the same authors | Yes |
+| `RelentDisplaySerif.ttf` | DM Serif Display Italic, copyright 2014-2018 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source', copyright 2019 Google LLC (https://github.com/googlefonts/dm-fonts) | Yes |
+| `RelentGaramond-Medium.ttf`, `RelentGaramond-Bold.ttf` | EB Garamond Italic, copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12) | Yes |
+
+Changed means: only Latin letters, one weight, a new name, and no special letter pairs. So FFmpeg,
+Pillow and the browser draw exactly the same, and a font with the old name on the computer cannot
+take its place.

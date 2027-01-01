@@ -9,11 +9,12 @@ from copy import deepcopy
 from fractions import Fraction
 
 SHAPES = ("source", "vertical", "square")
-# "clean" is one line at the bottom. The others are drawn by core/captions.py and
-# core/spotlight.py.
-CAPTION_STYLES = ("clean", "big_small", "spotlight")
-# The color of the word that is said, in the style "spotlight". The first one is the usual one.
-CAPTION_COLORS = ("yellow", "green", "white")
+# "clean" is one line at the bottom. The others are drawn by core/captions.py, core/spotlight.py
+# and core/poster.py.
+CAPTION_STYLES = ("clean", "big_small", "spotlight", "signature", "magazine")
+# The color of the word that is said, or of the large word. The first one is the usual one of
+# "spotlight". "signature" and "magazine" have their own usual color, see poster.LOOKS.
+CAPTION_COLORS = ("yellow", "green", "white", "red")
 # A zoom is a part of the source video with a kind and a size, see core/zoom.py. "angle" is what the
 # user calls "Camera angles": the picture stays closer for a whole sentence.
 ZOOM_KINDS = ("punch", "smooth", "push", "angle", "pull")
@@ -172,10 +173,13 @@ def _set(timeline: dict, op: dict) -> None:
     if "caption_style" in op:
         if op["caption_style"] not in CAPTION_STYLES:
             raise EditError("Relent does not have that caption style.")
+        if op["caption_style"] != timeline.get("caption_style"):
+            # Every style has its own usual color.
+            timeline.pop("caption_color", None)
         timeline["caption_style"] = op["caption_style"]
     if "caption_color" in op:
         if op["caption_color"] not in CAPTION_COLORS:
-            raise EditError("Choose yellow, green or white.")
+            raise EditError("Choose yellow, green, white or red.")
         timeline["caption_color"] = op["caption_color"]
     if "shape" in op:
         if op["shape"] not in SHAPES:

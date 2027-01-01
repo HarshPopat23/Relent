@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- "Spotlight" does not mix two sentences any more: "Exactly" comes after "your belief system", not with it. When two very short sentences must share a phrase, a dot stands between them.
 - Zooms move like a camera. The picture goes to the face and not only closer, it starts and stops softly, and it still comes a little closer while it stays. In the middle of a shot it goes back slowly and does not jump. The usual sizes are a little stronger.
 - When several people sit in one wide picture, automatic zooms and "Camera angles" show the person who speaks, like a second camera, and the wide picture comes back in between. Each zoom block has a choice for who is in it. It works on your computer, with the speaker model that vertical videos use already.
 - A zoomed picture is a little sharper, and zooms in vertical videos take about half as long to make.
@@ -27,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Your edit" opens on the first picture of the edit, not on the start of the whole video, which was often black.
 
 ### Added
+- Caption style "Signature": the word that matters is large and red, in letters with serifs, the words around it are white and stand close to it. At the end of a sentence a line is drawn by hand under the words.
+- Caption style "Magazine": a large yellow word with serifs between small capitals, like the title of a magazine.
+- Both styles work in the `/caption` window, the preview, the player and the finished video, and in every shape. Words come when they are said. On a white wall or shirt the letters are dark. Colors: red, yellow, green or white, also for "Spotlight".
 - Zooms: `/zoom` in the Edit tab opens a window with Automatic, Punch, Smooth, Slow push, Camera angles and Pull back, how strong (soft, normal, strong) and how often (few, normal, many). Relent finds the important words without an AI model: numbers, names and strong words that are said louder than the words around them.
 - Every zoom is a block under the timeline. Move it, make it longer or shorter, change its kind and size, or delete it, each with Undo. "Add zoom" puts one at the playhead. A zoom stays with its words when you cut other parts.
 - Zooms in the chat: "zoom when he says important", "remove the second zoom", "make all zooms softer", "zoom at 0:12". They come as a suggestion first, like other edits.

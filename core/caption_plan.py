@@ -11,7 +11,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from core import vision
+from core import poster, vision
 from core.video_clipper import plan_all
 
 # A higher number makes all plans new, for example after a change in core/captions.py.
@@ -50,6 +50,12 @@ def _plan_key(video_path: str, timeline: dict, lines: list[dict]) -> str:
         timeline.get("crop_x"),
     ]
     style.append(timeline.get("zooms", []))
+    if style[0] == "spotlight":
+        # Its phrases changed once: they do not mix two sentences any more.
+        style.append("sentences")
+    if style[0] in poster.LOOKS:
+        # Here the plan also has the colors.
+        style.append(poster.color_of(timeline))
     return _key(_crop_key(video_path, timeline), style, said)
 
 
@@ -191,7 +197,16 @@ def make(folder: Path, video_path: str, timeline: dict, lines: list[dict], repor
     keys = ("text", "start", "until", "x", "y", "width", "size", "light", "dark", "still")
     # When a word has its color. Only the style "spotlight" has that.
     keys += ("on", "off") if plan["words"] and "on" in plan["words"][0] else ()
-    words = [{key: _plain(word[key]) for key in keys} for word in plan["words"]]
+    # Letters and colors, in the styles of core/poster.py.
+    more = [
+        key
+        for key in ("font", "ink", "glow", "key", "path")
+        if plan["words"] and key in plan["words"][0]
+    ]
+    words = [
+        {key: _plain(word[key]) for key in keys} | {key: word[key] for key in more}
+        for word in plan["words"]
+    ]
     plan = {"words": words, "size": list(plan["size"]), "crops": crops, "moves": plan["moves"]}
     _write(folder / "plan.json", {"key": _plan_key(video_path, timeline, lines), **plan})
     return plan

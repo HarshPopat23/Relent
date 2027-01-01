@@ -22,6 +22,7 @@ COLORS = {
     "green": ("#3DF07A", "#FFFFFF"),
     # White only stands out when the other words step back.
     "white": ("#FFFFFF", "#A9AFB6"),
+    "red": ("#FF3B30", "#FFFFFF"),
 }
 BLACK = "#0B0D0F"
 # The black edge, as a part of the size of the letters. It makes every color readable everywhere.
@@ -77,11 +78,21 @@ def _joined(found: list[dict], longest: int) -> list[dict]:
         return len(words) <= MAX_WORDS + 1 and len(" ".join(w["text"] for w in words)) <= longest
 
     done: list[dict] = []
-    for phrase in found:
+    for phrase, after in zip(found, [*found[1:], None], strict=True):
         short = phrase["end"] - phrase["start"] < SHORTEST_PHRASE
         # A short one goes to the phrase before it. When that is full, it waits for the next one.
         waits = done and done[-1]["end"] - done[-1]["start"] < SHORTEST_PHRASE
         if (short or waits) and done and fits(done[-1], phrase):
+            before = done[-1]["words"][-1]
+            if before["stop"] == 2:
+                # A new sentence starts here. Its first word belongs to the words after it.
+                same = after and phrase["words"][-1]["stop"] < 2 and fits(phrase, after)
+                if short and not waits and same:
+                    done.append(phrase)
+                    continue
+                if before["text"][-1:].isalnum():
+                    # Two sentences in one phrase: a dot shows where the first one ends.
+                    before["text"] += "."
             words = [*done[-1]["words"], *phrase["words"]]
             done[-1] = {"words": words, "start": done[-1]["start"], "end": phrase["end"]}
             continue

@@ -961,7 +961,7 @@ def write(placed: list[dict], start: float, end: float, width: int, height: int,
 
 def font_folder(folder: str) -> str:
     """Copy the fonts next to the caption files. FFmpeg cannot open every Windows path."""
-    for file in FONT_FILE.parent.glob("*.otf"):
+    for file in [*FONT_FILE.parent.glob("*.otf"), *FONT_FILE.parent.glob("*.ttf")]:
         target = Path(folder) / "fonts" / file.name
         if not target.is_file() or target.stat().st_size != file.stat().st_size:
             target.parent.mkdir(parents=True, exist_ok=True)

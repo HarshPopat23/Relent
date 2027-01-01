@@ -47,6 +47,7 @@ from core import (
     finder,
     judge,
     meaning,
+    poster,
     spotlight,
     vector_store,
     vision,
@@ -982,13 +983,13 @@ async def api_project_caption_preview(request: Request):
     try:
         body = await request.json()
         style, at = body.get("style"), body.get("at", 0)
-        color = body.get("color", CAPTION_COLORS[0])
+        color = body.get("color")
     except Exception:
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
     if style not in CAPTION_STYLES:
         return JSONResponse({"error": "Relent does not have that caption style."}, status_code=422)
-    if color not in CAPTION_COLORS:
-        return JSONResponse({"error": "Choose yellow, green or white."}, status_code=422)
+    if color is not None and color not in CAPTION_COLORS:
+        return JSONResponse({"error": "Choose yellow, green, white or red."}, status_code=422)
     if isinstance(at, bool) or not isinstance(at, int) or at < 0:
         return JSONResponse({"error": "The place must be a whole number."}, status_code=422)
     runner: JobRunner = request.app.state.runner
@@ -1040,8 +1041,13 @@ async def api_project_zoom_auto(request: Request):
 
 
 async def api_caption_font(request: Request):
-    file = spotlight.FONT_FILE if request.url.path.endswith("/spotlight") else FONT_FILE
-    return FileResponse(file, media_type="font/otf", headers={"Cache-Control": "max-age=86400"})
+    name = request.path_params.get("name")
+    files = {None: FONT_FILE, "spotlight": spotlight.FONT_FILE}
+    files |= {key: poster.FOLDER / file for key, (file, *_) in poster.FONTS.items()}
+    if name not in files:
+        return JSONResponse({"error": "Relent does not have that font."}, status_code=404)
+    kind = "font/ttf" if str(files[name]).endswith(".ttf") else "font/otf"
+    return FileResponse(files[name], media_type=kind, headers={"Cache-Control": "max-age=86400"})
 
 
 def _delete_caption_previews(project_id: str) -> None:
@@ -2068,7 +2074,11 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         first = min(spoken) if spoken else round(words[0]["start"] * rate)
         part = part_of(timeline, first - round(rate / 5), round(PREVIEW_SECONDS * rate))
         part |= {"captions": True, "caption_style": job["payload"]["style"]}
-        part["caption_color"] = job["payload"].get("color", CAPTION_COLORS[0])
+        if job["payload"].get("color"):
+            part["caption_color"] = job["payload"]["color"]
+        else:
+            # The usual color of this style, not the one that the edit has for another style.
+            part.pop("caption_color", None)
         lines = lines_in(timeline, part, lines)
         source, crops = project.get("video_path"), None
         if part["shape"] != "source" and part.get("crop_x") is None:
@@ -2426,7 +2436,7 @@ def create_app(
         Route("/api/projects/{id}/caption-plan", api_project_caption_plan, methods=["POST"]),
         Route("/api/projects/{id}/zoom-auto", api_project_zoom_auto, methods=["POST"]),
         Route("/api/caption-font", api_caption_font, methods=["GET"]),
-        Route("/api/caption-font/spotlight", api_caption_font, methods=["GET"]),
+        Route("/api/caption-font/{name}", api_caption_font, methods=["GET"]),
         Route("/api/projects/{id}/meaning", api_project_meaning, methods=["POST"]),
         Route("/api/projects/{id}/meaning/fine", api_project_meaning_fine, methods=["POST"]),
         Route("/api/projects/{id}/review-sheet", api_project_review_sheet, methods=["GET"]),

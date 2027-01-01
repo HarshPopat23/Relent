@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getJson, postJson } from '../api';
-import { CAPTION_COLORS } from '../captionPlan';
+import { CAPTION_COLORS, FIRST_COLORS } from '../captionPlan';
 
 // The ids are the same as CAPTION_STYLES in core/timeline.py.
 const STYLES = [
@@ -25,13 +25,38 @@ const STYLES = [
     },
   },
   {
+    id: 'signature',
+    name: 'Signature',
+    about: 'The word that matters is large and red. A line drawn by hand ends the sentence.',
+    sample: (color) => (
+      <span className="cap-sign">
+        <b>you know</b>
+        <em style={{ color: CAPTION_COLORS[color][0] }}>the one</em>
+        <strong>question.</strong>
+        <svg viewBox="0 0 100 20" aria-hidden="true"><path d="M1 3C40 0 99-2 99 4S18 8 18 13S60 14 74 19" /></svg>
+      </span>
+    ),
+  },
+  {
+    id: 'magazine',
+    name: 'Magazine',
+    about: 'Like the title of a magazine: a large yellow word between small capitals.',
+    sample: (color) => (
+      <span className="cap-mag">
+        <b>YOU KNOW THE</b>
+        <em style={{ color: CAPTION_COLORS[color][0] }}>one</em>
+        <strong>QUESTION</strong>
+      </span>
+    ),
+  },
+  {
     id: 'clean',
     name: 'Clean',
     about: 'One line at the bottom, white with a black edge.',
     sample: <span className="cap-clean">You know the one question</span>,
   },
 ];
-const COLOR_NAMES = { yellow: 'Yellow', green: 'Green', white: 'White' };
+const COLOR_NAMES = { yellow: 'Yellow', red: 'Red', green: 'Green', white: 'White' };
 const ACTIVE = new Set(['waiting', 'running', 'cancelling']);
 
 /** Opened by /caption: pick a style, see it on five seconds of the video, then use it. */
@@ -40,7 +65,10 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
   const run = useRef({ number: 0, job: null });
   const now = timeline?.captions ? timeline.caption_style || 'clean' : null;
   const [style, setStyle] = useState(now || STYLES[0].id);
-  const [color, setColor] = useState(CAPTION_COLORS[timeline?.caption_color] ? timeline.caption_color : 'yellow');
+  // A style that the user did not use yet starts with its own color.
+  const colorFor = (id) => (id === now && CAPTION_COLORS[timeline?.caption_color] ? timeline.caption_color : FIRST_COLORS[id] || 'yellow');
+  const [colors, setColors] = useState({});
+  const color = colors[style] || colorFor(style);
   const [stage, setStage] = useState('');
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState('');
@@ -65,10 +93,10 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
     };
   }, []);
 
-  const choose = (id, nextColor = color) => {
+  const choose = (id, nextColor) => {
     stop();
     setStyle(id);
-    setColor(nextColor);
+    if (nextColor) setColors((old) => ({ ...old, [id]: nextColor }));
     setPreview(null);
     setError('');
   };
@@ -137,7 +165,7 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
                 checked={style === item.id}
                 onChange={() => choose(item.id)}
               />
-              <span className="caption-sample" aria-hidden="true">{typeof item.sample === 'function' ? item.sample(color) : item.sample}</span>
+              <span className="caption-sample" aria-hidden="true">{typeof item.sample === 'function' ? item.sample(colors[item.id] || colorFor(item.id)) : item.sample}</span>
               <span className="caption-name">
                 {item.name}
                 {now === item.id && <span className="review-tag">In use</span>}
@@ -146,9 +174,9 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
             </label>
           ))}
         </div>
-        {style === 'spotlight' && (
+        {FIRST_COLORS[style] && (
           <fieldset className="caption-colors">
-            <legend>Color of the word</legend>
+            <legend>{style === 'spotlight' ? 'Color of the word' : 'Color of the large word'}</legend>
             {Object.entries(COLOR_NAMES).map(([id, name]) => (
               <label key={id}>
                 <input type="radio" name="caption-color" checked={color === id} onChange={() => choose(style, id)} />
@@ -166,7 +194,7 @@ export default function CaptionDialog({ projectId, timeline, editFrame, onApply,
           {error && <p className="problem" role="alert">{error}</p>}
         </div>
         <div className="review-footer">
-          <button type="button" className="button" disabled={saving} onClick={() => save({ captions: true, caption_style: style, ...(style === 'spotlight' ? { caption_color: color } : {}) }, chosen.name)}>
+          <button type="button" className="button" disabled={saving} onClick={() => save({ captions: true, caption_style: style, ...(FIRST_COLORS[style] ? { caption_color: color } : {}) }, chosen.name)}>
             Use on the whole video
           </button>
           <button type="button" className="button quiet" disabled={Boolean(stage) || saving} onClick={show}>

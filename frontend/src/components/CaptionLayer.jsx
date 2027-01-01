@@ -1,6 +1,47 @@
 import { useEffect, useState } from 'react';
-import { CAPTION_COLORS } from '../captionPlan';
+import { CAPTION_COLORS, paintOrder } from '../captionPlan';
 import { cropBox, editSecond, plannedCenter, secondsToFrames } from '../timelineMath';
+
+/** A word or a drawn line of the styles in core/poster.py. Its letters and colors are in the plan. */
+function PosterWord({ word, name }) {
+  const still = word.still ? ' is-still' : '';
+  if (word.path) {
+    return (
+      <g className={`poster-line${still}`} fill={word.ink[0]}>
+        {word.path.map((shape, number) => <polygon key={number} points={shape.map((point) => point.join()).join(' ')} />)}
+      </g>
+    );
+  }
+  const [from, to] = word.ink;
+  const much = Math.min(1, Math.max(0, (word.light - 0.2) / 0.45));
+  const shadow = `drop-shadow(0 0 ${word.size * (0.04 + 0.03 * much)}px rgb(0 0 0 / ${0.55 + 0.35 * much}))`;
+  const glow = word.glow ? ` drop-shadow(0 0 ${word.size * 0.11}px ${to}70)` : '';
+  return (
+    <>
+      {from !== to && (
+        <linearGradient id={name} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={word.y - 0.72 * word.size} y2={word.y + 0.12 * word.size}>
+          <stop stopColor={from} />
+          <stop offset="1" stopColor={to} />
+        </linearGradient>
+      )}
+      <text
+        className={`is-poster ${word.key ? 'is-large' : 'is-other'}${still}`}
+        x={word.x}
+        y={word.y}
+        fontSize={word.size}
+        textLength={word.width}
+        lengthAdjust="spacing"
+        style={{
+          fontFamily: `'Relent ${word.font}', serif`,
+          fill: from === to ? from : `url(#${name})`,
+          filter: word.dark ? undefined : shadow + glow,
+        }}
+      >
+        {word.text}
+      </text>
+    </>
+  );
+}
 
 /** The caption words over the player, with the size and place that they have in the finished video. */
 export default function CaptionLayer({ video, timeline, plan, picture }) {
@@ -46,9 +87,10 @@ export default function CaptionLayer({ video, timeline, plan, picture }) {
   return (
     <svg className="caption-layer" viewBox={`0 0 ${picture.width} ${picture.height}`} preserveAspectRatio="xMidYMid meet" width="100%" height="100%" aria-hidden="true">
       <g transform={`translate(${left} ${top}) scale(${scale})`}>
-        {shown.words.map((index) => {
+        {paintOrder(plan.words, shown.words).map((index) => {
           const word = plan.words[index];
           if (!word) return null;
+          if (word.font) return <PosterWord key={`${index}-${word.start}`} word={word} name={`poster-${index}`} />;
           if (word.on !== undefined) {
             const now = shown.said.includes(index);
             return (

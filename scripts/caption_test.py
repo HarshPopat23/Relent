@@ -3,6 +3,8 @@
     python scripts/caption_test.py review_58 --list
     python scripts/caption_test.py review_58 --project "part of the name" --start 60 --seconds 10
 
+--styles signature,magazine makes only these styles. --zoom adds automatic zooms.
+
 It makes a wide and a vertical video of each style and writes captions.json: the time of each render, every word
 with its place, and how often a word stands over a face or over text in the picture, for example a
 sign. Your project does not change.
@@ -18,8 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import captions, spotlight, video_clipper, vision  # noqa: E402
+from core import captions, poster, spotlight, video_clipper, vision, zoom  # noqa: E402
 from core.projects import Store  # noqa: E402
+from core.speaker import read_sound  # noqa: E402
 from core.timeline import (  # noqa: E402
     CAPTION_STYLES,
     apply_op,
@@ -74,6 +77,8 @@ def main() -> None:
     parser.add_argument("--start", type=float, default=0.0)
     parser.add_argument("--seconds", type=float, default=10.0)
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--styles", default=",".join(CAPTION_STYLES), help="with commas")
+    parser.add_argument("--zoom", action="store_true", help="with automatic zooms")
     options = parser.parse_args()
     store = Store(Path(os.getenv("RELENT_DATA_DIR") or "data") / "relent.db")
     usable = []
@@ -108,28 +113,45 @@ def main() -> None:
         raise SystemExit("Nobody speaks there. Choose another --start.")
     report = {"project": project["name"], "start": options.start, "seconds": options.seconds}
     plans = []
+    styles = [style for style in CAPTION_STYLES if style in options.styles.split(",")]
+    looks, sound = {}, None
+    if options.zoom:
+        vision.look_at_pieces(path, part, looks)
+        sound = read_sound(path, 0, media_info(path)["seconds"])
 
     def remembers(place):
-        def remember(found, seen, width, height):
-            words = place(found, seen, width, height)
+        def remember(found, seen, width, height, **look):
+            words = place(found, seen, width, height, **look)
             plans.append((words, seen, width, height))
             return words
 
         return remember
 
-    captions.place, spotlight.place = remembers(captions.place), remembers(spotlight.place)
+    for style in (captions, spotlight, poster):
+        style.place = remembers(style.place)
     for shape, name in (("source", "wide"), ("vertical", "vertical")):
-        for style in CAPTION_STYLES:
+        for style in styles:
             timeline = apply_op(
                 part, {"type": "set", "captions": True, "shape": shape, "caption_style": style}
             )
             crops = vision.follow_faces(path, timeline) if shape != "source" else None
+            if options.zoom:
+                boxes = video_clipper.Boxes(path, timeline, crops)
+                placed = None
+                if style != "clean":
+                    placed = video_clipper.plan_captions(path, timeline, said, crops, looks)
+                areas = video_clipper.caption_boxes(timeline, said, placed)
+                talks = vision.speakers(path, timeline, looks) if shape == "source" else []
+                zooms = zoom.plan(
+                    timeline, said, looks, boxes, sound, "auto", "normal", "normal", areas, talks
+                )
+                timeline = apply_op(timeline, {"type": "zoom_all", "zooms": zooms})
             began = time.monotonic()
             made = video_clipper.render_timeline(path, timeline, said, crops=crops)
             took = round(time.monotonic() - began, 1)
             target = folder / f"{name}_{style}.mp4"
             shutil.move(made, target)
-            entry = {"seconds_to_make": took}
+            entry = {"seconds_to_make": took, "zooms": len(timeline.get("zooms", []))}
             if style != "clean":
                 words, seen, width, height = plans[-1]
                 entry |= over_faces(words, seen, width, height)

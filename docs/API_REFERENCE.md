@@ -115,10 +115,10 @@ Downloads FCP7 XML (`xmeml` v4) for Premiere Pro using the project's saved timel
 Downloads the same edit as FCPXML 1.9 for DaVinci Resolve. Resolve 21 does not find the sound of an FCP7 XML.
 
 ### `POST /api/projects/{id}/caption-preview`
-Body: `{"style": "big_small" | "spotlight" | "clean", "color": "yellow" | "green" | "white", "at": 0}` (the color is only for `spotlight`). Starts a job that shows a caption style on 5 seconds of the edit, from the first word after frame `at`. The result of the job has `preview_url`. The edit does not change. To use a style, send the edit `{"type": "set", "captions": true, "caption_style": "big_small"}`, and for `spotlight` also `"caption_color"`.
+Body: `{"style": "big_small" | "spotlight" | "signature" | "magazine" | "clean", "color": "yellow" | "red" | "green" | "white", "at": 0}` (without a color, the style uses its own; `big_small` and `clean` have none). Starts a job that shows a caption style on 5 seconds of the edit, from the first word after frame `at`. The result of the job has `preview_url`. The edit does not change. To use a style, send the edit `{"type": "set", "captions": true, "caption_style": "big_small"}`, and for the styles with a color also `"caption_color"`.
 
 ### `POST /api/projects/{id}/caption-plan`
-The size, place and time of every caption word in the edit, for the player: `{"plan": {"words": [...], "size": [width, height], "crops": [...]}}`. When the plan is not there yet, it starts a job and returns `{"job_id": "..."}`. Ask again when the job is done. `{"plan": null}`: this edit has no captions of this kind.
+The size, place and time of every caption word in the edit, for the player: `{"plan": {"words": [...], "size": [width, height], "crops": [...]}}`. In `signature` and `magazine` a word also has `font` (see `GET /api/caption-font/{font}`), `ink` (its color at the top and at the bottom), and a drawn line has `path`. When the plan is not there yet, it starts a job and returns `{"job_id": "..."}`. Ask again when the job is done. `{"plan": null}`: this edit has no captions of this kind.
 
 The plan also has `"moves"`: what each zoom does in the edit. Each move has `in` and `out` (frames of the source), `size`, `x` and `y` (the point that stays in its place, as a part of the picture that is seen), and its curve. `words` is empty when only zooms need the plan.
 

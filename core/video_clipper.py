@@ -2,10 +2,10 @@ import os
 import uuid
 from contextlib import contextmanager
 from fractions import Fraction
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from core import captions as big_small
-from core import spotlight, vision, zoom
+from core import poster, spotlight, vision, zoom
 from core.timeline import CAPTION_COLORS, output_captions, output_words, split_caption
 from utils.ffmpeg import (
     MediaError,
@@ -492,9 +492,12 @@ def plan_captions(
     shape, info = timeline["shape"], media_info(video_path)
     width, height = info["width"] or 1920, info["height"] or 1080
     size = SHAPES.get(shape, (width, height))
-    words = output_words(timeline, lines)
-    if timeline.get("caption_style") == "spotlight":
+    words, style = output_words(timeline, lines), timeline.get("caption_style")
+    if style == "spotlight":
         found, place = spotlight.phrases(words, big_small.kind_of(*size)), spotlight.place
+    elif style in poster.LOOKS:
+        found = poster.phrases(words, big_small.kind_of(*size))
+        place = partial(poster.place, style=style, color=poster.color_of(timeline))
     else:
         found, place = big_small.phrases(words), big_small.place
     if not found:
@@ -562,6 +565,8 @@ def render_timeline(
                 if timeline["caption_style"] == "spotlight":
                     color = timeline.get("caption_color") or CAPTION_COLORS[0]
                     written = spotlight.write(*here, color)
+                elif timeline["caption_style"] in poster.LOOKS:
+                    written = poster.write(*here)
                 else:
                     written = big_small.write(*here)
                 if written:
