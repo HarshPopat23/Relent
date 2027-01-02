@@ -8,7 +8,7 @@
 It makes a wide and a vertical video of each style and writes captions.json: the time of each render, every word
 with its place, and how often a word stands over a face or over text in the picture, for example a
 sign. For the styles of core/poster.py also how often the words jump while the camera stays, and
-change between white and dark. Your project does not change.
+change between white and dark, and the sizes of the letters. Your project does not change.
 """
 
 import argparse
@@ -189,6 +189,10 @@ def main() -> None:
                 entry["word_over_text"] = over_text(words, seen, width, height)
                 if style in poster.LOOKS:
                     entry |= jumps(words, seen, width, height)
+                    large = [word["size"] for word in words if word.get("key")]
+                    every = [word["size"] for word in words if not word["path"]]
+                    entry["large_word_pixels"] = [min(large, default=0), max(large, default=0)]
+                    entry["smallest_pixels"] = min(every, default=0)
                 keys = ("text", "start", "until", "x", "y", "size")
                 keys += ("on", "off") if style == "spotlight" else ()
                 entry["words"] = [

@@ -96,6 +96,12 @@ Discards the waiting suggestion.
 ### `POST /api/projects/{id}/edits`
 Applies one timeline edit (`{"revision", "op"}`) or line range edit (`{"revision", "lines": {"action": "remove" | "add", "first", "last"}}`). Returns `timeline`, `revision`, `can_undo`, `can_redo`, `undo_label`, `seconds`, and `heard`. Returns `422` for `EditError`, `409` for `StaleEdit` or projects without a picture.
 
+### `GET /api/projects/{id}/word-check`
+The words of the edit that are in no word list and not in the title, so they are probably wrong: `{"words": [{"line": 0, "word": 7, "was": "Morganen?"}]}`. Empty when there are more than 25, because then the subject or the language is special.
+
+### `POST /api/projects/{id}/word-check`
+Hears these words again. Send `{"words": [...], "second": false}` with words from the `GET`. Returns `202` with a `job_id`. In the result of the job each word has `result` (`"other"`, `"same"` or `"unsure"`) and `text`, the new word with its signs, or `null`. Nothing changes until you send `line`, `word`, `was` and `text` as `changes` to `/words`. With `"second": true` another speech model listens. The first time it downloads about 1 GB.
+
 ### `POST /api/projects/{id}/words`
 Corrects a word of the transcript. Body: `{"line": 0, "word": 4, "was": "Kane", "text": "Caine", "everywhere": true}`. `word` counts the words of the line from 0, and `was` is the word as it is now, with its signs. `everywhere` also changes the same word in other lines, and "Kane's". The answer has the new `segments`, `changed` (number of places) and `undo`. Send `{"changes": undo}` to take it back. `409`: the transcript changed in the meantime.
 

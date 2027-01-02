@@ -29,6 +29,10 @@ SCENE_CHANGE = 0.3
 # How alike two pictures of the same shot are, from -1 to 1, 0.6 seconds apart.
 NEW_PICTURE_LIKENESS = 0.8
 MIN_FACE_HEIGHT = 0.06
+# A face of this height is big. The model is surer than this about nearly all real big faces.
+BIG_FACE, SURE_FACE = 0.1, 0.82
+# An unsure face counts when there is a clear one this many looks before or after, about a second.
+SURE_STEPS = 4
 # Someone far away on a stage. Only zooms use such small faces, see zoom.py.
 FAR_FACE_HEIGHT = 0.024
 # Pictures that are looked at together. The rest of the computer stays free.
@@ -184,16 +188,49 @@ def _each(pictures, work):
                 task.cancel()
 
 
-def _faces(image, least: float = MIN_FACE_HEIGHT) -> list[tuple[float, float, float, float]]:
-    """Left, top, right and bottom edge in pixels of each clear face, biggest first."""
+def _faces(
+    image, least: float = MIN_FACE_HEIGHT, unsure: list | None = None
+) -> list[tuple[float, float, float, float]]:
+    """Left, top, right and bottom edge in pixels of each clear face, biggest first.
+
+    unsure: a list that gets the big faces with a low score instead. Most of them are no faces.
+    """
     height, width = image.shape[:2]
     _, faces = _finder(width, height).detect(image)
     faces = [] if faces is None else sorted(faces, key=lambda face: -face[2] * face[3])
-    faces = [face for face in faces if face[3] / height >= least]
-    return [
-        tuple(map(float, (face[0], face[1], face[0] + face[2], face[1] + face[3])))
-        for face in faces
-    ]
+    found = []
+    for face in faces:
+        if face[3] / height < least:
+            continue
+        box = tuple(map(float, (face[0], face[1], face[0] + face[2], face[1] + face[3])))
+        low = face[3] / height >= BIG_FACE and face[14] < SURE_FACE
+        (found if unsure is None or not low else unsure).append(box)
+    return found
+
+
+def _confirm(found: dict[int, dict], unsure: dict[int, list], every: int) -> None:
+    """Put an unsure face back when a clear face is at the same place a moment before or after.
+
+    A person who turns away keeps the face. The back of a jacket or a hand never was one.
+    """
+    clear = {number: found[number]["faces"] for number in found}
+    for number, boxes in unsure.items():
+        near = [
+            face
+            for step in range(-SURE_STEPS, SURE_STEPS + 1)
+            for face in clear.get(number + step * every, [])
+        ]
+        for left, top, right, bottom in boxes:
+            x, y, high = (left + right) / 2, (top + bottom) / 2, bottom - top
+            if any(
+                face[0] < x < face[2]
+                and face[1] < y < face[3]
+                and 0.6 < (face[3] - face[1]) / high < 1.7
+                for face in near
+            ):
+                faces = [*found[number]["faces"], (left, top, right, bottom)]
+                faces.sort(key=lambda face: -(face[2] - face[0]) * (face[3] - face[1]))
+                found[number]["faces"] = faces
 
 
 def _people(image) -> list[tuple[float, float]]:
@@ -770,30 +807,35 @@ def look_at_pieces(
 
     def study(_, pair) -> tuple:
         before, picture = pair
-        every_face = _faces(picture, FAR_FACE_HEIGHT)
+        doubtful: list = []
+        every_face = _faces(picture, FAR_FACE_HEIGHT, doubtful)
         least = MIN_FACE_HEIGHT * picture.shape[0]
         here = [face for face in every_face if face[3] - face[1] >= least]
         far = [face for face in every_face if face[3] - face[1] < least]
         *maps, lines = _maps(picture, here)
-        return here, far, (*maps, [line for line in lines if _stands_still(before, picture, line)])
+        still = [line for line in lines if _stands_still(before, picture, line)]
+        return here, far, doubtful, (*maps, still)
 
+    unsure: dict[int, list] = {}
     total, done = sum((last - first) // every + 1 for first, last in missing), 0
     for first, last in missing:
         start = max(0.0, float((first - Fraction(1, 4)) / rate))
         tiny: list = []
         pictures = _pictures(video_path, start, rate, last - first + 1, view, size, tiny)
-        for index, (here, far, maps) in enumerate(_each(_with_last(pictures), study)):
+        for index, (here, far, doubtful, maps) in enumerate(_each(_with_last(pictures), study)):
             if report and done % 15 == 0:
                 report("Finding a place for the captions", 0.05 + 0.3 * done / total)
             done += 1
             light, busy, text, lines = maps
-            faces, far, lines = (
+            faces, far, doubtful, lines = (
                 [
                     (left / size[0], top / size[1], right / size[0], bottom / size[1])
                     for left, top, right, bottom in boxes
                 ]
-                for boxes in (here, far, lines)
+                for boxes in (here, far, doubtful, lines)
             )
+            if doubtful:
+                unsure[first + index * every] = doubtful
             found[first + index * every] = {
                 "faces": faces,
                 "far": far,
@@ -812,6 +854,7 @@ def look_at_pieces(
             after = first + -(-edge // every) * every
             if after in found:
                 found[after]["camera"] = first + edge
+    _confirm(found, unsure, every)
     return found
 
 
@@ -886,7 +929,12 @@ def seen_in_edit(
             if number == first and found and new is None and _other(found[-1], maps):
                 new = float(position / rate)
             at = float((position + max(0, inside)) / rate)
-            found.append({"at": at, "faces": faces, **maps, "new": new})
+            lines = [
+                ((x0 - left) / wide, (y0 - top) / high, (x1 - left) / wide, (y1 - top) / high)
+                for x0, y0, x1, y1 in one.get("lines", [])
+                if x1 > left and x0 < right and y1 > top and y0 < bottom
+            ]
+            found.append({"at": at, "faces": faces, **maps, "lines": lines, "new": new})
             before = number
         position += clip["out"] - clip["in"]
     return found

@@ -376,3 +376,59 @@ def test_a_corrected_word_is_in_the_player_and_in_the_finished_video(
         saved = client.get(url).json()["segments"]
         video_clipper.render_timeline(grey_video, _timeline(style, 6.0), saved)
         assert has([word["text"] for word in written], "question")
+
+
+def _large(words):
+    """The size of the large word of each phrase."""
+    sizes = [max((w["size"] for w in group if w["key"]), default=None) for group in _phrases(words)]
+    return [size for size in sizes if size]
+
+
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("size", [(1080, 1920), (1920, 1080)])
+def test_all_phrases_have_nearly_the_same_size(style, size):
+    text = (
+        "I work with people. We have a great question. It was misunderstood by my friends. " + LONG
+    )
+    # A hand moves through the picture, and sometimes the face is nearer.
+    seen = _seen([(0.35, 0.12, 0.62, 0.42)], seconds=16)
+    for number, one in enumerate(seen):
+        if number % 5 == 0:
+            one["busy"] = one["busy"].copy()
+            one["busy"][18:26, 8:24] = 90
+            one["faces"] = [(0.33, 0.12, 0.64, 0.47)]
+    words = _placed(style, size, text, seen)
+    large = _large(words)
+    assert len(large) >= 6
+    assert max(large) <= 1.5 * min(large)
+    least = {1080: 0.069, 1920: 0.059}[size[0]] * 1080
+    assert min(word["size"] for word in words if not word["path"]) >= least
+
+
+def test_a_long_word_does_not_make_the_words_beside_it_small():
+    words = _placed(
+        "marker", text="It was widely misunderstood by people. We have a question for you."
+    )
+    small = {word["size"] for word in words if not word["key"] and not word["path"]}
+    assert max(small) <= 1.35 * min(small)
+
+
+def test_phrases_end_where_a_person_rests():
+    for text, never in (
+        ("and it's so much fun to be around you", "much"),
+        ("let me give you two examples of what I mean", "two"),
+        ("if you put in a complicated question you get a simple answer", "complicated"),
+        ("treat yourself like an Olympic athlete when it is game time", "like"),
+        ("with climate change and anti-vaxing we cannot talk about that", "and"),
+        ("please you're ruining what I believe in my friend", "what"),
+    ):
+        ends = [phrase.lower().split()[-1] for phrase in _said(text)[:-1]]
+        assert never not in ends, _said(text)
+
+
+def test_words_may_stand_beside_a_big_face_in_a_wide_picture():
+    words = _placed("signature", (1920, 1080), seen=_seen([(0.08, 0.1, 0.4, 0.86)]))
+    for word in words:
+        if not word["path"]:
+            assert word["x"] > 0.4 * 1920 or word["y"] - word["size"] > 0.86 * 1080
+            assert word["size"] >= 0.059 * 1080

@@ -859,6 +859,7 @@ export default function App() {
           <div className="desk">
             <Transcript
               key={result.id}
+              projectId={result.id}
               segments={result.segments ?? []}
               seen={result.seen ?? []}
               heardSet={result.timeline ? heardSet : null}

@@ -23,7 +23,7 @@ def words_of(line: dict) -> list[str]:
     return [word[2] for word in line["words"]] if line.get("words") else line["text"].split()
 
 
-def _parts(word: str) -> tuple[str, str, str]:
+def parts(word: str) -> tuple[str, str, str]:
     """The signs before a word, the word, and the signs after it: '"Mutiny,' has all three."""
     found = re.match(r"^([^\w$€£#@&]*)(.*?)([^\w%]*)$", word, re.DOTALL)
     return found.groups() if found and found[2] else ("", word, "")
@@ -40,7 +40,7 @@ def _clean(text) -> str:
 
 def _corrected(old: str, core: str, text: str) -> str | None:
     """This word with the correction, or None when it is another word. "Kane's" also counts."""
-    before, here, after = _parts(old)
+    before, here, after = parts(old)
     owner = re.fullmatch(r"(.+?)(['\u2019]s)", here)
     for word, rest in ((here, ""), (owner[1], owner[2]) if owner else ("", "")):
         if not word or word.lower() != core.lower():
@@ -59,7 +59,7 @@ def changes_for(lines: list[dict], line: int, word: int, was: str, text: str, ev
         raise OldWord("This word is no longer there. Reload the page.")
     if words_of(lines[line])[word] != was:
         raise OldWord("The transcript changed. Reload the page and try again.")
-    before, core, after = _parts(was)
+    before, core, after = parts(was)
     if " " in text and not lines[line].get("words"):
         raise CorrectionError("Write one word, without a space.")
     # When the user also wrote a sign at the end, such as a question mark, it replaces the old one.

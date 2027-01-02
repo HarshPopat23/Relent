@@ -1,9 +1,10 @@
 import { useDeferredValue, useState } from 'react';
 import { clock } from '../time';
 import { partsOf } from '../words';
+import WordCheck from './WordCheck';
 import WordFix from './WordFix';
 
-export default function Transcript({ segments, seen = [], heardSet, onSeek, onEditLines, onCorrect, canEdit }) {
+export default function Transcript({ projectId, segments, seen = [], heardSet, onSeek, onEditLines, onCorrect, canEdit }) {
   const [search, setSearch] = useState('');
   const [anchor, setAnchor] = useState(null);
   const [selected, setSelected] = useState([]);
@@ -72,6 +73,12 @@ export default function Transcript({ segments, seen = [], heardSet, onSeek, onEd
     setFixing(null);
     if (data) setFixed({ was: partsOf(body.was)[1], text: body.text.trim(), count: data.changed, undo: data.undo });
   };
+  // One or more words that Relent heard again.
+  const useWords = async (body) => {
+    const data = await onCorrect(body);
+    const [one] = body.changes;
+    if (data) setFixed({ was: partsOf(one.was)[1], text: partsOf(one.text)[1], count: 1, more: body.changes.length - 1, undo: data.undo });
+  };
   const undoWord = async () => {
     try {
       await onCorrect({ changes: fixed.undo });
@@ -100,9 +107,19 @@ export default function Transcript({ segments, seen = [], heardSet, onSeek, onEd
           {selected.length === 1 && <button type="button" className="button quiet tl-btn" onClick={() => { setFixed(null); setFixing(first); }}>Correct a word</button>}
         </div>
       )}
+      {canEdit && projectId && (
+        <WordCheck
+          projectId={projectId}
+          segments={segments}
+          heardSet={heardSet}
+          onSeek={onSeek}
+          onCorrect={useWords}
+          onFix={(line) => { setFixed(null); setSearch(''); setFixing(line); }}
+        />
+      )}
       {fixed && (
         <div className="word-fixed" role="status">
-          <p>“{fixed.was}” is now “{fixed.text}”{fixed.count > 1 ? ` in ${fixed.count} places` : ''}. Every caption style uses it. A finished video needs “Make video” again.</p>
+          <p>“{fixed.was}” is now “{fixed.text}”{fixed.count > 1 ? ` in ${fixed.count} places` : ''}{fixed.more ? `, and ${fixed.more} more changed` : ''}. Every caption style uses it. A finished video needs “Make video” again.</p>
           {fixed.error && <p className="problem">{fixed.error}</p>}
           <button type="button" className="button quiet tl-btn" onClick={undoWord}>Undo</button>
           <button type="button" className="button quiet tl-btn" onClick={() => setFixed(null)}>Close</button>

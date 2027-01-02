@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- In "Signature", "Magazine", "Marker" and "Script" the words have one size in the whole video. A long word makes only itself smaller, not the words beside it, and no word is smaller than about 6% of the short side.
+- In the same styles phrases end at better places: not after "so much", "two", "a complicated" or "like an".
+- In a wide picture the words of these styles may also stand beside a big face. After a camera change they stay at the same height when they can.
 - In "Signature" and "Magazine" all words of one camera stand at one place, and dark and white letters do not change there. Before, the words jumped. They leave their place only for a face or a real title.
 - In the same styles a small word such as "so", "let" or "even" is never the large one. A phrase without a strong word has one quiet size.
 - Phrases end where a person rests: not after "before we", "a lot", "I told my" or "a player whose".
@@ -20,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A zoomed picture is a little sharper, and zooms in vertical videos take about half as long to make.
 
 ### Fixed
+- The back of a jacket or a hand does not count as a face any more, so captions do not jump away from it. A pattern on a shirt and a microphone do not count as text.
 - A vertical video stands still when the same person only moves. Before, it jumped in dark pictures, and zooms ended there.
 - Shirts and hands do not count as titles any more, so zooms are not small because of them.
 - A zoom ends when a new picture starts to come in, for example as a growing circle.
@@ -32,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Your edit" opens on the first picture of the edit, not on the start of the whole video, which was often black.
 
 ### Added
+- "Words to check" above the transcript: Relent finds words of the edit that do not exist, for example "Morganen", and hears them again in a few seconds of sound. You take the better word with one click. A second speech model (Whisper large-v3-turbo) can be asked too. It is free and runs on your computer.
 - Caption style "Marker": written by hand with a thick marker, with a large yellow word and a line under the last one.
 - Caption style "Script": round letters that hold each other, like a sign above a shop.
 - Caption style "Signature": the word that matters is large and red, in letters with serifs, the words around it are white and stand close to it. At the end of a sentence a line is drawn by hand under the words.

@@ -107,3 +107,36 @@ def test_slow_fades_and_the_right_person(monkeypatch):
     assert vision._center([], 0.32) is None
     # A big face seen in a few pictures wins over a small one seen in all of them.
     assert vision._best_place([(0.4, 0.16)] * 3 + [(0.85, 0.05)] * 10, 0.32) == 0.4
+
+
+def test_a_jacket_is_no_face_but_a_person_who_turns_away_keeps_it():
+    clear, turned = (0.3, 0.1, 0.5, 0.4), (0.32, 0.12, 0.52, 0.41)
+    jacket = (0.6, 0.5, 0.9, 0.9)
+    found = {number: {"faces": [clear] if number < 30 else []} for number in range(0, 100, 10)}
+    vision._confirm(found, {40: [turned, jacket], 90: [turned]}, 10)
+    assert found[40]["faces"] == [turned]
+    # Four looks later nobody knows whether it is the same person.
+    assert found[90]["faces"] == []
+    assert found[10]["faces"] == [clear]
+
+
+def test_big_faces_with_a_low_score_are_unsure(monkeypatch):
+    import numpy
+
+    def face(left, top, wide, high, score):
+        return numpy.array([left, top, wide, high, *[0.0] * 10, score], dtype=numpy.float32)
+
+    class Finder:
+        def detect(self, _):
+            return 1, [
+                face(10, 10, 30, 40, 0.75),
+                face(60, 10, 20, 30, 0.9),
+                face(90, 10, 5, 8, 0.72),
+            ]
+
+    monkeypatch.setattr(vision, "_finder", lambda *_: Finder())
+    picture, unsure = numpy.zeros((100, 100, 3), numpy.uint8), []
+    faces = vision._faces(picture, 0.06, unsure)
+    assert [face[0] for face in faces] == [60.0, 90.0]
+    assert [face[0] for face in unsure] == [10.0]
+    assert len(vision._faces(picture)) == 3

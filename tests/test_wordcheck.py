@@ -1,0 +1,150 @@
+"""Words that the speech model probably wrote wrong: finding them, and hearing them again."""
+
+import subprocess
+import time
+
+import pytest
+from starlette.testclient import TestClient
+
+import server
+from core import wordcheck
+from utils.ffmpeg import ffmpeg_path
+
+
+def _lines(*texts, start=0.0):
+    lines = []
+    for text in texts:
+        words = []
+        for word in text.split():
+            words.append([round(start, 2), round(start + 0.3, 2), word])
+            start += 0.35
+        lines.append({"start": words[0][0], "end": words[-1][1], "text": text, "words": words})
+    return lines
+
+
+TEXTS = (
+    "What show is Reggie Dinkowsky and Tracy Morganen?",
+    "How many of you have unbefriended someone on Facebook?",
+)
+
+
+def test_only_words_that_do_not_exist_are_strange():
+    lines = _lines(*TEXTS, "We hadn't paid $5 for the 19th one-time well-known BMWs, John's or 24.")
+    found = wordcheck.strange(lines, "Who is Reggie Dinkowsky? | WIRED")
+    assert [(one["line"], one["word"], one["was"]) for one in found] == [
+        (0, 7, "Morganen?"),
+        (1, 5, "unbefriended"),
+    ]
+    # Without the title nobody knows this name. Only lines of the edit count.
+    assert [one["was"] for one in wordcheck.strange(lines, "", [0])] == ["Dinkowsky", "Morganen?"]
+
+
+def test_a_video_in_another_language_has_no_list():
+    assert (
+        wordcheck.strange(_lines(" ".join(f"xqzk{'abcdefghij'[n % 10] * 3}w" for n in range(40))))
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("again", "result"),
+    [
+        ("and Tracy Morgan in. Tracy plays", ("other", "Morgan in")),
+        ("and Tracy Morgan? Tracy plays", ("other", "Morgan")),
+        ("and Tracy Morganen. Tracy plays", ("same", None)),
+        # Another word that does not exist, or that sounds like something else, is no help.
+        ("and Tracy Morgynen? Tracy plays", ("unsure", None)),
+        ("and Tracy banana? Tracy plays", ("unsure", None)),
+        ("something else was heard here", ("unsure", None)),
+        ("", ("unsure", None)),
+    ],
+)
+def test_the_second_hearing_is_compared_word_by_word(again, result):
+    words = ["and", "Tracy", "Morganen?", "Tracy", "plays"]
+    assert wordcheck.compare(words, 2, again) == result
+
+
+@pytest.fixture(scope="module")
+def grey_video(tmp_path_factory):
+    path = tmp_path_factory.mktemp("poster") / "grey.mp4"
+    command = [ffmpeg_path(), "-v", "error", "-y", "-f", "lavfi", "-i"]
+    command += ["color=0x404040:s=640x360:r=25:d=6", "-f", "lavfi", "-i", "sine=d=6"]
+    subprocess.run([*command, "-shortest", str(path)], check=True)
+    return str(path)
+
+
+@pytest.fixture
+def client(grey_video, tmp_path):
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        result = {"title": "Talk", "segments": _lines(*TEXTS)}
+        result["transcript"] = " ".join(TEXTS)
+        length = 150
+        timeline = {"version": 1, "rate": "25/1", "length": length, "shape": "source"}
+        timeline |= {"captions": True, "clips": [{"id": 1, "in": 0, "out": length}]}
+        store = client.app.state.store
+        client.url = f"/api/projects/{store.create_project('Talk', grey_video, result, timeline)}"
+        yield client
+
+
+def _job(client, body):
+    answer = client.post(f"{client.url}/word-check", json=body)
+    assert answer.status_code == 202, answer.text
+    for _ in range(200):
+        job = client.get(f"/api/jobs/{answer.json()['job_id']}").json()
+        if job["status"] in ("done", "failed"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError("The job did not end.")
+
+
+def test_a_wrong_word_is_heard_again_and_corrected(client, monkeypatch):
+    asked = []
+
+    def hear(path, second):
+        asked.append(second)
+        return (
+            " ".join(TEXTS).replace("Morganen", "Morgan in").replace("unbefriended", "unfriended")
+        )
+
+    monkeypatch.setattr(wordcheck, "_hear", hear)
+    words = client.get(f"{client.url}/word-check").json()["words"]
+    assert [word["was"] for word in words] == ["Dinkowsky", "Morganen?", "unbefriended"]
+    job = _job(client, {"words": words[1:], "second": True})
+    assert job["status"] == "done", job
+    assert asked == [True, True]
+    found = job["result"]["words"]
+    assert [(word["result"], word["text"]) for word in found] == [
+        ("other", "Morgan in?"),
+        ("other", "unfriended"),
+    ]
+    changes = [{key: word[key] for key in ("line", "word", "was", "text")} for word in found]
+    data = client.post(f"{client.url}/words", json={"changes": changes}).json()
+    assert [line["text"] for line in data["segments"]] == [
+        "What show is Reggie Dinkowsky and Tracy Morgan in?",
+        "How many of you have unfriended someone on Facebook?",
+    ]
+    left = client.get(f"{client.url}/word-check").json()["words"]
+    assert [word["was"] for word in left] == ["Dinkowsky"]
+    # And back again.
+    data = client.post(f"{client.url}/words", json={"changes": data["undo"]}).json()
+    assert data["segments"][0]["text"] == TEXTS[0]
+
+
+def test_a_model_that_cannot_be_loaded_says_so(client, monkeypatch):
+    def fails(*_, **__):
+        raise OSError("no internet")
+
+    monkeypatch.setattr("onnx_asr.load_model", fails)
+    words = client.get(f"{client.url}/word-check").json()["words"]
+    job = _job(client, {"words": words, "second": True})
+    assert job["status"] == "failed"
+    assert "about 1 GB" in job["error"]
+
+
+def test_bad_requests_are_refused(client):
+    url = f"{client.url}/word-check"
+    assert client.post(url, content=b"no").status_code == 400
+    assert client.post(url, json={"words": [{"line": 0}]}).status_code == 400
+    old = {"line": 0, "word": 0, "was": "What"}
+    assert client.post(url, json={"words": [old]}).status_code == 409

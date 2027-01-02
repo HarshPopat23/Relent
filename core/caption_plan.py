@@ -15,9 +15,9 @@ from core import poster, vision
 from core.video_clipper import plan_all
 
 # A higher number makes all plans new, for example after a change in core/captions.py.
-VERSION = 5
+VERSION = 6
 # The same for what the pictures show. To read them again takes the longest.
-LOOKS_VERSION = 4
+LOOKS_VERSION = 5
 
 
 def needed(timeline: dict) -> bool:

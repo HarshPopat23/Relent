@@ -52,6 +52,7 @@ from core import (
     vector_store,
     vision,
     voices,
+    wordcheck,
     zoom,
     zoom_chat,
 )
@@ -877,6 +878,36 @@ async def api_project_correct(request: Request):
             "undo": corrections.reverse(done),
         }
     )
+
+
+async def api_project_word_check(request: Request):
+    """GET: the words of the edit that are in no word list: {"words": [{"line", "word", "was"}]}.
+
+    POST {"words": [...], "second": false}: a job that hears them again. "second" uses another model.
+    """
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    lines = (project.get("result") or {}).get("segments", [])
+    found = wordcheck.strange(lines, project["name"], heard(project["timeline"], lines))
+    if request.method == "GET":
+        return JSONResponse({"words": found})
+    try:
+        body = await request.json()
+        asked, second = body["words"], body.get("second", False)
+        keys = {(one["line"], one["word"], one["was"]) for one in asked}
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    chosen = [one for one in found if (one["line"], one["word"], one["was"]) in keys]
+    if not chosen or not isinstance(second, bool):
+        return JSONResponse({"error": "These words are not there any more."}, status_code=409)
+    source = project.get("video_path")
+    if not source or not os.path.isfile(source):
+        return JSONResponse({"error": "The original video was moved or deleted."}, status_code=409)
+    runner: JobRunner = request.app.state.runner
+    payload = {"words": chosen, "second": second}
+    job_id = runner.start("word_check", payload, project_id=project["id"])
+    return JSONResponse({"job_id": job_id}, status_code=202)
 
 
 async def api_project_undo(request: Request):
@@ -2215,6 +2246,18 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         zooms = choose_zooms(project, asked["kind"], asked["strength"], asked["often"], report)
         return {"project_id": project_id, "zooms": zooms, "revision": project["revision"]}
 
+    def handle_word_check(job: dict, report) -> dict:
+        project_id, asked = job.get("project_id"), job["payload"]
+        project = store.project(project_id) if project_id and _valid_id(project_id) else None
+        if not project or not os.path.isfile(project.get("video_path") or ""):
+            raise ValueError("The original video was moved or deleted.")
+        lines = (project.get("result") or {}).get("segments", [])
+        report("Loading the speech model", 0.05)
+        words = wordcheck.listen(
+            project["video_path"], lines, asked["words"], project["name"], asked["second"], report
+        )
+        return {"project_id": project_id, "words": words}
+
     def handle_edit(job: dict, report) -> dict:
         project_id = job.get("project_id")
         if not project_id or not _valid_id(project_id):
@@ -2382,6 +2425,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         "caption_preview": handle_caption_preview,
         "caption_plan": handle_caption_plan,
         "zoom_auto": handle_zoom_auto,
+        "word_check": handle_word_check,
         "edit": handle_edit,
         "editing_copy": handle_editing_copy,
         "look": handle_look,
@@ -2417,6 +2461,7 @@ def create_app(
         Route("/api/projects/{id}/edit-request", api_project_edit_request, methods=["POST"]),
         Route("/api/projects/{id}/edits", api_project_edit, methods=["POST"]),
         Route("/api/projects/{id}/words", api_project_correct, methods=["POST"]),
+        Route("/api/projects/{id}/word-check", api_project_word_check, methods=["GET", "POST"]),
         Route("/api/projects/{id}/undo", api_project_undo, methods=["POST"]),
         Route("/api/projects/{id}/redo", api_project_redo, methods=["POST"]),
         Route("/api/projects/{id}/versions", api_project_versions, methods=["GET"]),
