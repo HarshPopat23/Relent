@@ -10,9 +10,10 @@ import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 
-from core import saliency, speaker
+from core import color, saliency, speaker
 from core.llm import chat
 from utils.ffmpeg import (
     MediaError,
@@ -712,6 +713,46 @@ def _text_lines(grey) -> list[tuple[int, int, int, int]]:
     return found
 
 
+def _titles(grey) -> list[tuple[int, int, int, int]]:
+    """Rows of very large light letters, like the name of a series. _text only finds normal ones."""
+    import cv2
+    import numpy
+
+    height = grey.shape[0]
+    side = max(9, round(0.05 * height)) | 1
+    # What is lighter than its surroundings and thin: the lines of letters, not a window or a shirt.
+    thin = cv2.morphologyEx(grey, cv2.MORPH_TOPHAT, numpy.ones((side, side), numpy.uint8))
+    marks = ((thin > 70) & (grey > 150)).astype(numpy.uint8)
+    _, _, parts, _ = cv2.connectedComponentsWithStats(marks, connectivity=8)
+    letters = sorted(
+        (int(x), int(y), int(wide), int(high))
+        for x, y, wide, high, count in parts[1:]
+        if 0.055 * height < high < 0.3 * height
+        and wide < 1.6 * high
+        and 0.1 < count / (wide * high)
+        and not (wide > 0.4 * high and count / (wide * high) > 0.62)
+    )
+    rows: list[list[tuple]] = []
+    for one in letters:
+        x, y, _, high = one
+        for row in rows:
+            before, first = row[-1], row[0]
+            if (
+                abs(high - first[3]) < 0.14 * first[3]
+                and abs(y + high - first[1] - first[3]) < 0.1 * first[3]
+                and 0 <= x - before[0] - before[2] < 1.1 * first[3]
+            ):
+                row.append(one)
+                break
+        else:
+            rows.append([one])
+    return [
+        (row[0][0], min(y for _, y, _, _ in row), row[-1][0] + row[-1][2], row[0][1] + row[0][3])
+        for row in rows
+        if len(row) >= 4 and sum(wide > 0.3 * high for _, _, wide, high in row) >= 3
+    ]
+
+
 def _maps(picture, faces=()) -> tuple:
     """Three small maps of one picture, 0 to 255: how light it is, its edges, and its text.
 
@@ -741,6 +782,10 @@ def _maps(picture, faces=()) -> tuple:
         # Some air around it, so the lines of one sign become one area.
         air = round(0.7 * (y1 - y0)) + 2
         text[max(0, y0 - air) : y1 + air, max(0, x0 - air) : x1 + air] = 255
+    for x0, y0, x1, y1 in _titles(grey):
+        if not on_face((x0, y0, x1, y1)):
+            air = round(0.3 * (y1 - y0))
+            text[max(0, y0 - air) : y1 + air, max(0, x0 - air) : x1 + air] = 255
     written = cv2.resize(text, small, interpolation=cv2.INTER_AREA)
     lines = [line for line in lines if not on_face(line)]
     return light, numpy.clip(busy, 0, 255).astype(numpy.uint8), written, lines
@@ -772,6 +817,46 @@ def _stands_still(before, picture, line: tuple[int, int, int, int]) -> bool:
     return float(numpy.abs(new - old)[letters].mean()) < 0.2 * (float(new[letters].std()) + 5)
 
 
+@lru_cache(maxsize=4)
+def _one_picture(key: tuple, rate: str, frame: int):
+    import cv2
+    import numpy
+
+    path, info = key[0], media_info(key[0])
+    if info["hdr"]:
+        raise MediaError(color.NO_HDR)
+    start = max(0.0, float((frame + Fraction(1, 4)) / Fraction(rate)))
+    command = [ffmpeg_path(), "-v", "error", "-nostdin", "-ss", f"{start:.6f}", "-i", path]
+    wide = f"scale='min(640,iw)':-2:in_color_matrix={info['matrix']}:out_range=pc"
+    command += ["-frames:v", "1", "-vf", f"{wide},format=bgr24", "-c:v", "png", "-f", "image2pipe"]
+    data = subprocess.run([*command, "-"], capture_output=True).stdout
+    picture = cv2.imdecode(numpy.frombuffer(data, numpy.uint8), 1) if data else None
+    if picture is None:
+        raise MediaError("Relent could not read a picture of this video.")
+    return picture[:, :, ::-1].copy()
+
+
+def one_picture(video_path: str, frame: int, rate: str):
+    """One small RGB picture of the video, with the right colors."""
+    return _one_picture((video_path, os.stat(video_path).st_mtime_ns), rate, frame)
+
+
+def not_seen(timeline: dict, known: dict[int, dict]) -> list[list[int]]:
+    """The pictures that look_at_pieces has to read for this edit: [[first frame, last frame], ...]."""
+    every = max(1, round(Fraction(timeline["rate"]) / 3))
+    missing: list[list[int]] = []
+    for clip in timeline["clips"]:
+        first = -(-clip["in"] // every)
+        for number in range(first * every, max(clip["out"], first * every + 1), every):
+            if number in known:
+                continue
+            if missing and missing[-1][1] == number - every:
+                missing[-1][1] = number
+            else:
+                missing.append([number, number])
+    return missing
+
+
 def look_at_pieces(
     video_path: str, timeline: dict, known: dict | None = None, report=None
 ) -> dict[int, dict]:
@@ -787,16 +872,7 @@ def look_at_pieces(
     rate = Fraction(timeline["rate"])
     every = max(1, round(rate / 3))
     found = known if known is not None else {}
-    missing: list[list[int]] = []
-    for clip in timeline["clips"]:
-        first = -(-clip["in"] // every)
-        for number in range(first * every, max(clip["out"], first * every + 1), every):
-            if number in found:
-                continue
-            if missing and missing[-1][1] == number - every:
-                missing[-1][1] = number
-            else:
-                missing.append([number, number])
+    missing = not_seen(timeline, found)
     if not missing:
         return found
     info = media_info(video_path)
@@ -804,6 +880,9 @@ def look_at_pieces(
     part = min(1, LOOK_WIDTH / max(width, height))
     size = tuple(max(2, round(side * part / 2) * 2) for side in (width, height))
     view = f"select='not(mod(n,{every}))',scale={size[0]}:{size[1]}"
+
+    # FFmpeg reads an HD video that does not name its colors a little wrong. See _color_facts.
+    wrong = info["matrix"] == "bt709" and not info["told"]
 
     def study(_, pair) -> tuple:
         before, picture = pair
@@ -814,7 +893,7 @@ def look_at_pieces(
         far = [face for face in every_face if face[3] - face[1] < least]
         *maps, lines = _maps(picture, here)
         still = [line for line in lines if _stands_still(before, picture, line)]
-        return here, far, doubtful, (*maps, still)
+        return here, far, doubtful, (*maps, still), color.measure(picture, here, wrong)
 
     unsure: dict[int, list] = {}
     total, done = sum((last - first) // every + 1 for first, last in missing), 0
@@ -822,7 +901,9 @@ def look_at_pieces(
         start = max(0.0, float((first - Fraction(1, 4)) / rate))
         tiny: list = []
         pictures = _pictures(video_path, start, rate, last - first + 1, view, size, tiny)
-        for index, (here, far, doubtful, maps) in enumerate(_each(_with_last(pictures), study)):
+        for index, (here, far, doubtful, maps, seen) in enumerate(
+            _each(_with_last(pictures), study)
+        ):
             if report and done % 15 == 0:
                 report("Finding a place for the captions", 0.05 + 0.3 * done / total)
             done += 1
@@ -845,6 +926,7 @@ def look_at_pieces(
                 "text": text,
                 "cut": -1,
                 "camera": -1,
+                **seen,
             }
         for edge in _shot_edges(tiny, rate)[1:]:
             after = first + -(-edge // every) * every

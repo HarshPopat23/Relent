@@ -292,9 +292,12 @@ Changes: the weights were converted to ONNX and stored as 16-bit numbers.
 ---
 
 english_words.txt.gz: English words from SCOWL (http://wordlist.aspell.net/, by way of the npm package
-wordlist-english 1.2.1), first and last names from the 1990 census of the United States (public domain),
-and some words added for Relent. All in small letters, one in each line.
-SHA-256: fd2e08e3ac14ebf72d88f14376717f388a7e1245729bad8460e0d877bc2facad
+wordlist-english 1.2.1, and the en_US Hunspell dictionary made from SCOWL, npm package dictionary-en 4.0.0),
+first and last names from the 1990 census of the United States (public domain), names of countries and of
+cities with more than 300,000 people from GeoNames (https://www.geonames.org/, Creative Commons Attribution
+4.0, https://creativecommons.org/licenses/by/4.0/, only the names were taken), and some words added for
+Relent. All in small letters without accents, one in each line.
+SHA-256: 4ec09399718066d084112fefd69308a63408d2acd25bf9a26dbb49bc0450a3f6
 
 The collective work is Copyright 2000-2016 by Kevin Atkinson as well
 as any of the copyrights mentioned below:

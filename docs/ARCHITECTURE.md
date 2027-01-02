@@ -125,6 +125,7 @@ A request such as "remove pauses and ums" needs no LLM. Pauses of 0.7 seconds or
 2. `frontend/src/timelineMath.js` holds pure frame/time/zoom/trim/playback math tested with `node --test`.
 3. `Viewer.jsx` previews `"Your edit"` directly from the source video using `requestVideoFrameCallback` (falling back to `requestAnimationFrame`), jumping seamlessly across cuts including out-of-order pieces.
 4. `POST /api/projects/{id}/render` runs `render_timeline()` on the saved timeline and records the revision that produced each finished file.
+5. Color (`core/color.py`): `vision.look_at_pieces` also measures each picture (small colors, lightness, skin of the found face). `study()` groups the shots by camera and decides what to repair, `plan()` adds the look, checks skin and details again and makes the look softer where needed. Each camera becomes one table of 33³ colors. FFmpeg uses it with `lut3d` after crop and zoom and before the captions, and `frontend/src/color.js` uses the same table with WebGL2 in the player.
 
 ### H. Vision Analysis & Smart Vertical Crop (`core/vision.py`)
 1. `POST /api/projects/{id}/look` runs shot detection and YuNet local face detection (always local). Optional shot descriptions require a vision-capable LLM and explicit user permission when `LLM_BASE_URL` is not local.

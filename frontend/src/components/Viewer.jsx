@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { isStyled } from '../captionPlan';
+import { hasColor } from '../color';
 import CaptionLayer from './CaptionLayer';
+import ColorLayer from './ColorLayer';
 import Timeline from './Timeline';
 import ZoomVideo from './ZoomVideo';
 import {
@@ -32,6 +34,7 @@ export default function Viewer({
   timeline,
   proposal,
   captionPlan,
+  colorPlan,
   isTrial,
   time,
   onTime,
@@ -53,6 +56,7 @@ export default function Viewer({
   const [picture, setPicture] = useState({ width: 0, height: 0 });
   const [cropDrag, setCropDrag] = useState(null);
   const [failedUrl, setFailedUrl] = useState(null);
+  const colored = useRef(null);
   const activePieceRef = useRef(0);
   const editFrameRef = useRef(editFrame);
   editFrameRef.current = editFrame;
@@ -177,9 +181,10 @@ export default function Viewer({
   const currentCaption = showCaptions && !(styled && captionPlan)
     ? segments.find((line) => time >= line.start && time <= line.end)?.text || ''
     : '';
-  const showOverlayHint = Boolean(!showRendered && (timeline?.captions || shape !== 'source' || timeline?.zooms?.length));
-  // The whole video stays as it is. Only "Your edit" zooms.
-  const zooming = Boolean(previewEdit && timeline.zooms?.length);
+  // The whole video stays as it is. Only "Your edit" zooms and has colors.
+  const coloring = Boolean(previewEdit && hasColor(timeline));
+  const zooming = Boolean(previewEdit && timeline.zooms?.length) || coloring;
+  const showOverlayHint = Boolean(!showRendered && (timeline?.captions || shape !== 'source' || timeline?.zooms?.length || coloring));
 
   return (
     <section className="viewer" aria-label="Video">
@@ -201,6 +206,7 @@ export default function Viewer({
             <p className="hint switch-hint">
               {styled && !captionPlan && 'Finding a place for the words. Until then you see simple captions.'}
               {!styled && timeline.zooms?.length > 0 && !captionPlan && (isTrial ? 'You see the zooms after you press Apply.' : 'Getting the zooms ready.')}
+              {coloring && !colorPlan?.ready && (isTrial ? 'You see the colors after you press Apply. ' : 'Getting the colors ready. ')}
               {(captionPlan || !(styled || timeline.zooms?.length)) && 'Preview. The finished video can look slightly different.'}
             </p>
           )}
@@ -229,6 +235,7 @@ export default function Viewer({
             onError={() => setFailedUrl(videoUrl)}
           />
         ) : !showRendered && <p className="empty">There is no picture for this source. The transcript and notes still work.</p>}
+        {coloring && colorPlan && <ColorLayer video={video} canvas={colored} timeline={timeline} plan={colorPlan} />}
         {!showRendered && crop && (
           <svg className="crop-overlay" viewBox={`0 0 ${picture.width} ${picture.height}`} preserveAspectRatio="xMidYMid meet" width="100%" height="100%" aria-hidden="true">
             <path
@@ -241,6 +248,7 @@ export default function Viewer({
         {zooming && (
           <ZoomVideo
             video={video}
+            also={colored}
             timeline={timeline}
             plan={captionPlan?.moves ? captionPlan : NO_MOVES}
             picture={picture}

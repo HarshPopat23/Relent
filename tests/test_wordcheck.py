@@ -1,7 +1,10 @@
 """Words that the speech model probably wrote wrong: finding them, and hearing them again."""
 
+import shutil
 import subprocess
+import sys
 import time
+import wave
 
 import pytest
 from starlette.testclient import TestClient
@@ -41,7 +44,9 @@ def test_only_words_that_do_not_exist_are_strange():
 
 def test_a_video_in_another_language_has_no_list():
     assert (
-        wordcheck.strange(_lines(" ".join(f"xqzk{'abcdefghij'[n % 10] * 3}w" for n in range(40))))
+        wordcheck.strange(
+            _lines(" ".join(f"xqzk{'abcdefghij'[n % 10] * (1 + n // 10)}w" for n in range(40)))
+        )
         == []
     )
 
@@ -103,16 +108,17 @@ def test_a_wrong_word_is_heard_again_and_corrected(client, monkeypatch):
 
     def hear(path, second):
         asked.append(second)
-        return (
-            " ".join(TEXTS).replace("Morganen", "Morgan in").replace("unbefriended", "unfriended")
-        )
+        heard = " ".join(TEXTS).replace("Morganen", "Morgan in")
+        # Both places are in one piece of sound, so these words are heard twice.
+        return f"{heard.replace('unbefriended', 'unfriended')} " * 2
 
     monkeypatch.setattr(wordcheck, "_hear", hear)
+    monkeypatch.setattr(wordcheck, "_have_second_model", lambda: True)
     words = client.get(f"{client.url}/word-check").json()["words"]
     assert [word["was"] for word in words] == ["Dinkowsky", "Morganen?", "unbefriended"]
     job = _job(client, {"words": words[1:], "second": True})
     assert job["status"] == "done", job
-    assert asked == [True, True]
+    assert asked == [True]
     found = job["result"]["words"]
     assert [(word["result"], word["text"]) for word in found] == [
         ("other", "Morgan in?"),
@@ -136,6 +142,7 @@ def test_a_model_that_cannot_be_loaded_says_so(client, monkeypatch):
         raise OSError("no internet")
 
     monkeypatch.setattr("onnx_asr.load_model", fails)
+    monkeypatch.setattr(wordcheck, "_have_second_model", lambda: True)
     words = client.get(f"{client.url}/word-check").json()["words"]
     job = _job(client, {"words": words, "second": True})
     assert job["status"] == "failed"
@@ -148,3 +155,56 @@ def test_bad_requests_are_refused(client):
     assert client.post(url, json={"words": [{"line": 0}]}).status_code == 400
     old = {"line": 0, "word": 0, "was": "What"}
     assert client.post(url, json={"words": [old]}).status_code == 409
+
+
+def test_right_words_are_not_in_the_list():
+    words = (
+        "can't Obama Atlantic pushback NPR Sacramento matin\u00e9e matinee O'Connell's OCD ADHD "
+    )
+    words += "o'clock Spock pinky Da y'all McDonald success\u2026this Vadodara Conan U.S."
+    assert [word for word in words.split() if not wordcheck.is_known(word)] == []
+    wrong = "unbefriended Morganen Shikstetmihai Hayter Eb"
+    assert [word for word in wrong.split() if wordcheck.is_known(word)] == []
+
+
+def test_several_places_are_heard_in_one_piece_of_sound(grey_video, monkeypatch):
+    lines = _lines("we saw Tracy Morganen and then he unbefriended all of us")
+    sizes = []
+
+    def hear(path, second):
+        with wave.open(path) as file:
+            sizes.append(round(file.getnframes() / file.getframerate(), 1))
+        return "we saw Tracy Morgan and then he unfriended all of us " * 2
+
+    monkeypatch.setattr(wordcheck, "_hear", hear)
+    monkeypatch.setattr(wordcheck, "_have_second_model", lambda: True)
+    found = wordcheck.strange(lines)
+    answers = wordcheck.listen(grey_video, lines, found, "", True, lambda *_: None)
+    assert [one["text"] for one in answers] == ["Morgan", "unfriended"]
+    # Two parts of 6 seconds and a silence after each, not twice 30 seconds of work.
+    assert len(sizes) == 1 and 12 < sizes[0] < 14
+
+
+def test_a_download_that_breaks_goes_on_and_shows_how_far_it_is(tmp_path, monkeypatch):
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    code = f"""import pathlib, sys
+file = pathlib.Path({str(blobs / "model")!r})
+file.write_bytes((file.read_bytes() if file.exists() else b"") + bytes(400))
+sys.exit(0 if file.stat().st_size >= 1200 else "ReadError")"""
+    monkeypatch.setattr(wordcheck, "_download_folder", lambda: tmp_path)
+    monkeypatch.setattr(wordcheck, "_download_command", lambda: [sys.executable, "-c", code])
+    monkeypatch.setattr(wordcheck, "SECOND_BYTES", 1200)
+    monkeypatch.setattr(wordcheck.time, "sleep", lambda _: None)
+    said = []
+    wordcheck._fetch(lambda text, _: said.append(text))
+    assert (blobs / "model").stat().st_size == 1200
+    assert "Downloading" in said[0] and "try 3" in said[-1]
+
+
+def test_a_full_disk_is_named_before_the_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(wordcheck, "_download_folder", lambda: tmp_path / "models")
+    usage = shutil.disk_usage(tmp_path)._replace(free=500_000_000)
+    monkeypatch.setattr(wordcheck.shutil, "disk_usage", lambda _: usage)
+    with pytest.raises(ValueError, match="only 0.5 GB"):
+        wordcheck._fetch(lambda *_: None)

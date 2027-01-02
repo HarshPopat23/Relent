@@ -41,6 +41,7 @@ dependencies = [
     "yt-dlp[default]>=2026.1.1",
     "static-ffmpeg>=2.5",
     "onnx-asr[cpu,hub]>=0.13.0,<0.14",
+    "huggingface-hub>=0.30",
     "onnxruntime>=1.18.1",
     "openai>=2.0.0",
     "sqlite-vec>=0.1.9,<0.2",

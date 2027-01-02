@@ -11,13 +11,17 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from core import poster, vision
+from core import color, poster, vision
 from core.video_clipper import plan_all
 
 # A higher number makes all plans new, for example after a change in core/captions.py.
 VERSION = 6
 # The same for what the pictures show. To read them again takes the longest.
-LOOKS_VERSION = 5
+LOOKS_VERSION = 6
+COLOR_VERSION = 1
+_STUDIED: dict[str, list] = {}
+# What core/color.py measured of each picture.
+COLORS = ("colors", "tones", "skin")
 
 
 def needed(timeline: dict) -> bool:
@@ -101,6 +105,7 @@ def read_looks(folder: Path, video_path: str, rate: str) -> dict[int, dict]:
                 name: (iter(data[f"{name}_counts"].tolist()), iter(data[name].tolist()))
                 for name in ("far", "lines")
             }
+            colors = {name: data[name] for name in COLORS}
             for number, (frame, count) in enumerate(rows):
                 here = [tuple(face) for face in faces[first : first + count]]
                 found[frame] = {
@@ -110,6 +115,7 @@ def read_looks(folder: Path, video_path: str, rate: str) -> dict[int, dict]:
                     "text": text[number],
                     "cut": cuts[number],
                     "camera": cameras[number],
+                    **{name: values[number] for name, values in colors.items()},
                 }
                 for name, (counts, boxes) in more.items():
                     found[frame][name] = [tuple(next(boxes)) for _ in range(next(counts))]
@@ -147,6 +153,7 @@ def write_looks(folder: Path, video_path: str, rate: str, looks: dict[int, dict]
         light=numpy.stack([looks[frame]["light"] for frame in frames]),
         busy=numpy.stack([looks[frame]["busy"] for frame in frames]),
         text=numpy.stack([looks[frame]["text"] for frame in frames]),
+        **{name: numpy.stack([looks[frame][name] for frame in frames]) for name in COLORS},
     )
     os.replace(new, folder / "looks.npz")
 
@@ -162,6 +169,103 @@ def crops_of(folder: Path, video_path: str, timeline: dict, report=None) -> list
     crops = vision.follow_faces(video_path, timeline, report)
     _write(folder / "crops.json", {"key": key, "crops": crops})
     return crops
+
+
+def _color_key(video_path: str, timeline: dict) -> str:
+    pieces = [
+        [clip["in"], clip["out"], color.settings_of(timeline, clip)] for clip in timeline["clips"]
+    ]
+    return _key(_video(video_path), timeline["rate"], pieces, version=COLOR_VERSION)
+
+
+def saved_colors(folder: Path, video_path: str, timeline: dict) -> list | None:
+    """The colors of exactly this edit, or None when they are not there yet."""
+    known = _read(folder / "colors.json", _color_key(video_path, timeline))
+    return known and known["colors"]
+
+
+def studied(folder: Path, video_path: str, timeline: dict, report=None, wait=True) -> list | None:
+    """What color.study found in this edit. None when the pictures are not read yet and wait is False.
+
+    The answer stays in memory, because the window of /color asks again for every move of a slider.
+    """
+    pieces = [[clip["in"], clip["out"]] for clip in timeline["clips"]]
+    key = _key(_video(video_path), timeline["rate"], pieces, version=COLOR_VERSION)
+    if key not in _STUDIED:
+        with open_looks(folder, video_path, timeline["rate"]) as looks:
+            if not wait and vision.not_seen(timeline, looks):
+                return None
+            vision.look_at_pieces(video_path, timeline, looks, report)
+            found = color.study(timeline, looks)
+        while len(_STUDIED) >= 4:
+            _STUDIED.pop(next(iter(_STUDIED)), None)
+        _STUDIED[key] = found
+    return _STUDIED[key]
+
+
+def colors_of(folder: Path, video_path: str, timeline: dict, report=None, wait=True) -> list | None:
+    """The colors of each camera of this edit, see color.plan. None without color."""
+    if not color.used(timeline):
+        return None
+    known = saved_colors(folder, video_path, timeline)
+    if known is None:
+        cameras = studied(folder, video_path, timeline, report, wait)
+        if cameras is None:
+            return None
+        known = color.plan(timeline, cameras)
+        key = _color_key(video_path, timeline)
+        _write(folder / "colors.json", {"key": key, "colors": known})
+    return known
+
+
+def color_options(
+    folder: Path, video_path: str, timeline: dict, at: int, settings: dict
+) -> dict | None:
+    """One picture of the edit, as it is and in every look. None when the pictures are not read yet.
+
+    at: the frame of the finished edit. settings: strength, warmth and light.
+    """
+    import base64
+
+    import cv2
+
+    cameras = studied(folder, video_path, timeline, wait=False)
+    if cameras is None:
+        return None
+    source, piece = timeline["clips"][0]["in"], timeline["clips"][0]
+    for clip in timeline["clips"]:
+        piece = clip
+        source = min(clip["in"] + at, clip["out"] - 1)
+        if at < clip["out"] - clip["in"]:
+            break
+        at -= clip["out"] - clip["in"]
+    near = min(
+        cameras,
+        key=lambda one: min(max(a - source, source - b + 1, 0) for a, b in one["spans"]),
+        default=None,
+    )
+    picture = vision.one_picture(video_path, source, timeline["rate"])
+
+    def as_text(pixels) -> str:
+        done, data = cv2.imencode(".jpg", pixels[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 86])
+        return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+
+    looks = []
+    for look in color.LOOKS if near else ():
+        # "clean" only repairs, and it does that completely.
+        strength = 100 if look == "clean" else settings["strength"]
+        one = color.settle(near, {"look": look, **settings, "strength": strength})
+        # The user sees when Relent made a look softer to keep the skin natural.
+        softer = look != "clean" and one["amount"] < 0.8 * settings["strength"] / 100
+        shown = picture if color.nothing(one) else color.apply(picture, color.table(one))
+        looks.append({"look": look, "picture": as_text(shown), "softer": softer})
+    return {
+        "before": as_text(picture),
+        "looks": looks,
+        "clip": piece["id"],
+        "cameras": [{"why": one["fix"]["why"]} for one in cameras],
+        "why": near["fix"]["why"] if near else [],
+    }
 
 
 def speakers_of(folder: Path, video_path: str, timeline: dict, looks: dict, report=None) -> list:

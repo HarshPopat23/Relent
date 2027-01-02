@@ -5,7 +5,7 @@ from fractions import Fraction
 from functools import lru_cache, partial
 
 from core import captions as big_small
-from core import poster, spotlight, vision, zoom
+from core import color, poster, spotlight, vision, zoom
 from core.timeline import CAPTION_COLORS, output_captions, output_words, split_caption
 from utils.ffmpeg import (
     MediaError,
@@ -516,15 +516,23 @@ def render_timeline(
     output_name: str | None = None,
     report=None,
     plan: dict | None = None,
+    colors: list[dict] | None = None,
 ) -> str:
     """Render an edit exactly as it is: no padding, no merging, in the order it has.
 
     lines: the transcript, needed for captions. crops: for each piece, the result of vision.follow_faces.
     plan: words, size and moves, when they are known already, see core/caption_plan.py.
+    colors: the same for the colors, see color.plan.
     """
     if not video_path or not os.path.exists(video_path):
         raise FileNotFoundError("The source video of this project is missing.")
     rate = Fraction(timeline["rate"])
+    if colors is None and color.used(timeline):
+        looks = vision.look_at_pieces(video_path, timeline, {}, report)
+        colors = color.plan(timeline, color.study(timeline, looks))
+    info = media_info(video_path) if colors else {}
+    if info.get("hdr"):
+        raise MediaError(color.NO_HDR)
     ranges, looks, files = [], [], []
     # Captions of the whole edit, because one line can go through several pieces.
     styled = timeline["captions"] and timeline.get("caption_style", "clean") != "clean"
@@ -542,6 +550,15 @@ def render_timeline(
     # Zoom first, before a vertical or square picture gets its final size. From a big video nothing is
     # lost then, and from a small one it is more than two times faster and looks the same.
     big = bool(moves)
+
+    def color_file(number: int) -> str:
+        if number not in tables:
+            tables[number] = f"{CLIP_DIR}/color_{uuid.uuid4().hex}.cube"
+            files.append(tables[number])
+            color.write_cube(color.table(colors[number]), tables[number])
+        return tables[number]
+
+    tables: dict[int, str] = {}
     try:
         for number, clip in enumerate(timeline["clips"]):
             # Start a quarter of a frame early, so rounding can never skip the first frame.
@@ -549,6 +566,9 @@ def render_timeline(
             ranges.append((start, start + float((clip["out"] - clip["in"]) / rate)))
             zooms = zoom.filters(moves, clip["in"], clip["out"])
             look = _crop(timeline["shape"], _crop_steps(timeline, crops, number), zooms, big)
+            if colors:
+                # Before the captions, so that those keep their own colors.
+                look += color.filters(colors, clip["in"], clip["out"], color_file, info)
             length = float((clip["out"] - clip["in"]) / rate)
             cues = [
                 {
@@ -563,8 +583,8 @@ def render_timeline(
                 path = os.path.join(CLIP_DIR, f"captions_{uuid.uuid4().hex}.ass")
                 here = words, position, position + length, *size, path
                 if timeline["caption_style"] == "spotlight":
-                    color = timeline.get("caption_color") or CAPTION_COLORS[0]
-                    written = spotlight.write(*here, color)
+                    chosen = timeline.get("caption_color") or CAPTION_COLORS[0]
+                    written = spotlight.write(*here, chosen)
                 elif timeline["caption_style"] in poster.LOOKS:
                     written = poster.write(*here)
                 else:

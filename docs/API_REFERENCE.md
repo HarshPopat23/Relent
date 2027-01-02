@@ -133,6 +133,14 @@ Body: `{"kind": "auto" | "punch" | "smooth" | "push" | "angle" | "pull", "streng
 
 Edits for zooms, in frames of the source video: `{"type": "zoom_add", "in": 100, "out": 160, "kind": "punch", "size": 1.18}`, `{"type": "zoom_edit", "zoom": 7, ...}`, `{"type": "zoom_remove", "zoom": 7}`, and `{"type": "zoom_all", "zooms": [...]}` for all of them at once. `size` is from 1.05 to 1.8. `who` is for a zoom on one person in a picture of several: the place from left (0) to right (1), or null for everybody. Two zooms cannot be at the same place.
 
+### `POST /api/projects/{id}/color-options`
+Body: `{"at": 0, "strength": 75, "warmth": 0, "light": 0}`. One picture of the edit, at frame `at` of the finished edit, in every look: `{"before": "data:image/jpeg...", "looks": [{"look", "picture", "softer"}], "clip": 2, "why": [...], "cameras": [{"why": [...]}]}`. `why` says what is wrong with a camera, `softer` that the look is weaker here to keep skin and details natural, and `clip` is the piece of this picture. The first time in an edit it starts a job and returns `{"job_id": "..."}`. Ask again when the job is done. The edit does not change.
+
+### `POST /api/projects/{id}/color-plan`
+The colors of the edit for the player: `{"plan": {"points": 33, "tables": [...], "cameras": [{"spans": [[first, end]], "table": 0}]}}`. `spans` are frames of the source video. A table is base64 of `points`³ colors with 3 bytes each, red first. `"table": null`: this camera stays as it is. `{"plan": null}`: the edit has no color. Like above, it can return a job first.
+
+Edits for color: `{"type": "color", "look": "clean" | "warm" | "cinema" | "bright" | "moody" | "mono" | null, "strength": 75, "warmth": 0, "light": 0}`, with `"clip"` for one piece. `strength` is from 0 to 100, `warmth` and `light` from -50 to 50. `null` takes the color away. HDR videos cannot have a color yet, and the files for other editors do not have the color.
+
 ### `GET /api/projects/{id}/export/captions.srt`
 Downloads UTF-8 SRT captions aligned to the saved timeline.
 

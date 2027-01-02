@@ -182,4 +182,23 @@ def media_info(path: str) -> dict:
         "channels": channels,
         "audio_rate": int(sound[1]) if sound else 0,
         "timecode": clock[1] if clock else "",
+        **_color_facts(details, width, height),
+    }
+
+
+def _color_facts(details: str, width: int, height: int) -> dict:
+    """How this video writes its colors: "matrix" for the numbers, "told" when the file says so.
+
+    Many downloads do not say it. Then players use bt709 for HD and bt601 for smaller pictures. FFmpeg
+    does not, so it must be told.
+    """
+    found = re.search(r"Video:[^\n]*?\b(?:yuv|gray|nv|p0|gbr|rgb|bgr)\w*\(([^)]*)\)", details)
+    facts = found[1] if found else ""
+    known = re.search(r"\b(bt709|smpte170m|bt470bg|bt2020n?c?)\b", facts)
+    name = known[1] if known else "bt709" if min(width, height) >= 720 else "smpte170m"
+    return {
+        "matrix": "bt2020" if "2020" in name else "bt709" if name == "bt709" else "smpte170m",
+        "told": bool(known),
+        "full": bool(re.search(r"\bpc\b", facts)),
+        "hdr": bool(re.search(r"smpte2084|arib-std-b67", facts)),
     }

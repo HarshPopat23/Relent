@@ -4,9 +4,9 @@ import { clock } from '../time';
 import { videoStyle, zoomAt } from '../zoom';
 import { cropBox, framesToSeconds, parseRate, plannedCenter } from '../timelineMath';
 
-/** Zooms the player while it plays, and gives it its own buttons: the ones of the browser would get
+/** Zooms the player while it plays (and the colored picture over it, "also"), and gives it its own buttons: the ones of the browser would get
  * bigger with the picture. It draws nothing else, so the picture stays the real video. */
-export default function ZoomVideo({ video, timeline, plan, picture, center, editFrame, total }) {
+export default function ZoomVideo({ video, also, timeline, plan, picture, center, editFrame, total }) {
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
 
@@ -21,7 +21,9 @@ export default function ZoomVideo({ video, timeline, plan, picture, center, edit
       const middle = timeline.crop_x ?? center ?? plannedCenter(timeline, plan.crops, frame) ?? 0.5;
       const crop = cropBox(timeline.shape, middle, picture.width, picture.height);
       const size = { width: element.clientWidth, height: element.clientHeight };
-      Object.assign(element.style, videoStyle(zoomAt(plan.moves, frame), size, picture, crop));
+      const style = videoStyle(zoomAt(plan.moves, frame), size, picture, crop);
+      Object.assign(element.style, style);
+      if (also?.current) Object.assign(also.current.style, style);
       timer = element.paused ? null : requestAnimationFrame(look);
     };
     const again = () => {
@@ -46,7 +48,7 @@ export default function ZoomVideo({ video, timeline, plan, picture, center, edit
       element.removeEventListener('click', click);
       Object.assign(element.style, videoStyle(null, {}, {}, null));
     };
-  }, [video, timeline, plan, picture, center]);
+  }, [video, also, timeline, plan, picture, center]);
 
   const toggle = () => {
     const element = video.current;

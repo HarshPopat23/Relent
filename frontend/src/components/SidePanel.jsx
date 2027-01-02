@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Download, Send } from 'lucide-react';
 import CaptionDialog from './CaptionDialog';
+import ColorDialog from './ColorDialog';
 import ExportDialog from './ExportDialog';
 import FindBox from './FindBox';
 import Markdown from './Markdown';
@@ -254,16 +255,19 @@ function NotesTab({ result, onLook, lookBusy, lookJob, onSeek }) {
 const EXAMPLES = [
   '/caption',
   '/zoom',
+  '/color',
   'Cut the part about ...',
   'Keep only the opening and the ending',
   'Remove pauses and ums',
   'Zoom when he says ...',
+  'Make it warmer',
   'Add captions',
   'Make it vertical',
 ];
 
 const CAPTION_COMMAND = /^\/captions?$/i;
 const ZOOM_COMMAND = /^\/zooms?$/i;
+const COLOR_COMMAND = /^\/colou?rs?$/i;
 
 function EditTab({
   busy,
@@ -292,11 +296,13 @@ function EditTab({
   editFrame,
   onSetCaptions,
   onSetZooms,
+  onSetColor,
   onUndo,
 }) {
   const [request, setRequest] = useState('');
   const [captionsOpen, setCaptionsOpen] = useState(false);
   const [zoomsOpen, setZoomsOpen] = useState(false);
+  const [colorOpen, setColorOpen] = useState(false);
   const [note, setNote] = useState('');
   // The message belongs to one state of the edit. After any other change its Undo would undo that.
   const [noteFor, setNoteFor] = useState(null);
@@ -314,6 +320,10 @@ function EditTab({
       setRequest('');
       setNote('');
       setZoomsOpen(true);
+    } else if (hasTimeline && COLOR_COMMAND.test(text.trim())) {
+      setRequest('');
+      setNote('');
+      setColorOpen(true);
     } else setRequest(text);
   };
   const submit = (event) => {
@@ -321,7 +331,7 @@ function EditTab({
     const text = request.trim();
     if (!text || busy) return;
     if (text.startsWith('/')) {
-      setNote(`Relent does not know ${text.split(/\s/)[0]}. You can use /caption and /zoom.`);
+      setNote(`Relent does not know ${text.split(/\s/)[0]}. You can use /caption, /zoom and /color.`);
       setNoteFor(null);
       return;
     }
@@ -333,6 +343,14 @@ function EditTab({
     const saved = await onSetCaptions(settings);
     if (!saved) return;
     setNote(settings.captions ? `Captions: ${label}, on the whole edit. Choose "Make video" in the Clip tab to get it.` : 'Captions are off.');
+    setNoteFor(saved.revision);
+  };
+
+  const applyColor = async (settings, label) => {
+    const saved = await onSetColor(settings);
+    if (!saved) return;
+    const where = settings.clip === undefined ? 'the whole edit' : 'this piece';
+    setNote(settings.look ? `Color: ${label}, on ${where}. Play “Your edit” to see it.` : `There is no color on ${where} now.`);
     setNoteFor(saved.revision);
   };
 
@@ -381,9 +399,9 @@ function EditTab({
           maxLength={500}
           value={request}
           onChange={(event) => type(event.target.value)}
-          placeholder="Describe an edit, or write /caption or /zoom"
+          placeholder="Describe an edit, or write /caption, /zoom or /color"
         />
-        <p className="hint">Relent can cut, bring back, keep and reorder parts, remove pauses and ums, add captions and zooms, and change the shape.</p>
+        <p className="hint">Relent can cut, bring back, keep and reorder parts, remove pauses and ums, add captions, zooms and color, and change the shape.</p>
         <button className="button" disabled={!request.trim() || busy || !hasTimeline}>
           {busy ? 'Planning edits' : 'Suggest edits'}
         </button>
@@ -415,6 +433,15 @@ function EditTab({
             <button type="button" className="button quiet tl-btn" onClick={() => { setNote(''); onUndo(); }}>Undo</button>
           )}
         </div>
+      )}
+      {colorOpen && (
+        <ColorDialog
+          projectId={projectId}
+          timeline={timeline}
+          at={editFrame}
+          onApply={applyColor}
+          onClose={() => { setColorOpen(false); inputRef.current?.focus(); }}
+        />
       )}
       {zoomsOpen && (
         <ZoomDialog

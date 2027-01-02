@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- "Words to check" shows far fewer right words. Places, famous names, short names such as NPR and words such as "can't" or "matinée" are known now, and the same word at several places is one question.
+- The second speech model hears two places at once, so it needs about half the work.
+- In the styles "Signature", "Magazine", "Marker" and "Script" one camera has only white or only dark letters, never both. Words do not stand on a very large title any more, such as the name of a series.
 - In "Signature", "Magazine", "Marker" and "Script" the words have one size in the whole video. A long word makes only itself smaller, not the words beside it, and no word is smaller than about 6% of the short side.
 - In the same styles phrases end at better places: not after "so much", "two", "a complicated" or "like an".
 - In a wide picture the words of these styles may also stand beside a big face. After a camera change they stay at the same height when they can.
@@ -23,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A zoomed picture is a little sharper, and zooms in vertical videos take about half as long to make.
 
 ### Fixed
+- The download of the second speech model shows how far it is, goes on by itself after a break, and says it first when the disk is too full.
 - The back of a jacket or a hand does not count as a face any more, so captions do not jump away from it. A pattern on a shirt and a microphone do not count as text.
 - A vertical video stands still when the same person only moves. Before, it jumped in dark pictures, and zooms ended there.
 - Shirts and hands do not count as titles any more, so zooms are not small because of them.
@@ -36,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Your edit" opens on the first picture of the edit, not on the start of the whole video, which was often black.
 
 ### Added
+- Color: `/color` in the Edit tab shows your own video in six looks: Clean, Warm, Cinema, Bright, Moody, and Black and white. You choose how strong, warmer or cooler, lighter or darker, on the whole video or on one piece, with Undo.
+- Before a look, Relent repairs each camera: too dark or too bright, too yellow, blue or green, grey and flat. What is good already stays as it is. A camera that comes back always gets the same colors, and skin gets a similar color in all cameras.
+- Skin stays natural. Relent measures it again after the look, and makes the look softer for a camera where skin or details would suffer. It never makes a person lighter or darker to match somebody else.
+- Color in the chat: "make it warmer", "cinema look", "it is too dark", "black and white", "remove the color".
+- The player shows the colors in "Your edit" with the same tables as the finished video. Captions are drawn after the color, so they keep their own.
+- `scripts/color_test.py` makes test videos in every look from one of your projects, and measures skin and flicker.
 - "Words to check" above the transcript: Relent finds words of the edit that do not exist, for example "Morganen", and hears them again in a few seconds of sound. You take the better word with one click. A second speech model (Whisper large-v3-turbo) can be asked too. It is free and runs on your computer.
 - Caption style "Marker": written by hand with a thick marker, with a large yellow word and a line under the last one.
 - Caption style "Script": round letters that hold each other, like a sign above a shop.

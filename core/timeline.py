@@ -21,6 +21,8 @@ ZOOM_KINDS = ("punch", "smooth", "push", "angle", "pull")
 ZOOM_SIZES = {"punch": 1.25, "smooth": 1.25, "push": 1.18, "angle": 1.25, "pull": 1.3}
 SMALLEST_ZOOM, BIGGEST_ZOOM = 1.05, 1.8
 MAX_ZOOMS = 400
+# How the picture looks, see core/color.py. "clean" only repairs what is wrong.
+COLOR_LOOKS = ("clean", "warm", "cinema", "bright", "moody", "mono")
 MIN_CLIP_SECONDS = 0.4
 MAX_PARTS = 5000
 
@@ -71,8 +73,9 @@ def _whole(value, name: str) -> int:
     return value
 
 
-def _new_clip(timeline: dict, start: int, end: int) -> dict:
-    clip = {"id": timeline["next_id"], "in": start, "out": end}
+def _new_clip(timeline: dict, start: int, end: int, like: dict | None = None) -> dict:
+    """like: the piece that this one comes from. It keeps the color of that piece."""
+    clip = {**(like or {}), "id": timeline["next_id"], "in": start, "out": end}
     timeline["next_id"] += 1
     return clip
 
@@ -100,7 +103,7 @@ def _split(timeline: dict, op: dict) -> None:
     shortest = _shortest(timeline)
     if at - clip["in"] < shortest or clip["out"] - at < shortest:
         raise EditError("Move the playhead further from the edge of the piece to split it.")
-    timeline["clips"].insert(index + 1, _new_clip(timeline, at, clip["out"]))
+    timeline["clips"].insert(index + 1, _new_clip(timeline, at, clip["out"], clip))
     clip["out"] = at
 
 
@@ -129,7 +132,7 @@ def _remove(timeline: dict, op: dict) -> None:
             if number == 0:
                 kept.append({**clip, "in": first, "out": last})
             else:
-                kept.append(_new_clip(timeline, first, last))
+                kept.append(_new_clip(timeline, first, last, clip))
     timeline["clips"] = kept
 
 
@@ -267,6 +270,32 @@ def _zoom_all(timeline: dict, op: dict) -> None:
     timeline["next_id"] += len(zooms)
 
 
+def _color(timeline: dict, op: dict) -> None:
+    """The color of the whole edit, or of one piece ("clip"). "look" None takes the color away."""
+    look = op.get("look")
+    if look is None:
+        color = None
+    elif look not in COLOR_LOOKS:
+        raise EditError("Relent does not have that color look.")
+    else:
+        color = {"look": look}
+        for name, usual, least, most in (
+            ("strength", 75, 0, 100),
+            ("warmth", 0, -50, 50),
+            ("light", 0, -50, 50),
+        ):
+            value = op.get(name, usual)
+            if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= most:
+                raise EditError(f"The {name} must be a whole number from {least} to {most}.")
+            color[name] = value
+    if op.get("clip") is None:
+        for clip in timeline["clips"]:
+            clip.pop("color", None)
+        timeline["color"] = color
+    else:
+        timeline["clips"][_find(timeline, op["clip"])]["color"] = color
+
+
 def _keep_only(timeline: dict, op: dict) -> None:
     timeline["clips"] = []
     for part in op.get("parts") or []:
@@ -287,6 +316,7 @@ OPS = {
     "zoom_edit": _zoom_edit,
     "zoom_remove": _zoom_remove,
     "zoom_all": _zoom_all,
+    "color": _color,
 }
 
 

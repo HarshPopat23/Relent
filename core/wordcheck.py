@@ -7,7 +7,12 @@ second model that is asked about every word would also "correct" many right ones
 
 import gzip
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
+import time
+import unicodedata
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
@@ -18,12 +23,23 @@ from utils.ffmpeg import run_ffmpeg
 WORD_FILE = Path(__file__).with_name("english_words.txt.gz")
 # MIT license. About 1 GB, downloaded once, and only when the user asks for it.
 SECOND_MODEL = "onnx-community/whisper-large-v3-turbo"
+SECOND_FILES = ("config.json", "vocab.json", "added_tokens.json")
+SECOND_FILES += ("onnx/encoder_model_int8.onnx", "onnx/decoder_model_merged_int8.onnx")
+SECOND_BYTES = 1_040_000_000
+# A download that gets nothing for so many seconds is started again. It goes on where it stopped.
+STUCK, TRIES = 60.0, 6
+# The second model always works through 30 seconds, also when there are only 12. So several places go
+# in one piece of sound, with a short silence between them.
+ROOM, GAP = 29.0, 0.6
 # More strange words than this are not mistakes but another subject, or another language.
 MAX_WORDS = 25
 # The seconds before and after the word that are heard again. The second model likes more of them.
 AROUND, AROUND_SECOND = 3.5, 6.0
 # How much the letters of the new words must be like the old one.
 ALIKE = 0.6
+# "NPR", "ADHD": nobody can say from the letters whether these are right. "O'Connell", "McDonald": names.
+_SHORT_NAME = re.compile(r"^\W*[A-Z](?:[.&]?[A-Z]){1,4}(?:'?s)?\W*$")
+_IRISH = re.compile(r"^\W*(?:O['\u2019]|Mc|Mac)[A-Z][a-z]{2,}(?:['\u2019]s)?\W*$")
 
 
 @lru_cache(maxsize=1)
@@ -33,16 +49,22 @@ def _list() -> frozenset[str]:
 
 
 def _plain(word: str) -> str:
-    return re.sub(r"[^\w'&-]", "", word.replace("\u2019", "'")).lower().strip("'-")
+    # "matinée" is in the list without the accent.
+    letters = unicodedata.normalize("NFD", word.replace("\u2019", "'"))
+    letters = "".join(letter for letter in letters if not unicodedata.combining(letter))
+    return re.sub(r"[^\w'&-]", "", letters).lower().strip("'-")
 
 
 def is_known(word: str, also: frozenset[str] = frozenset()) -> bool:
     """True for an English word, a usual name, a number, or a word in also."""
-    if len(word.split()) > 1:
-        # A corrected word can have a space in it: "Morgan in".
-        return all(is_known(part, also) for part in word.split())
+    several = re.split(r"[\s\u2026/]+|\.{2,}|--+|\u2014", word)
+    if len(several) > 1:
+        # A corrected word can have a space in it: "Morgan in". And speech stops: "success...this".
+        return all(is_known(part, also) for part in several)
     plain = _plain(word)
     words = _list()
+    if _SHORT_NAME.match(word) or _IRISH.match(word):
+        return True
     if not re.search(r"[a-z]", plain) or re.search(r"\d", plain) or plain in words or plain in also:
         return True
     parts = [re.sub(r"(n't|'(s|d|ll|re|ve|m)?)$", "", part) for part in re.split(r"[-&]", plain)]
@@ -65,7 +87,7 @@ def strange(lines: list[dict], about: str = "", only: list[int] | None = None) -
         for place, word in enumerate(corrections.words_of(lines[number])):
             if not is_known(word, title):
                 found.append({"line": number, "word": place, "was": word})
-    return found if len(found) <= MAX_WORDS else []
+    return found if len({_plain(one["was"]) for one in found}) <= MAX_WORDS else []
 
 
 def compare(words: list[str], place: int, again: str, about: str = "") -> tuple[str, str | None]:
@@ -86,6 +108,87 @@ def compare(words: list[str], place: int, again: str, about: str = "") -> tuple[
             return "unsure", None
         return "other", " ".join(re.sub(r"^\W+|[^\w%]+$", "", word) for word in new[c:d])
     return "unsure", None
+
+
+def _have_second_model() -> bool:
+    try:
+        from huggingface_hub import snapshot_download
+
+        folder = Path(snapshot_download(SECOND_MODEL, local_files_only=True))
+    except Exception:
+        return False
+    return all(next(folder.rglob(Path(name).name), None) for name in SECOND_FILES)
+
+
+def _download_folder() -> Path:
+    from huggingface_hub import constants
+
+    return Path(constants.HF_HUB_CACHE) / f"models--{SECOND_MODEL.replace('/', '--')}"
+
+
+def _bytes_in(folder: Path) -> int:
+    total = 0
+    for file in folder.glob("blobs/*"):
+        try:
+            total += file.stat().st_size
+        except OSError:
+            # It got its final name in this moment.
+            pass
+    return total
+
+
+def _download_command() -> list[str]:
+    code = "import sys; from huggingface_hub import snapshot_download as get; "
+    code += "get(sys.argv[1], allow_patterns=sys.argv[2:])"
+    return [sys.executable, "-c", code, SECOND_MODEL, *SECOND_FILES]
+
+
+def _fetch(report) -> None:
+    """Download the second model, with progress. It goes on by itself after a break.
+
+    Another process does it, so that the user can stop it at any time.
+    """
+    folder, size = _download_folder(), f"{SECOND_BYTES / 1e6:.0f} MB"
+    there = next(path for path in (folder, *folder.parents) if path.exists())
+    missing = SECOND_BYTES - _bytes_in(folder)
+    if shutil.disk_usage(there).free < missing + 300_000_000:
+        raise ValueError(
+            f"The second speech model needs {missing / 1e9 + 0.3:.1f} GB on {there.anchor or there}, and "
+            f"there are only {shutil.disk_usage(there).free / 1e9:.1f} GB. Make room there, or write "
+            "HF_HOME=another folder in the .env file and start Relent again."
+        )
+    for turn in range(TRIES):
+        with tempfile.TemporaryFile() as log:
+            process = subprocess.Popen(_download_command(), stdout=log, stderr=log)
+            try:
+                before, moved = -1, time.monotonic()
+                while process.poll() is None:
+                    now = _bytes_in(folder)
+                    if now != before:
+                        before, moved = now, time.monotonic()
+                    elif time.monotonic() - moved > STUCK:
+                        break
+                    part = min(0.99, now / SECOND_BYTES)
+                    again = f" (try {turn + 1})" if turn else ""
+                    report(
+                        f"Downloading the second model, only once: {now / 1e6:.0f} of {size}{again}",
+                        0.05 + 0.85 * part,
+                    )
+                    time.sleep(0.5)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+            if process.returncode == 0:
+                return
+            log.seek(0)
+            last = log.read().decode("utf-8", "replace").strip().splitlines()[-1:]
+        time.sleep(min(10, 2 * turn))
+    print(f"Could not download the second speech model: {' '.join(last)[:300]}")
+    raise ValueError(
+        "The second speech model could not be downloaded. Is the internet working? What is there "
+        "already is kept, so try again later and it goes on from there."
+    )
 
 
 @lru_cache(maxsize=1)
@@ -111,6 +214,33 @@ def _hear(path: str, second: bool) -> str:
     return " ".join(line["text"] for line in transcribe_chunk(path, 0.0))
 
 
+def _sound(video_path: str, parts: list[tuple[float, float]], path: str) -> None:
+    """These parts of the video after each other, with a short silence between them."""
+    command, names = [], []
+    for number, (start, end) in enumerate(parts):
+        command += ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", video_path]
+        names.append(f"[{number}:a:0]aresample=16000,apad=pad_dur={GAP}[part{number}]")
+    if len(parts) > 1:
+        joined = "".join(f"[part{number}]" for number in range(len(parts)))
+        joined = f"{';'.join(names)};{joined}concat=n={len(parts)}:v=0:a=1[all]"
+        command += ["-filter_complex", joined, "-map", "[all]"]
+    command += ["-vn", "-ac", "1", "-ar", "16000", path]
+    run_ffmpeg(command, "The sound of this video cannot be read.")
+
+
+def _together(places: list[dict], room: float) -> list[list[dict]]:
+    """Groups of places that fit in one piece of sound."""
+    groups, used = [], 0.0
+    for place in places:
+        long = place["end"] - place["start"] + GAP
+        if not groups or used + long > room:
+            groups.append([])
+            used = 0.0
+        groups[-1].append(place)
+        used += long
+    return groups
+
+
 def listen(
     video_path: str, lines: list[dict], found: list[dict], about: str, second: bool, report
 ) -> list[dict]:
@@ -122,35 +252,45 @@ def listen(
         for number, line in enumerate(lines)
         for place, word in enumerate(line.get("words") or [])
     ]
-    around, answers = AROUND_SECOND if second else AROUND, []
+    around, places = AROUND_SECOND if second else AROUND, []
+    answers = dict.fromkeys(range(len(found)), ("unsure", None))
+    for number, one in enumerate(found):
+        index = next((i for i, w in enumerate(every) if w[:2] == (one["line"], one["word"])), None)
+        if index is None:
+            continue
+        start, end = max(0.0, every[index][2] - around), every[index][3] + around
+        near = [i for i, word in enumerate(every) if start <= word[2] and word[3] <= end]
+        if index in near:
+            words = [every[i][4] for i in near]
+            place = {"number": number, "start": start, "end": end}
+            places.append({**place, "words": words, "at": near.index(index)})
     try:
-        for count, one in enumerate(found):
-            report("Listening again", 0.1 + 0.85 * count / len(found))
-            index = next(
-                (i for i, w in enumerate(every) if w[:2] == (one["line"], one["word"])), None
+        if second and places and not _have_second_model():
+            _fetch(report)
+        # The first model is quick, and it hears one place at a time best.
+        groups = _together(places, ROOM if second else 0.0)
+        for count, group in enumerate(groups):
+            report(
+                f"Listening again: {count + 1} of {len(groups)}", 0.1 + 0.85 * count / len(groups)
             )
-            if index is None:
-                answers.append({**one, "result": "unsure", "text": None})
-                continue
-            start = max(0.0, every[index][2] - around)
-            end = every[index][3] + around
-            near = [i for i, word in enumerate(every) if start <= word[2] and word[3] <= end]
             with tempfile.TemporaryDirectory() as folder:
-                sound = str(Path(folder) / "part.wav")
-                cut = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", video_path]
-                cut += ["-vn", "-ac", "1", "-ar", "16000", sound]
-                run_ffmpeg(cut, "The sound of this video cannot be read.")
-                again = _hear(sound, second)
-            words = [every[i][4] for i in near] if index in near else []
-            result, text = (
-                compare(words, near.index(index), again, about) if words else ("unsure", None)
-            )
-            if text:
-                # The signs around the word stay: '"Morganen?' becomes '"Morgan in?'.
-                before, _, after = corrections.parts(one["was"])
-                text = f"{before}{text}{after}"
-            answers.append({**one, "result": result, "text": text})
+                path = str(Path(folder) / "part.wav")
+                _sound(video_path, [(place["start"], place["end"]) for place in group], path)
+                again = _hear(path, second)
+            words = [word for place in group for word in place["words"]]
+            first = 0
+            for place in group:
+                answers[place["number"]] = compare(words, first + place["at"], again, about)
+                first += len(place["words"])
     finally:
         transcriber.unload_transcribers()
         _second_model.cache_clear()
-    return answers
+    result = []
+    for number, one in enumerate(found):
+        kind, text = answers[number]
+        if text:
+            # The signs around the word stay: '"Morganen?' becomes '"Morgan in?'.
+            before, _, after = corrections.parts(one["was"])
+            text = f"{before}{text}{after}"
+        result.append({**one, "result": kind, "text": text})
+    return result

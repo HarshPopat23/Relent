@@ -43,6 +43,8 @@ from starlette.staticfiles import StaticFiles
 from core import (
     caption_plan,
     cleanup,
+    color,
+    color_chat,
     corrections,
     finder,
     judge,
@@ -112,7 +114,13 @@ from core.video_clipper import (
 )
 from main import run_pipeline
 from utils.audio_processor import AUDIO_ONLY_EXTS, DOWNLOAD_DIR
-from utils.ffmpeg import ffmpeg_path, frame_rate, media_info, run_ffmpeg_on_video
+from utils.ffmpeg import (
+    MediaError,
+    ffmpeg_path,
+    frame_rate,
+    media_info,
+    run_ffmpeg_on_video,
+)
 from utils.youtube import youtube_url
 
 PROJECT_ID_RE = re.compile(r"^[a-z0-9]{1,40}$")
@@ -396,6 +404,7 @@ def _op_label(op: dict) -> str:
         "zoom_edit": "Change zoom",
         "zoom_remove": "Delete zoom",
         "zoom_all": "Zooms",
+        "color": "Color",
     }
     return labels.get(kind, "Edit timeline")
 
@@ -1048,6 +1057,65 @@ async def api_project_caption_plan(request: Request):
         "caption_plan", {}, project_id=project["id"]
     )
     return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+def _color_job(request: Request, project: dict) -> JSONResponse:
+    """Read the pictures of this edit first. Only the first time it takes long."""
+    runner: JobRunner = request.app.state.runner
+    job_id = runner.active("color_look", project["id"]) or runner.start(
+        "color_look", {}, project_id=project["id"]
+    )
+    return JSONResponse({"job_id": job_id}, status_code=202)
+
+
+async def api_project_color_plan(request: Request):
+    """The color tables of every camera, for the player."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    timeline, source = project["timeline"], project.get("video_path")
+    if not color.used(timeline) or not source or not os.path.isfile(source):
+        return JSONResponse({"plan": None})
+    folder = request.app.state.data_dir / "captions" / project["id"]
+
+    def find() -> dict | None:
+        found = caption_plan.colors_of(folder, source, timeline, wait=False)
+        return None if found is None else color.for_player(found)
+
+    plan = await asyncio.to_thread(find)
+    return JSONResponse({"plan": plan}) if plan else _color_job(request, project)
+
+
+async def api_project_color_options(request: Request):
+    """One picture of the edit in every look, for the window of /color. The edit does not change."""
+    _, project, err = _load_editable_project(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        at = body.get("at", 0)
+        settings = {name: body.get(name, 0) for name in ("strength", "warmth", "light")}
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    numbers = [at, *settings.values()]
+    if any(isinstance(number, bool) or not isinstance(number, int) for number in numbers) or at < 0:
+        return JSONResponse({"error": "The settings must be whole numbers."}, status_code=422)
+    timeline, source = project["timeline"], project.get("video_path")
+    try:
+        # The same rules as for the edit itself.
+        apply_op(timeline, {"type": "color", "look": "clean", **settings})
+    except EditError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    if not source or not os.path.isfile(source):
+        return JSONResponse({"error": "The original video was moved or deleted."}, status_code=409)
+    folder = request.app.state.data_dir / "captions" / project["id"]
+    try:
+        found = await asyncio.to_thread(
+            caption_plan.color_options, folder, source, timeline, at, settings
+        )
+    except MediaError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(found) if found else _color_job(request, project)
 
 
 async def api_project_zoom_auto(request: Request):
@@ -2069,8 +2137,10 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         elif timeline.get("shape") != "source" and timeline.get("crop_x") is None:
             crops = vision.follow_faces(source, timeline, report)
         report("Rendering video", 0.4)
+        folder = data_dir / "captions" / project_id
+        colors = caption_plan.colors_of(folder, source, timeline, report)
         reel_path = render_timeline(
-            source, timeline, segments, crops=crops, report=report, plan=plan
+            source, timeline, segments, crops=crops, report=report, plan=plan, colors=colors
         )
         report("Saving video", 0.9)
         reel_url = _save_rendered_clip(project_id, timeline, revision, segments, reel_path)
@@ -2086,6 +2156,22 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
             folder = data_dir / "captions" / project_id
             source = project.get("video_path")
             caption_plan.make(folder, source, project["timeline"], lines, report)
+        return {"project_id": project_id}
+
+    def handle_color_look(job: dict, report) -> dict:
+        project_id = job.get("project_id")
+        project = store.project(project_id) if project_id and _valid_id(project_id) else None
+        if not project or not project.get("timeline"):
+            raise ValueError("This project has no picture to edit.")
+        source = project.get("video_path")
+        if not source or not os.path.isfile(source):
+            raise ValueError("The original video was moved or deleted.")
+        folder = data_dir / "captions" / project_id
+
+        def looking(_, progress: float) -> None:
+            report("Looking at the colors of each camera", progress)
+
+        caption_plan.studied(folder, source, project["timeline"], looking)
         return {"project_id": project_id}
 
     def handle_caption_preview(job: dict, report) -> dict:
@@ -2117,7 +2203,12 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         report("Making the preview", 0.4)
         _delete_caption_previews(project_id)
         name = f"caption_preview_{project_id}_{uuid4().hex[:8]}.mp4"
-        render_timeline(source, part, lines, crops=crops, output_name=name, report=report)
+        # The preview has the colors of the edit too, when they are known already.
+        folder = data_dir / "captions" / project_id
+        colors = caption_plan.colors_of(folder, source, timeline, report)
+        render_timeline(
+            source, part, lines, crops=crops, output_name=name, report=report, colors=colors
+        )
         return {"project_id": project_id, "preview_url": f"/api/media/reels/{name}"}
 
     def find_speakers(source: str, segments: list[dict], report, at: float) -> bool:
@@ -2270,6 +2361,14 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         user_request = job["payload"]["request"]
         result = dict(project.get("result") or {})
         segments = result.get("segments", [])
+        about_color, left = color_chat.split_request(
+            user_request,
+            lambda part: is_command(part) or zoom_chat.wanted(part) or bool(cleanup.wanted(part)),
+        )
+        color_edits, color_reply = [], ""
+        if about_color:
+            color_edits, color_reply = color_chat.plan_color(about_color, project["timeline"])
+        whole_request, user_request = user_request, left
         kinds = cleanup.wanted(user_request)
         others, zoom_edits, zoom_reply = user_request, [], ""
         if not kinds and zoom_chat.wanted(user_request):
@@ -2281,7 +2380,9 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
                 segments,
                 lambda kind, often: choose_zooms(project, kind, "normal", often, report),
             )
-        if zoom_edits or zoom_reply:
+        if not user_request:
+            edits, reply, refused = [], "", []
+        elif zoom_edits or zoom_reply:
             edits, reply, refused = [], "", []
             if others:
                 report("Planning edits", 0.5)
@@ -2311,6 +2412,9 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
                 seen=result.get("seen", []),
                 video=about(project["name"], result.get("summary", "")),
             )
+        user_request = whole_request
+        edits = [*edits, *color_edits]
+        reply = " ".join(filter(None, [reply, color_reply]))
         report("Checking cuts", 0.8)
         proposal = make_proposal(
             project["timeline"],
@@ -2425,6 +2529,7 @@ def _make_handlers(store: Store, data_dir: Path) -> dict:
         "caption_preview": handle_caption_preview,
         "caption_plan": handle_caption_plan,
         "zoom_auto": handle_zoom_auto,
+        "color_look": handle_color_look,
         "word_check": handle_word_check,
         "edit": handle_edit,
         "editing_copy": handle_editing_copy,
@@ -2479,6 +2584,8 @@ def create_app(
         Route("/api/projects/{id}/proposal/apply", api_project_apply_proposal, methods=["POST"]),
         Route("/api/projects/{id}/proposal", api_project_delete_proposal, methods=["DELETE"]),
         Route("/api/projects/{id}/caption-plan", api_project_caption_plan, methods=["POST"]),
+        Route("/api/projects/{id}/color-plan", api_project_color_plan, methods=["POST"]),
+        Route("/api/projects/{id}/color-options", api_project_color_options, methods=["POST"]),
         Route("/api/projects/{id}/zoom-auto", api_project_zoom_auto, methods=["POST"]),
         Route("/api/caption-font", api_caption_font, methods=["GET"]),
         Route("/api/caption-font/{name}", api_caption_font, methods=["GET"]),

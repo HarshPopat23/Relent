@@ -596,8 +596,9 @@ def plan_edits(
     refused = []
     if _NOT_POSSIBLE.search(request) and "remove_lines" not in actions:
         impossible = (
-            "Relent cannot add music, effects, colours or other extras yet. It can cut, bring back, "
-            "keep and reorder parts, add captions and zooms, and change the shape."
+            "Relent cannot add music, effects or other extras yet, and it can only change the color of "
+            "the whole picture, not of one thing in it. It can cut, bring back, keep and reorder parts, "
+            "add captions, zooms and color looks, and change the shape."
         )
         if not settings and not actions:
             return [], impossible, []

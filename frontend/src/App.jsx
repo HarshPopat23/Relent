@@ -8,6 +8,7 @@ import Working from './components/Working';
 import { deleteJson, getJson, patchJson, postJson } from './api';
 import { cutPlaces, editFrameToSource, framesToSeconds, parseRate, secondsToFrames, totalFrames } from './timelineMath';
 import { useCaptionPlan } from './captionPlan';
+import { hasColor, useColorPlan } from './color';
 import { uploadVideo } from './upload';
 
 const AUTO_CHECKS = 12;
@@ -131,7 +132,7 @@ export default function App() {
       setChat({ busy: false, error: '', history: data.chat_history || [] });
       const latestClip = data.clips?.length ? data.clips[data.clips.length - 1] : null;
       setClip({ busy: false, error: '', data: latestClip });
-      setView(data.timeline?.zooms?.length ? 'edit' : 'source');
+      setView(data.timeline?.zooms?.length || hasColor(data.timeline) ? 'edit' : 'source');
       setTime(0);
       if (pushUrl) setProjectParam(data.id);
     } catch (problem) {
@@ -616,7 +617,7 @@ export default function App() {
       setProposalSeconds(null);
       setAppliedBanner(true);
       applyTimelineState(data);
-      if (result.proposal.changes.some((change) => change.accepted && change.op?.type.startsWith('zoom_'))) setView('edit');
+      if (result.proposal.changes.some((change) => change.accepted && /^(zoom_|color)/.test(change.op?.type))) setView('edit');
       setResult((prev) => (prev ? { ...prev, proposal: null } : prev));
       setClip((old) => ({ ...old, busy: false, error: '' }));
     } catch (problem) {
@@ -827,6 +828,7 @@ export default function App() {
       : { cuts, at: tourAt, playing: tourPlaying, timeline: result?.timeline, onPlay: playCut, onStop: stopTour },
   };
   const captionPlan = useCaptionPlan(working ? null : result);
+  const colorPlan = useColorPlan(working ? null : result);
   const heardSet = useMemo(() => new Set(result?.heard ?? []), [result?.heard]);
 
   return (
@@ -873,6 +875,7 @@ export default function App() {
               videoUrl={result.video_url}
               clipUrl={clip.data?.reel_url}
               captionPlan={previewTimeline ? null : captionPlan}
+              colorPlan={previewTimeline ? null : colorPlan}
               isTrial={Boolean(previewTimeline)}
               view={view}
               onView={setView}
@@ -962,6 +965,11 @@ export default function App() {
                 onSetZooms: async (zooms) => {
                   const saved = await sendEdit({ type: 'zoom_all', zooms });
                   if (saved && zooms.length) setView('edit');
+                  return saved;
+                },
+                onSetColor: async (settings) => {
+                  const saved = await sendEdit({ type: 'color', ...settings });
+                  if (saved && settings.look) setView('edit');
                   return saved;
                 },
                 onUndo: sendUndo,

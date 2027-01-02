@@ -568,7 +568,7 @@ def place(
             one["spot"] = _at_point(one, box, point)
         dark = _is_dark(here)
         for one in here:
-            result += _put(one, look, color, style, dark and _all_pale(one), width, height)
+            result += _put(one, look, color, style, dark, width, height)
     return result
 
 
@@ -654,6 +654,12 @@ def _point(here: list[dict], box: tuple, usual: float, known: list) -> tuple[flo
     ]
     across = [left + (right - left) * step / 16 for step in range(1, 16)] + [center]
     down = [top + (bottom - top) * step / 20 for step in range(1, 20)] + [usual]
+    # A title where the words usually stand.
+    blocked = False
+    if not heads:
+        wide, tall = 0.1 * free.width, 0.06 * free.height
+        area = center - wide, usual - tall, center + wide, usual + tall
+        blocked = sum(one["free"].share(one["free"].texts, area) for one in here) > 0.3 * len(here)
     best = None
     for point in [(x, y) for x in across for y in down] + before[-1:]:
         # One difficult phrase must not decide for all the others, so more than 2 counts less.
@@ -665,6 +671,9 @@ def _point(here: list[dict], box: tuple, usual: float, known: list) -> tuple[flo
         cost -= 0.25 if point in before else 0
         # Also after a change of the camera the words stay at the same height, if they can.
         cost += 1.2 * abs(point[1] - known[-1][2][1]) / free.height if known else 0
+        if known and blocked:
+            # Around a title there can be room on both sides. Stay on one.
+            cost += 1.2 * abs(point[0] - known[-1][2][0]) / free.width
         if best is None or cost < best[0] - 1e-9:
             best = cost, point
     known.append((center, chin, best[1]))
@@ -708,8 +717,9 @@ def _all_pale(one: dict) -> bool:
 
 
 def _is_dark(here: list[dict]) -> bool:
-    """Dark letters for this camera: only when nearly all phrases have a light place."""
-    return sum(_all_pale(one) for one in here) >= 0.8 * len(here)
+    """Dark letters for this camera: only when every phrase has a light place. So white and dark words
+    never change places while the picture stays the same."""
+    return all(_all_pale(one) for one in here)
 
 
 def _put(one, look, color, style, dark, width, height) -> list[dict]:

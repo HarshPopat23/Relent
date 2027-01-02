@@ -9,7 +9,7 @@ import pytest
 from starlette.testclient import TestClient
 
 import server
-from core import caption_plan, video_clipper, vision, zoom, zoom_chat
+from core import caption_plan, color, video_clipper, vision, zoom, zoom_chat
 from core.edit_chat import is_command
 from core.timeline import EditError, apply_op, new_timeline
 from utils.ffmpeg import ffmpeg_path, media_info
@@ -30,6 +30,10 @@ class _Boxes:
         return self.box
 
 
+# The same colors in every picture.
+MEASURED = color.measure(numpy.full((90, 160, 3), 90, "uint8"), [])
+
+
 def _looks(seconds=40, face=(0.45, 0.2, 0.55, 0.4), cuts=(), text=0, faces=None):
     found = {}
     for number in range(0, int(seconds * 25), 8):
@@ -41,6 +45,7 @@ def _looks(seconds=40, face=(0.45, 0.2, 0.55, 0.4), cuts=(), text=0, faces=None)
             "text": numpy.full((36, 64), text, "uint8"),
             "light": numpy.zeros((36, 64), "uint8"),
             "busy": numpy.zeros((36, 64), "uint8"),
+            **MEASURED,
         }
     return found
 
@@ -684,6 +689,7 @@ def test_what_the_pictures_show_is_saved_completely(tmp_path):
     for number, look in looks.items():
         look["far"] = [(0.1, 0.2, 0.3, 0.4)] * (number % 3)
         look["camera"] = 40 if number == 40 else -1
+        look |= color.measure(numpy.full((90, 160, 3), number % 200, numpy.uint8), [])
     caption_plan.write_looks(tmp_path, str(video), "25/1", looks)
     again = caption_plan.read_looks(tmp_path, str(video), "25/1")
     assert sorted(again) == sorted(looks)

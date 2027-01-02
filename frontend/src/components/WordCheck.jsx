@@ -4,6 +4,7 @@ import { clock } from '../time';
 import { partsOf } from '../words';
 
 const ACTIVE = new Set(['waiting', 'running', 'cancelling']);
+const letters = (word) => partsOf(word.was)[1].toLowerCase();
 const nameOf = (word) => `${word.line}-${word.word}-${word.was}`;
 
 /** The words that the user said are right. They stay right after a reload. */
@@ -37,11 +38,13 @@ export default function WordCheck({ projectId, segments, heardSet, onCorrect, on
     // Another edit or a corrected word has other words.
   }, [url, segments, heardSet]);
 
-  const left = words.filter((word) => !right.has(partsOf(word.was)[1].toLowerCase()));
+  // The same word at several places is one question. The answer counts for all of them.
+  const places = Map.groupBy(words.filter((word) => !right.has(letters(word))), letters);
+  const left = [...places.values()].map(([first]) => first);
   if (!left.length) return null;
 
   const keep = (list) => {
-    const next = new Set([...right, ...list.map((word) => partsOf(word.was)[1].toLowerCase())]);
+    const next = new Set([...right, ...list.map(letters)]);
     setRight(next);
     try {
       localStorage.setItem(`relent-right-${projectId}`, JSON.stringify([...next]));
@@ -74,8 +77,13 @@ export default function WordCheck({ projectId, segments, heardSet, onCorrect, on
   };
   const use = async (list) => {
     setError('');
+    const changes = list.flatMap((answer) => places.get(letters(answer)).map(({ line, word, was }) => {
+      // Each place keeps its own signs around the word.
+      const [before, , after] = partsOf(was);
+      return { line, word, was, text: `${before}${partsOf(answer.text)[1]}${after}` };
+    }));
     try {
-      await onCorrect({ changes: list.map(({ line, word, was, text }) => ({ line, word, was, text })) });
+      await onCorrect({ changes });
     } catch (problem) {
       if (alive.current) setError(problem.message);
     }
@@ -99,7 +107,7 @@ export default function WordCheck({ projectId, segments, heardSet, onCorrect, on
               return (
                 <li key={nameOf(word)}>
                   <button type="button" className="word-check-place" onClick={() => onSeek(segments[word.line]?.start ?? 0)}>
-                    <time>{clock(segments[word.line]?.start ?? 0)}</time> {partsOf(word.was)[1]}
+                    <time>{clock(segments[word.line]?.start ?? 0)}</time> {partsOf(word.was)[1]}{places.get(letters(word)).length > 1 ? ` (${places.get(letters(word)).length} times)` : ''}
                   </button>
                   {answer?.text
                     ? <button type="button" className="button tl-btn" disabled={Boolean(stage)} onClick={() => use([answer])}>Use “{partsOf(answer.text)[1]}”</button>
