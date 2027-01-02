@@ -29,6 +29,8 @@ MAX_FRAMES = 40
 SCENE_CHANGE = 0.3
 # How alike two pictures of the same shot are, from -1 to 1, 0.6 seconds apart.
 NEW_PICTURE_LIKENESS = 0.8
+# So much the rim of the picture changes in 0.2 seconds when a hand holds the camera. On a tripod: 0.
+HELD = 0.4
 MIN_FACE_HEIGHT = 0.06
 # A face of this height is big. The model is surer than this about nearly all real big faces.
 BIG_FACE, SURE_FACE = 0.1, 0.82
@@ -446,13 +448,58 @@ def _shot_edges(small: list, rate: Fraction) -> list[int]:
     return edges
 
 
+def _left_after_moving(before, after) -> float:
+    """How much two pictures still differ when the first one may move and bend to fit the second.
+
+    When a phone moves, every part of the picture is still there, only at another place. In the
+    picture of another camera it is not. Both are 32 x 18.
+    """
+    import cv2
+    import numpy
+
+    first, second = (
+        cv2.resize(one, (128, 72), interpolation=cv2.INTER_CUBIC) for one in (before, after)
+    )
+    flow = cv2.calcOpticalFlowFarneback(
+        cv2.cvtColor(second, cv2.COLOR_BGR2GRAY),
+        cv2.cvtColor(first, cv2.COLOR_BGR2GRAY),
+        None,
+        *(0.5, 3, 21, 3, 7, 1.5, 0),
+    )
+    rows, columns = numpy.mgrid[0:72, 0:128].astype("float32")
+    there = cv2.remap(
+        first,
+        columns + flow[..., 0],
+        rows + flow[..., 1],
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return float(numpy.abs(there.astype(numpy.float32) - second).mean())
+
+
+def _is_new(before, after) -> bool:
+    """True when the second picture cannot be the first one after a movement."""
+    return _pattern(before, after) < 0.7 and _left_after_moving(before, after) > 7
+
+
+def _pattern(before, after) -> float:
+    """1: the same pattern of light and dark. 0: nothing in common."""
+    import numpy
+
+    one, other = (picture.astype(numpy.float32).mean(axis=2).ravel() for picture in (before, after))
+    one, other = one - one.mean(), other - other.mean()
+    return float((one * other).mean() / max(16.0, one.std() * other.std()))
+
+
 def _camera_cuts(small: list, rate: Fraction) -> list[int]:
-    """First frame of each new camera, for zooms: a picture that is suddenly another one.
+    """First frame of each new camera, for zooms and colors: a picture that is suddenly another one.
 
     _shot_edges also finds places where somebody only moves, mostly in dark pictures. That does no
     harm for captions. But a zoom has to end at a cut, so here only real cuts count. At a real cut
-    one step is many times bigger than all the steps around it. A slow fade is a mix of two
-    pictures. A movement is neither.
+    one step is many times bigger than all the steps around it. When somebody holds a phone, the steps
+    around it are big too. Then it counts that no part of the old picture is found in the new one.
+    A slow fade is a mix of two pictures. So is a wall without a pattern while the phone turns, but
+    there the picture before and the one after look alike.
     """
     import numpy
 
@@ -467,7 +514,10 @@ def _camera_cuts(small: list, rate: Fraction) -> list[int]:
         usual = float(numpy.median(near)) if len(near) else 0.0
         # After a flash the old picture comes back.
         apart = numpy.abs(values[min(last, frame + 4)] - values[max(0, frame - 5)]).mean()
-        if steps[frame - 1] > 6 * (usual + 0.3) and apart > 0.5 * steps[frame - 1]:
+        size = steps[frame - 1] / (usual + 0.3)
+        if size <= 2.6 or apart <= 0.5 * steps[frame - 1]:
+            continue
+        if size > 6 or _is_new(small[frame - 1], small[frame]):
             # When the new picture comes in as a growing circle or from the side, the change starts
             # some frames earlier.
             start = int(frame)
@@ -493,9 +543,43 @@ def _camera_cuts(small: list, rate: Fraction) -> list[int]:
         for place in numpy.flatnonzero(good):
             frame = int(place) + half
             best = apart[max(0, place - half) : place + half + 1].max()
-            if apart[place] >= best and all(abs(frame - one) > 2 * half for one in found):
+            if apart[place] < best or any(abs(frame - one) <= 2 * half for one in found):
+                continue
+            if _pattern(small[place], small[place + 2 * half]) < 0.65:
                 found.append(frame)
     return sorted(found)
+
+
+def _changes(small: list, rate: Fraction) -> tuple[list[int], list[int]]:
+    """(places where captions may go somewhere else, first frames of each new camera).
+
+    With a camera that stands still, _shot_edges is right for captions. When somebody holds the phone,
+    the whole picture changes all the time. There only a new camera counts.
+    """
+    import numpy
+
+    edges, cameras = _shot_edges(small, rate)[1:], _camera_cuts(small, rate)
+    gap, near = max(1, round(rate * 0.2)), 3 * round(rate)
+    if len(small) <= 2 * gap:
+        return edges, cameras
+    # The rim of the picture shows the room, not the person.
+    light = numpy.stack(small).astype(numpy.float32).mean(axis=3)
+    change = numpy.abs(light[gap:] - light[:-gap])
+    rim = numpy.ones(change.shape[1:], bool)
+    rim[3:, 4:-4] = False
+    change = numpy.median(change[:, rim], axis=1)
+
+    def held(frame: int) -> bool:
+        before = change[max(0, frame - gap - near) : max(0, frame - gap)]
+        after = change[frame : frame + near]
+        sides = [numpy.percentile(side, 35) for side in (before, after) if len(side) >= rate / 2]
+        return bool(sides) and min(sides) >= HELD
+
+    kept = [edge for edge in edges if not held(edge)]
+    kept += [
+        cut for cut in cameras if held(cut) and all(abs(cut - edge) > rate / 2 for edge in kept)
+    ]
+    return sorted(kept), cameras
 
 
 def speakers(video_path: str, timeline: dict, looks: dict[int, dict], report=None) -> list[dict]:
@@ -595,9 +679,8 @@ def follow_faces(video_path: str, timeline: dict, report=None) -> list[list[tupl
             biggest.append(people[0] if people else None)
             looks.append(columns)
         steps = []
-        edges = _real_edges(
-            _shot_edges(small, rate), _camera_cuts(small, rate), biggest, every, rate
-        )
+        turns, cameras = _changes(small, rate)
+        edges = _real_edges([0, *turns], cameras, biggest, every, rate)
         for first, last in zip(edges, [*edges[1:], frames], strict=True):
             # Leave out the edges of a shot, where a fade can still show the other picture.
             inside = [p for i, p in enumerate(places) if first + every <= i * every < last - every]
@@ -1041,11 +1124,12 @@ def look_at_pieces(
                 "camera": -1,
                 **seen,
             }
-        for edge in _shot_edges(tiny, rate)[1:]:
+        edges, cameras = _changes(tiny, rate)
+        for edge in edges:
             after = first + -(-edge // every) * every
             if after in found:
                 found[after]["cut"] = first + edge
-        for edge in _camera_cuts(tiny, rate):
+        for edge in cameras:
             after = first + -(-edge // every) * every
             if after in found:
                 found[after]["camera"] = first + edge

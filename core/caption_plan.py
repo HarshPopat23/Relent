@@ -17,7 +17,7 @@ from core.video_clipper import plan_all
 # A higher number makes all plans new, for example after a change in core/captions.py.
 VERSION = 6
 # The same for what the pictures show. To read them again takes the longest.
-LOOKS_VERSION = 7
+LOOKS_VERSION = 8
 COLOR_VERSION = 2
 _STUDIED: dict[str, list] = {}
 # What core/color.py measured of each picture.

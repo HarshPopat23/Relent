@@ -1,6 +1,7 @@
 """Shot finding and the pictures given to the model."""
 
 import json
+from fractions import Fraction
 
 import pytest
 
@@ -51,7 +52,6 @@ def test_look_reads_real_frames(monkeypatch, tmp_path):
 
 def test_the_crop_moves_exactly_when_the_shot_changes(monkeypatch, tmp_path):
     """Red then blue. The marks at the crop's place show which crop each frame got."""
-    from fractions import Fraction
 
     import cv2
 
@@ -87,7 +87,6 @@ def test_the_crop_moves_exactly_when_the_shot_changes(monkeypatch, tmp_path):
 
 def test_slow_fades_and_the_right_person(monkeypatch):
     """A photo that fades into another one is a new shot. A small moving thing is not."""
-    from fractions import Fraction
 
     import numpy
 
@@ -178,3 +177,59 @@ def test_the_bar_of_a_name_belongs_to_the_name():
     plain = numpy.full((360, 640, 3), 60, "uint8")
     _write(plain, "THIAGO", (70, 316), 0.8, 2, (255, 255, 255))
     assert vision._tags(plain, [(70, 298, 180, 318)]) == []
+
+
+def _room(seed: int):
+    """A room without small patterns, as a phone sees a wall: 90 x 160, and bigger than the picture."""
+    import cv2
+    import numpy
+
+    small = numpy.random.default_rng(seed).integers(30, 220, (4, 6, 3)).astype("uint8")
+    return cv2.resize(small, (160, 90), interpolation=cv2.INTER_CUBIC)
+
+
+def _hand(rooms: list[tuple], seed: int = 0) -> list:
+    """Pictures of 32 x 18 as from a phone in a hand. rooms: (picture, how many frames)."""
+    import cv2
+    import numpy
+
+    film, number = [], 0
+    for room, frames in rooms:
+        for _ in range(frames):
+            left = 40 + 34 * numpy.sin(number / 9 + seed) + 3 * numpy.sin(number / 2.3)
+            top = 22 + 16 * numpy.sin(number / 13 + 1)
+            part = room[int(top) : int(top) + 45, int(left) : int(left) + 80]
+            light = 1 + 0.06 * numpy.sin(number / 20)
+            part = cv2.resize(part, (32, 18), interpolation=cv2.INTER_AREA) * light
+            film.append(numpy.clip(part, 0, 255).astype("uint8"))
+            number += 1
+    return film
+
+
+def test_a_phone_that_moves_is_no_new_camera():
+    for seed in range(6):
+        film = _hand([(_room(seed), 240)], seed)
+        assert vision._camera_cuts(film, Fraction(30)) == []
+        assert vision._changes(film, Fraction(30)) == ([], [])
+
+
+def test_a_real_cut_is_found_while_the_phone_moves():
+    for seed in range(6):
+        film = _hand([(_room(seed), 120), (_room(seed + 50), 120)], seed)
+        places, cameras = vision._changes(film, Fraction(30))
+        assert len(cameras) == 1 and abs(cameras[0] - 120) <= 1
+        assert len(places) == 1 and abs(places[0] - 120) <= 1
+
+
+def test_captions_keep_their_places_when_the_camera_stands_still():
+    import numpy
+
+    # Somebody light walks through a dark room. For captions this may be a new place.
+    film = []
+    for number in range(150):
+        picture = numpy.full((18, 32, 3), 20, "uint8")
+        left = 4 + int(number // 30) * 5
+        picture[3:16, left : left + 7] = 200
+        film.append(picture)
+    edges = vision._shot_edges(film, Fraction(25))[1:]
+    assert edges and vision._changes(film, Fraction(25))[0] == edges

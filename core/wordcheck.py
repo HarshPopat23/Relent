@@ -33,8 +33,9 @@ STUCK, TRIES = 60.0, 6
 ROOM, GAP = 29.0, 0.6
 # More strange words than this are not mistakes but another subject, or another language.
 MAX_WORDS = 25
-# The seconds before and after the word that are heard again. The second model likes more of them.
-AROUND, AROUND_SECOND = 3.5, 6.0
+# The seconds before and after the word that are heard again. The second model takes three places at
+# once. With more sound around a word it hears better, so a word that is still unsure gets that.
+AROUND, AROUND_SECOND = (3.5,), (4.2, 6.0)
 # How much the letters of the new words must be like the old one.
 ALIKE = 0.6
 # "NPR", "ADHD": nobody can say from the letters whether these are right. "O'Connell", "McDonald": names.
@@ -65,7 +66,13 @@ def is_known(word: str, also: frozenset[str] = frozenset()) -> bool:
     words = _list()
     if _SHORT_NAME.match(word) or _IRISH.match(word):
         return True
-    if not re.search(r"[a-z]", plain) or re.search(r"\d", plain) or plain in words or plain in also:
+    if (
+        len(plain) < 2
+        or not re.search(r"[a-z]", plain)
+        or re.search(r"\d", plain)
+        or plain in words
+        or plain in also
+    ):
         return True
     parts = [re.sub(r"(n't|'(s|d|ll|re|ve|m)?)$", "", part) for part in re.split(r"[-&]", plain)]
     return all(
@@ -110,14 +117,18 @@ def compare(words: list[str], place: int, again: str, about: str = "") -> tuple[
     return "unsure", None
 
 
-def _have_second_model() -> bool:
-    try:
-        from huggingface_hub import snapshot_download
+def _second_folder() -> Path | None:
+    """Where the second model is on this computer. None when a file is missing. Needs no internet."""
+    from huggingface_hub import try_to_load_from_cache
 
-        folder = Path(snapshot_download(SECOND_MODEL, local_files_only=True))
-    except Exception:
-        return False
-    return all(next(folder.rglob(Path(name).name), None) for name in SECOND_FILES)
+    files = [try_to_load_from_cache(SECOND_MODEL, name) for name in SECOND_FILES]
+    if not all(isinstance(file, str) and Path(file).is_file() for file in files):
+        return None
+    return Path(files[0]).parent
+
+
+def _have_second_model() -> bool:
+    return _second_folder() is not None
 
 
 def _download_folder() -> Path:
@@ -196,8 +207,12 @@ def _second_model():
     import onnx_asr
 
     try:
+        # With the folder it does not ask the internet for anything.
         return onnx_asr.load_model(
-            SECOND_MODEL, quantization="int8", providers=["CPUExecutionProvider"]
+            SECOND_MODEL,
+            path=_second_folder(),
+            quantization="int8",
+            providers=["CPUExecutionProvider"],
         )
     except Exception as exc:
         raise ValueError(
@@ -250,19 +265,14 @@ def _together(places: list[dict], room: float) -> list[list[dict]]:
     return groups
 
 
-def listen(
-    video_path: str, lines: list[dict], found: list[dict], about: str, second: bool, report
-) -> list[dict]:
-    """Hear these words again: each one gets "result", see compare, and "text", the whole new word."""
-    from core import transcriber
-
+def places_of(lines: list[dict], found: list[dict], around: float) -> list[dict]:
+    """The sound around each word of found. "number" is its place in found."""
     every = [
         (number, place, word[0], word[1], word[2])
         for number, line in enumerate(lines)
         for place, word in enumerate(line.get("words") or [])
     ]
-    around, places = AROUND_SECOND if second else AROUND, []
-    answers = dict.fromkeys(range(len(found)), ("unsure", None))
+    places = []
     for number, one in enumerate(found):
         index = next((i for i, w in enumerate(every) if w[:2] == (one["line"], one["word"])), None)
         if index is None:
@@ -273,31 +283,59 @@ def listen(
             words = [every[i][4] for i in near]
             place = {"number": number, "start": start, "end": end}
             places.append({**place, "words": words, "at": near.index(index)})
+    return places
+
+
+def hear_places(video_path: str, places: list[dict], about: str, second: bool, report) -> dict:
+    """{number of the place: what compare says}"""
+    # The first model is quick, and it hears one place at a time best.
+    groups, answers = _together(places, ROOM if second else 0.0), {}
+    for count, group in enumerate(groups):
+        report(count, len(groups))
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "part.wav")
+            _sound(video_path, [(place["start"], place["end"]) for place in group], path)
+            again = _hear(path, second)
+        words, first = [word for place in group for word in place["words"]], 0
+        for place in group:
+            answers[place["number"]] = compare(words, first + place["at"], again, about)
+            first += len(place["words"])
+    return answers
+
+
+def listen(
+    video_path: str, lines: list[dict], found: list[dict], about: str, second: bool, report
+) -> list[dict]:
+    """Hear these words again: each one gets "result", see compare, and "text", the whole new word."""
+    from core import transcriber
+
+    answers = dict.fromkeys(range(len(found)), ("unsure", None))
     try:
-        if second and places:
+        if second and places_of(lines, found, AROUND_SECOND[0]):
             if not _have_second_model():
                 _fetch(report)
             report("Loading the second model", 0.08)
             _load_second()
-        # The first model is quick, and it hears one place at a time best.
-        groups, began = _together(places, ROOM if second else 0.0), time.monotonic()
-        for count, group in enumerate(groups):
-            report(
-                f"Listening again: {count + 1} of {len(groups)}", 0.1 + 0.85 * count / len(groups)
-            )
-            with tempfile.TemporaryDirectory() as folder:
-                path = str(Path(folder) / "part.wav")
-                _sound(video_path, [(place["start"], place["end"]) for place in group], path)
-                again = _hear(path, second)
-            words = [word for place in group for word in place["words"]]
-            first = 0
-            for place in group:
-                answers[place["number"]] = compare(words, first + place["at"], again, about)
-                first += len(place["words"])
-        if places:
+        began, heard = time.monotonic(), 0
+        for turn, around in enumerate(AROUND_SECOND if second else AROUND):
+            places = [
+                place
+                for place in places_of(lines, found, around)
+                if answers[place["number"]][0] == "unsure"
+            ]
+            heard += len(places)
+            text = "Listening to unsure words once more" if turn else "Listening again"
+
+            def tell(count, groups, text=text, low=0.1 + 0.5 * turn):
+                report(f"{text}: {count + 1} of {groups}", low + 0.45 * count / groups)
+
+            answers |= hear_places(video_path, places, about, second, tell)
+        if heard:
             model = "second" if second else "first"
             took = time.monotonic() - began
-            print(f"The {model} model listened to {len(places)} words again in {took:.1f} s.")
+            print(
+                f"The {model} model listened to {heard} place{'s' * (heard > 1)} in {took:.1f} s."
+            )
     finally:
         transcriber.unload_transcribers()
         _second_model.cache_clear()

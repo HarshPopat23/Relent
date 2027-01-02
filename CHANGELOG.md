@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The look "Warm" is softer. A grey wall gets a little warm and does not turn olive, and things that are warm already get more color.
 - A look has the same strength in every camera. Where skin or details would suffer, only these parts get less of it, not the whole camera. So one wall has one color in a podcast with several cameras.
 - "Words to check" shows far fewer right words. Places, famous names, short names such as NPR and words such as "can't" or "matinée" are known now, and the same word at several places is one question.
-- The second speech model hears two places at once, so it needs about half the work.
+- The second speech model hears three places at once. A word that is still unsure is heard once more, with more sound around it.
 - In the styles "Signature", "Magazine", "Marker" and "Script" one camera has only white or only dark letters, never both. Words do not stand on a very large title any more, such as the name of a series.
 - In "Signature", "Magazine", "Marker" and "Script" the words have one size in the whole video. A long word makes only itself smaller, not the words beside it, and no word is smaller than about 6% of the short side.
 - In the same styles phrases end at better places: not after "so much", "two", "a complicated" or "like an".
@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A zoomed picture is a little sharper, and zooms in vertical videos take about half as long to make.
 
 ### Fixed
+- A phone that somebody moves is not taken for a new camera any more. So colors do not jump in the middle of a selfie video, and captions, zooms and vertical pictures stay calm there. Real cuts are found also while the phone moves.
+- Two parts of a video that are nearly equally light get nearly the same repair. Before, there was a hard border.
+- The second speech model is found without the internet when its files are on the computer.
 - Words in "Signature", "Magazine", "Marker" and "Script" keep off very large titles with thick letters, for example the name of a series in a white box, and off the bar with the name of a speaker. Around such a title they may be a little smaller, and after it they go back to their height.
 - The color repair measures again after its first step, so very yellow, blue or green videos get better. Skin in deep shade does not turn yellow, and two different places do not get matched like two cameras.
 - The player shows no picture with a wrong color any more when it jumps to the next piece. In "Your edit" the playhead follows when you move a paused video, so the color goes to the piece that you see.
@@ -51,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skin stays natural. Relent measures it again after the look, and makes the look softer for a camera where skin or details would suffer. It never makes a person lighter or darker to match somebody else.
 - Color in the chat: "make it warmer", "cinema look", "it is too dark", "black and white", "remove the color".
 - The player shows the colors in "Your edit" with the same tables as the finished video. Captions are drawn after the color, so they keep their own.
+- `scripts/demo_test.py` makes one video with color, captions and zooms together and checks that they do not disturb each other.
 - `scripts/app_test.py` uses the app in a real browser on a copy of one of your projects and compares the player with the finished video. `scripts/second_model_test.py` measures the second speech model.
 - `scripts/color_test.py` makes test videos in every look from one of your projects, and measures skin and flicker.
 - "Words to check" above the transcript: Relent finds words of the edit that do not exist, for example "Morganen", and hears them again in a few seconds of sound. You take the better word with one click. A second speech model (Whisper large-v3-turbo) can be asked too. It is free and runs on your computer.

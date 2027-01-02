@@ -374,3 +374,13 @@ def test_a_very_yellow_video_gets_better_in_the_second_round():
     fix = _plan(looks)[0]["fix"]
     assert "too yellow" in fix["why"] and fix["tint"][1] > 0.03
     assert numpy.hypot(*fix["tint"]) <= color.MOST_TINT + 1e-9
+
+
+def test_nearly_the_same_light_gets_nearly_the_same_repair():
+    """Two parts of one phone video were 0.79 and 0.78 light. One was made 13% lighter, one was not."""
+    whites = []
+    for part in numpy.linspace(0.45, 0.95, 51):
+        looks = _looks(lambda light, part=part: light * part)
+        whites.append(_plan(looks)[0]["fix"]["white"])
+    assert min(whites) < 0.85 and max(whites) == 1.0
+    assert max(abs(a - b) for a, b in zip(whites, whites[1:], strict=False)) < 0.06

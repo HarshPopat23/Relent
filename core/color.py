@@ -363,7 +363,9 @@ def repair(known: dict) -> dict:
     # A dark studio with one lamp is a choice. A picture where everything is dark is a mistake.
     on_purpose = min(1.0, max(0.0, (0.5 - middle / max(top, 0.1)) / 0.2))
     if top < 0.8 and high < 0.76:
-        fix["white"] = max(0.62, 1 + (top / 0.9 - 1) * (1 - 0.8 * on_purpose))
+        # No hard border: two parts of a video that are nearly equally light get nearly the same repair.
+        part = min(1.0, (0.8 - top) / 0.04, (0.76 - high) / 0.04)
+        fix["white"] = max(0.62, 1 + part * (top / 0.9 - 1) * (1 - 0.8 * on_purpose))
         if fix["white"] < 0.97:
             fix["why"].append("too dark" if fix["white"] < 0.88 else "a little dark")
         else:
@@ -429,7 +431,7 @@ def match(every: list[dict], fixes: list[dict]) -> None:
             _match_room(room)
             # Nearly the same repair of the light: take one, so that a wall has the same light everywhere.
             whites = [fix["white"] for fix, _, _ in room]
-            if max(whites) - min(whites) < 0.1:
+            if max(whites) - min(whites) < 0.15:
                 for fix, _, _ in room:
                     fix["white"] = max(whites)
                     if fix["white"] >= 0.97:

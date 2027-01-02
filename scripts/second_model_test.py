@@ -11,7 +11,6 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -21,40 +20,22 @@ from core import corrections, wordcheck  # noqa: E402
 from core.projects import Store  # noqa: E402
 
 
-def places_of(lines: list[dict], found: list[dict]) -> list[dict]:
-    """The sound around each word, as wordcheck.listen takes it."""
-    every = [
-        (number, place, *word[:3])
-        for number, line in enumerate(lines)
-        for place, word in enumerate(line.get("words") or [])
-    ]
-    places, around = [], wordcheck.AROUND_SECOND
-    for one in found:
-        index = next((i for i, w in enumerate(every) if w[:2] == (one["line"], one["word"])), None)
-        if index is None:
-            continue
-        start, end = max(0.0, every[index][2] - around), every[index][3] + around
-        near = [i for i, word in enumerate(every) if start <= word[2] and word[3] <= end]
-        if index in near:
-            words = [every[i][4] for i in near]
-            place = {"was": one["was"], "start": start, "end": end, "words": words}
-            places.append({**place, "at": near.index(index)})
-    return places
+def one_by_one(path: str, lines: list[dict], found: list[dict], about: str) -> dict:
+    """The slow way: 30 seconds of work for every single word."""
+    answers = {}
+    for place in wordcheck.places_of(lines, found, wordcheck.AROUND_SECOND[-1]):
+        answers |= wordcheck.hear_places(path, [place], about, True, lambda *_: None)
+    return answers
 
 
-def hear(path: str, groups: list[list[dict]], about: str) -> tuple[float, list]:
-    """(seconds, what the model says about each word)"""
-    began, answers = time.monotonic(), []
-    for group in groups:
-        with tempfile.TemporaryDirectory() as folder:
-            sound = str(Path(folder) / "part.wav")
-            wordcheck._sound(path, [(place["start"], place["end"]) for place in group], sound)
-            again = wordcheck._hear(sound, True)
-        words, first = [word for place in group for word in place["words"]], 0
-        for place in group:
-            answers.append(list(wordcheck.compare(words, first + place["at"], again, about)))
-            first += len(place["words"])
-    return round(time.monotonic() - began, 1), answers
+def as_the_app(path: str, lines: list[dict], found: list[dict], about: str) -> dict:
+    """Three places at once, and then the unsure words once more with more sound around them."""
+    answers = dict.fromkeys(range(len(found)), ("unsure", None))
+    for around in wordcheck.AROUND_SECOND:
+        places = wordcheck.places_of(lines, found, around)
+        places = [place for place in places if answers[place["number"]][0] == "unsure"]
+        answers |= wordcheck.hear_places(path, places, about, True, lambda *_: None)
+    return answers
 
 
 def main() -> None:
@@ -92,20 +73,24 @@ def main() -> None:
     missing = options.words - len(found)
     if missing > 0:
         found += usual[:: max(1, len(usual) // missing)][:missing]
-    places = places_of(lines, found)
-    report = {"project": name, "words": [place["was"] for place in places]}
+    report = {"project": name, "words": [one["was"] for one in found]}
     report["seconds_to_load"] = round(wordcheck._load_second(), 1)
     # The first time is always slower. It must not count for one of the two ways.
-    report["seconds_first_time"] = hear(path, [places[:1]], name)[0]
-    alone, one = hear(path, [[place] for place in places], name)
-    groups = wordcheck._together(places, wordcheck.ROOM)
-    together, several = hear(path, groups, name)
-    report |= {"seconds_one_at_a_time": alone, "seconds_together": together}
-    report["times_faster"] = round(alone / max(together, 0.1), 2)
-    report["the_same_answer"] = (
-        f"{sum(a == b for a, b in zip(one, several, strict=True))} of {len(places)}"
-    )
-    report["one_at_a_time"], report["together"] = one, several
+    one_by_one(path, lines, found[:1], name)
+    began = time.monotonic()
+    alone = one_by_one(path, lines, found, name)
+    middle = time.monotonic()
+    app = as_the_app(path, lines, found, name)
+    report["seconds_one_by_one"] = round(middle - began, 1)
+    report["seconds_as_the_app"] = round(time.monotonic() - middle, 1)
+    report["times_faster"] = round((middle - began) / (time.monotonic() - middle), 2)
+    unsure = ("unsure", None)
+    report["answers"] = {
+        f"{number + 1}. {one['was']}": [list(way.get(number, unsure)) for way in (alone, app)]
+        for number, one in enumerate(found)
+    }
+    for key, way in (("unsure_one_by_one", alone), ("unsure_as_the_app", app)):
+        report[key] = sum(way.get(n, unsure)[0] == "unsure" for n in range(len(found)))
     folder = Path(options.folder)
     folder.mkdir(parents=True, exist_ok=True)
     text = json.dumps(report, ensure_ascii=False, indent=1)

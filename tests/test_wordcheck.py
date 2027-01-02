@@ -183,7 +183,7 @@ def test_several_places_are_heard_in_one_piece_of_sound(grey_video, monkeypatch)
     found = wordcheck.strange(lines)
     answers = wordcheck.listen(grey_video, lines, found, "", True, lambda *_: None)
     assert [one["text"] for one in answers] == ["Morgan", "unfriended"]
-    # Two parts of 6 seconds and a silence after each, not twice 30 seconds of work.
+    # Both parts and a silence after each, not twice 30 seconds of work.
     assert len(sizes) == 1 and 12 < sizes[0] < 14
 
 
@@ -221,4 +221,52 @@ def test_the_user_sees_that_the_second_model_is_loading(grey_video, monkeypatch,
     wordcheck.listen(grey_video, lines, found, "", True, lambda text, _: stages.append(text))
     assert stages == ["Loading the second model", "Listening again: 1 of 1"]
     told = capsys.readouterr().out
-    assert "Loaded the second speech model in" in told and "listened to 1 words again" in told
+    assert "Loaded the second speech model in" in told and "listened to 1 place in" in told
+
+
+def test_an_unsure_word_is_heard_once_more_with_more_sound(grey_video, monkeypatch):
+    lines, stages, asked = (
+        _lines("we saw Tracy Morganen and then he unbefriended all of us"),
+        [],
+        [],
+    )
+
+    def hear(path, second):
+        asked.append(path)
+        if len(asked) == 1:
+            return "we saw Tracy Morgan and then something else with " * 2
+        return "we saw Tracy Morgan and then he unfriended all of us"
+
+    monkeypatch.setattr(wordcheck, "_hear", hear)
+    monkeypatch.setattr(wordcheck, "_load_second", lambda: 0.0)
+    monkeypatch.setattr(wordcheck, "_have_second_model", lambda: True)
+    found = wordcheck.strange(lines)
+    answers = wordcheck.listen(
+        grey_video, lines, found, "", True, lambda text, _: stages.append(text)
+    )
+    assert [one["text"] for one in answers] == ["Morgan", "unfriended"]
+    assert len(asked) == 2 and stages[-1] == "Listening to unsure words once more: 1 of 1"
+
+
+def test_the_second_model_is_found_without_the_internet(tmp_path, monkeypatch):
+    """Files that Relent does not need can be missing. One that it needs cannot."""
+    folder = tmp_path / f"models--{wordcheck.SECOND_MODEL.replace('/', '--')}"
+    snapshot = folder / "snapshots" / ("a" * 40)
+    (snapshot / "onnx").mkdir(parents=True)
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text("a" * 40, encoding="utf-8")
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
+    for name in wordcheck.SECOND_FILES:
+        assert not wordcheck._have_second_model()
+        (snapshot / name).write_text("{}", encoding="utf-8")
+    assert wordcheck._second_folder() == snapshot
+    asked = {}
+    monkeypatch.setattr("onnx_asr.load_model", lambda *_, **more: asked.update(more) or object())
+    wordcheck._second_model.cache_clear()
+    wordcheck._second_model()
+    wordcheck._second_model.cache_clear()
+    assert asked["path"] == snapshot
+
+
+def test_a_single_letter_is_not_asked():
+    assert wordcheck.is_known("U.") and wordcheck.is_known("P")

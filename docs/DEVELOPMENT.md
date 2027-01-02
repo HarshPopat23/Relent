@@ -76,6 +76,13 @@ pytest tests/test_script_generator.py -v
 pytest tests/ --cov=core --cov=utils
 ```
 
+### Testing With Real Videos and a Real Browser
+These scripts work with the projects on your computer and do not change them. Each one explains itself with `--help`.
+
+- `scripts/demo_test.py`: color, captions and zooms together in one video.
+- `scripts/color_test.py`, `scripts/caption_test.py`, `scripts/zoom_test.py`: one skill at a time.
+- `scripts/app_test.py`: uses the app in Chrome or Edge. It needs `pip install playwright`, but no browser download.
+
 ### Writing Mock Fixtures
 Use `unittest.mock.patch` or `pytest` fixtures in `tests/conftest.py` when testing functions that invoke LLM chains or run FFmpeg subprocesses.
 
