@@ -54,8 +54,8 @@ def _plan_key(video_path: str, timeline: dict, lines: list[dict]) -> str:
         # Its phrases changed once: they do not mix two sentences any more.
         style.append("sentences")
     if style[0] in poster.LOOKS:
-        # Here the plan also has the colors.
-        style.append(poster.color_of(timeline))
+        # Here the plan also has the colors. "one place": the words do not jump any more.
+        style += [poster.color_of(timeline), "one place"]
     return _key(_crop_key(video_path, timeline), style, said)
 
 

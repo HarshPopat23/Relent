@@ -4,6 +4,7 @@ Three steps, and no AI model: split the speech into short phrases, give every wo
 place that keeps the face free, and write it as an ASS file that FFmpeg draws on the video.
 """
 
+import filecmp
 import math
 import re
 import shutil
@@ -963,7 +964,8 @@ def font_folder(folder: str) -> str:
     """Copy the fonts next to the caption files. FFmpeg cannot open every Windows path."""
     for file in [*FONT_FILE.parent.glob("*.otf"), *FONT_FILE.parent.glob("*.ttf")]:
         target = Path(folder) / "fonts" / file.name
-        if not target.is_file() or target.stat().st_size != file.stat().st_size:
+        # Two versions of a font can have the same size, so the time counts too.
+        if not target.is_file() or not filecmp.cmp(file, target):
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(file, target)
+            shutil.copy2(file, target)
     return f"{folder}/fonts"

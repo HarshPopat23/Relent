@@ -14,7 +14,9 @@ function PosterWord({ word, name }) {
   }
   const [from, to] = word.ink;
   const much = Math.min(1, Math.max(0, (word.light - 0.2) / 0.45));
-  const shadow = `drop-shadow(0 0 ${word.size * (0.04 + 0.03 * much)}px rgb(0 0 0 / ${0.55 + 0.35 * much}))`;
+  const near = `drop-shadow(0 0 ${word.size * 0.04}px rgb(0 0 0 / ${0.5 + 0.4 * much}))`;
+  // On a light picture a second shadow makes the edge of the letters stronger.
+  const shadow = much > 0.1 ? `drop-shadow(0 0 ${word.size * 0.02}px rgb(0 0 0 / ${0.8 * much})) ${near}` : near;
   const glow = word.glow ? ` drop-shadow(0 0 ${word.size * 0.11}px ${to}70)` : '';
   return (
     <>

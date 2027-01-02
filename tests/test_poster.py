@@ -1,6 +1,7 @@
-"""The caption styles "signature" and "magazine": rows, colors, places, the drawn line, the files."""
+"""The caption styles of core/poster.py: rows, colors, places, the drawn line, the files."""
 
 import subprocess
+import time
 from fractions import Fraction
 
 import numpy
@@ -12,7 +13,7 @@ from core import caption_plan, captions, poster, spotlight, video_clipper
 from core.timeline import EditError, apply_op, new_timeline, output_words
 from utils.ffmpeg import ffmpeg_path
 
-STYLES = ["signature", "magazine"]
+STYLES = ["signature", "magazine", "marker", "script"]
 TALK = "I had an existential crisis. I realized that I was going to die one day and that really scared me."
 
 
@@ -69,7 +70,8 @@ def test_one_word_of_each_phrase_is_large_and_has_the_color(style):
         large = [word for word in phrase if word["key"]]
         # "I did": one letter goes into the large row.
         assert len([word for word in large if len(word["text"]) > 1]) == 1
-        assert all(word["ink"][0] != "#FFFFFF" for word in large)
+        color = poster.COLORS[poster.LOOKS[style]["color"]][False]
+        assert all(tuple(word["ink"]) == tuple(color) for word in large)
         assert all(word["size"] < large[0]["size"] for word in phrase if not word["key"])
     other = [word["text"] for word in words if not word["key"]]
     assert all(text == text.upper() for text in other) == (style == "magazine")
@@ -106,7 +108,10 @@ def test_the_line_comes_at_the_end_of_a_sentence_and_only_there():
         assert line["start"] > max(word["start"] for word in before)
         assert line["until"] - line["start"] >= poster.LINE_SECONDS + poster.LINE_SEEN - 1e-6
         assert len(line["path"]) == 3
-    assert not [word for word in _placed("magazine") if word["path"]]
+    for style in ("magazine", "script"):
+        assert not [word for word in _placed(style) if word["path"]]
+    marker = [word["ink"][0] for word in _placed("marker") if word["path"]]
+    assert set(marker) == {poster.COLORS["yellow"][False][0]}
 
 
 def test_no_line_when_the_video_ends_at_once():
@@ -120,6 +125,15 @@ def test_words_keep_off_the_face(style):
     for word in _placed(style, seen=_seen([face])):
         if not word["path"]:
             assert _ink(word)[1] > 0.5 * 1920
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_words_get_smaller_when_there_is_little_room_under_the_face(style):
+    text = "using your audio we can create engaging TikTok captions for both of us"
+    for word in _placed(style, text=text, seen=_seen([(0.3, 0.38, 0.65, 0.62)])):
+        if not word["path"]:
+            assert _ink(word)[1] >= 0.62 * 1920
+            assert word["size"] >= 0.05 * 1080
 
 
 @pytest.mark.parametrize("style", STYLES)
@@ -143,6 +157,8 @@ def test_the_color_of_each_style():
     again = apply_op(chosen, {"type": "set", "caption_style": "signature"})
     other = apply_op(chosen, {"type": "set", "caption_style": "magazine"})
     assert poster.color_of(again) == "green" and poster.color_of(other) == "yellow"
+    assert poster.color_of(_timeline("marker")) == "yellow"
+    assert poster.color_of(_timeline("script")) == "white"
     with pytest.raises(EditError):
         _timeline("signature", caption_color="pink")
     assert set(poster.COLORS) == set(spotlight.COLORS)
@@ -156,7 +172,7 @@ def test_a_new_color_needs_a_new_plan(tmp_path):
         for style in STYLES
         for color in ("red", "green")
     }
-    assert len(keys) == 4
+    assert len(keys) == 2 * len(STYLES)
 
 
 @pytest.fixture(scope="module")
@@ -184,7 +200,14 @@ def test_the_finished_video_shows_the_words_where_the_plan_says(
         video_clipper.render_timeline(grey_video, timeline, lines, crops=crops, plan=plan)
     )
     words = [word for word in plan["words"] if not word["path"]]
-    until = min(word["until"] for word in words)
+    # The first moment at which a phrase is complete, before a line is drawn under it.
+    lines_from = min([word["start"] for word in plan["words"] if word["path"]], default=99.0)
+    until = min(
+        until
+        for until in {word["until"] for word in words}
+        if until - 0.16 < lines_from
+        and all(until - word["start"] > 0.3 for word in words if word["until"] == until)
+    )
     now = [word for word in words if word["until"] == until]
     film.set(cv2.CAP_PROP_POS_FRAMES, int((until - 0.16) * 25))
     picture = film.read()[1].astype(int)
@@ -220,3 +243,136 @@ def test_spotlight_does_not_mix_two_sentences():
     assert " ".join(parts).replace(".", "").lower() == (
         "your belief system exactly that is good for all of us"
     )
+
+
+def _said(text, kind="tall"):
+    """The phrases of this text, with the large word in capitals."""
+    found = []
+    for phrase in poster.phrases(output_words(_timeline(), [_line(text)]), kind):
+        most = max(phrase["words"], key=lambda word: word["weight"])
+        loud = most["weight"] > poster.MATTERS
+        words = phrase["words"]
+        found.append(
+            " ".join(w["text"].upper() if loud and w is most else w["text"] for w in words)
+        )
+    return found
+
+
+def test_a_phrase_does_not_end_before_the_words_that_belong_to_it():
+    for text in (
+        "I work with a lot of companies before we actually began the project",
+        "he is a football player whose career ended in a scandal",
+        "I shot a movie over the summer called Trust the Man",
+        "and so I told my dad that I was hanging out with my kid",
+    ):
+        for phrase in _said(text)[:-1]:
+            last = phrase.lower().split()[-1]
+            assert last not in {"we", "a", "my", "the", "whose", "called", "that", "and"}, phrase
+            assert not phrase.lower().endswith(("a lot", "hanging"))
+
+
+def test_a_small_word_is_never_the_large_one():
+    assert _said("that and let me") == ["that and let me"]
+    words = [word for word in _placed("marker", text="that and let me") if not word["path"]]
+    # Without a strong word: one size, and no color.
+    assert len({word["size"] for word in words}) == 1
+    assert {word["ink"][0] for word in words} == {"#FFFFFF"}
+    large = {word for phrase in _said(TALK) for word in phrase.split() if word.isupper()}
+    assert not large & {"THAT", "AND", "WAS", "TO"}
+
+
+def _phrases(words):
+    groups = {}
+    for word in words:
+        if not word["path"]:
+            groups.setdefault(word["until"], []).append(word)
+    return [groups[until] for until in sorted(groups)]
+
+
+def _middle(group):
+    left = min(word["x"] for word in group)
+    return (left + max(word["x"] + word["width"] for word in group)) / 2
+
+
+LONG = " ".join([TALK, "We went to the mountain with my daughter. It was a wonderful summer."])
+
+
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("size", [(1080, 1920), (1920, 1080)])
+def test_words_stay_at_one_place_while_the_camera_stays(style, size):
+    # The person moves a little, and the light behind the words changes.
+    seen = _seen([(0.3, 0.15, 0.6, 0.45)], seconds=13)
+    for number, one in enumerate(seen):
+        move = 0.02 * (number % 3)
+        one["faces"] = [(0.3 + move, 0.15 + move, 0.6 + move, 0.45 + move)]
+        one["light"] = one["light"] + (230 if number % 7 == 0 else 60)
+    groups = _phrases(_placed(style, size, LONG, seen))
+    assert len(groups) >= 5
+    middles = [_middle(group) for group in groups]
+    heights = [sum(word["y"] for word in group) / len(group) for group in groups]
+    assert max(middles) - min(middles) < 0.1 * size[0]
+    assert max(heights) - min(heights) < 0.12 * size[1]
+    assert len({word["dark"] for group in groups for word in group}) == 1
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_a_pattern_on_a_shirt_does_not_move_the_words_but_a_title_does(style):
+    face, size = (0.35, 0.1, 0.65, 0.3), (1080, 1920)
+
+    def heights(top, bottom, left, right):
+        # The pattern is found in some pictures only, because the person moves.
+        seen = _seen([face])
+        for number, one in enumerate(seen):
+            one["text"] = one["text"].copy()
+            one["text"][top:bottom, left:right] = 255 if number % 9 < 4 else 0
+        return [
+            sum(word["y"] for word in group) / len(group)
+            for group in _phrases(_placed(style, size, seen=seen))
+        ]
+
+    shirt = heights(12, 24, 11, 21)
+    assert max(shirt) - min(shirt) < 0.12 * 1920
+    for height in heights(25, 32, 0, 32):
+        assert height < 26 / 32 * 1920
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_a_corrected_word_is_in_the_player_and_in_the_finished_video(
+    style, grey_video, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(video_clipper, "REEL_DIR", str(tmp_path))
+    app = server.create_app(data_dir=tmp_path / "data", vector_dir=tmp_path / "vector_db")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        line = _line("we have a great kwestion for you.")
+        result = {"title": "Talk", "segments": [line], "transcript": line["text"]}
+        store = client.app.state.store
+        project = store.create_project("Talk", grey_video, result, _timeline(style, 6.0))
+        url = f"/api/projects/{project}"
+
+        def plan():
+            for _ in range(200):
+                answer = client.post(f"{url}/caption-plan", json={}).json()
+                if "plan" in answer:
+                    return [word["text"] for word in answer["plan"]["words"] if not word["path"]]
+                time.sleep(0.1)
+            raise AssertionError("no plan")
+
+        def has(words, text):
+            return any(word.lower() == text for word in words)
+
+        assert has(plan(), "kwestion")
+        body = {"line": 0, "word": 4, "was": "kwestion", "text": "question", "everywhere": False}
+        answer = client.post(f"{url}/words", json=body)
+        assert answer.status_code == 200, answer.text
+        new = plan()
+        assert has(new, "question") and not has(new, "kwestion")
+        # The finished video is made from the same words.
+        written = []
+        write = poster.write
+        monkeypatch.setattr(
+            poster, "write", lambda placed, *a: written.extend(placed) or write(placed, *a)
+        )
+        saved = client.get(url).json()["segments"]
+        video_clipper.render_timeline(grey_video, _timeline(style, 6.0), saved)
+        assert has([word["text"] for word in written], "question")

@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- In "Signature" and "Magazine" all words of one camera stand at one place, and dark and white letters do not change there. Before, the words jumped. They leave their place only for a face or a real title.
+- In the same styles a small word such as "so", "let" or "even" is never the large one. A phrase without a strong word has one quiet size.
+- Phrases end where a person rests: not after "before we", "a lot", "I told my" or "a player whose".
+- White letters have a stronger shadow on light pictures, so they can be read on a white shirt or a window.
 - "Spotlight" does not mix two sentences any more: "Exactly" comes after "your belief system", not with it. When two very short sentences must share a phrase, a dot stands between them.
 - Zooms move like a camera. The picture goes to the face and not only closer, it starts and stops softly, and it still comes a little closer while it stays. In the middle of a shot it goes back slowly and does not jump. The usual sizes are a little stronger.
 - When several people sit in one wide picture, automatic zooms and "Camera angles" show the person who speaks, like a second camera, and the wide picture comes back in between. Each zoom block has a choice for who is in it. It works on your computer, with the speaker model that vertical videos use already.
@@ -28,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Your edit" opens on the first picture of the edit, not on the start of the whole video, which was often black.
 
 ### Added
+- Caption style "Marker": written by hand with a thick marker, with a large yellow word and a line under the last one.
+- Caption style "Script": round letters that hold each other, like a sign above a shop.
 - Caption style "Signature": the word that matters is large and red, in letters with serifs, the words around it are white and stand close to it. At the end of a sentence a line is drawn by hand under the words.
 - Caption style "Magazine": a large yellow word with serifs between small capitals, like the title of a magazine.
 - Both styles work in the `/caption` window, the preview, the player and the finished video, and in every shape. Words come when they are said. On a white wall or shirt the letters are dark. Colors: red, yellow, green or white, also for "Spotlight".

@@ -50,6 +50,29 @@ const STYLES = [
     ),
   },
   {
+    id: 'marker',
+    name: 'Marker',
+    about: 'Written by hand with a thick marker. The word that matters is large and yellow.',
+    sample: (color) => (
+      <span className="cap-mark">
+        <b>you know the one</b>
+        <em style={{ color: CAPTION_COLORS[color][0] }}>question</em>
+        <svg viewBox="0 0 100 20" aria-hidden="true"><path style={{ stroke: CAPTION_COLORS[color][0] }} d="M1 3C40 0 99-2 99 4S18 8 18 13S60 14 74 19" /></svg>
+      </span>
+    ),
+  },
+  {
+    id: 'script',
+    name: 'Script',
+    about: 'Round letters that hold each other, like a sign above a shop.',
+    sample: (color) => (
+      <span className="cap-script">
+        <b>you know the one</b>
+        <em style={{ color: CAPTION_COLORS[color][0] }}>question</em>
+      </span>
+    ),
+  },
+  {
     id: 'clean',
     name: 'Clean',
     about: 'One line at the bottom, white with a black edge.',

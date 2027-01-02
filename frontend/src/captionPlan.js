@@ -5,7 +5,7 @@ const ACTIVE = new Set(['waiting', 'running', 'cancelling']);
 /** True for a style whose words have their own places. "clean" is only one line at the bottom. */
 export const isStyled = (timeline) => (timeline?.caption_style || 'clean') !== 'clean';
 // The styles with a color, and the color that they have first. The same as in core/poster.py.
-export const FIRST_COLORS = { spotlight: 'yellow', signature: 'red', magazine: 'yellow' };
+export const FIRST_COLORS = { spotlight: 'yellow', signature: 'red', magazine: 'yellow', marker: 'yellow', script: 'white' };
 // The color of the word that is said, and of the other words. The same as COLORS in core/spotlight.py.
 export const CAPTION_COLORS = {
   yellow: ['#FFD60A', '#FFFFFF'],

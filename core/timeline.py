@@ -11,9 +11,9 @@ from fractions import Fraction
 SHAPES = ("source", "vertical", "square")
 # "clean" is one line at the bottom. The others are drawn by core/captions.py, core/spotlight.py
 # and core/poster.py.
-CAPTION_STYLES = ("clean", "big_small", "spotlight", "signature", "magazine")
+CAPTION_STYLES = ("clean", "big_small", "spotlight", "signature", "magazine", "marker", "script")
 # The color of the word that is said, or of the large word. The first one is the usual one of
-# "spotlight". "signature" and "magazine" have their own usual color, see poster.LOOKS.
+# "spotlight". The styles after it have their own usual color, see poster.LOOKS.
 CAPTION_COLORS = ("yellow", "green", "white", "red")
 # A zoom is a part of the source video with a kind and a size, see core/zoom.py. "angle" is what the
 # user calls "Camera angles": the picture stays closer for a whole sentence.

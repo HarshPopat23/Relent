@@ -7,7 +7,8 @@
 
 It makes a wide and a vertical video of each style and writes captions.json: the time of each render, every word
 with its place, and how often a word stands over a face or over text in the picture, for example a
-sign. Your project does not change.
+sign. For the styles of core/poster.py also how often the words jump while the camera stays, and
+change between white and dark. Your project does not change.
 """
 
 import argparse
@@ -34,6 +35,13 @@ from core.timeline import (  # noqa: E402
 from utils.ffmpeg import frame_rate, media_info  # noqa: E402
 
 
+def _height(word: dict) -> float:
+    """How high the letters of this word are. Each font has other ones."""
+    if word.get("font") in poster.FONTS:
+        return -float(poster._shape(word["text"], word["font"], word["size"])[1].min())
+    return 0.73 * word["size"]
+
+
 def over_faces(words: list[dict], seen: list[dict], width: int, height: int) -> dict:
     """In how many checked pictures a word covers more than 2% of the biggest face."""
     checked, covered, most = 0, 0, 0.0
@@ -46,7 +54,7 @@ def over_faces(words: list[dict], seen: list[dict], width: int, height: int) -> 
         part = 0.0
         for word in now:
             wide = min(right, word["x"] + word["width"]) - max(left, word["x"])
-            high = min(bottom, word["y"]) - max(top, word["y"] - 0.73 * word["size"])
+            high = min(bottom, word["y"]) - max(top, word["y"] - _height(word))
             part += max(0, wide) * max(0, high) / ((right - left) * (bottom - top))
         checked, covered, most = checked + 1, covered + int(part > 0.02), max(most, float(part))
     return {"pictures": checked, "word_over_face": covered, "most_percent": round(most * 100, 1)}
@@ -68,6 +76,29 @@ def over_text(words: list[dict], seen: list[dict], width: int, height: int) -> i
                 covered += 1
                 break
     return covered
+
+
+def jumps(words: list[dict], seen: list[dict], width: int, height: int) -> dict:
+    """How often the next phrase stands at another place, or has other letters, in one camera."""
+    changes = [one["new"] for one in seen if one.get("new") is not None]
+    groups = {}
+    for word in words:
+        if not word["path"]:
+            groups.setdefault(word["until"], []).append(word)
+    found, last = {"phrases_in_one_camera": 0, "jumps": 0, "white_dark_changes": 0}, None
+    for until in sorted(groups):
+        group = groups[until]
+        camera = sum(new <= min(word["start"] for word in group) + 0.05 for new in changes)
+        left = min(word["x"] for word in group)
+        right = max(word["x"] + word["width"] for word in group)
+        x, y = (left + right) / 2, sum(word["y"] for word in group) / len(group)
+        if last and last[0] == camera:
+            found["phrases_in_one_camera"] += 1
+            far = abs(x - last[1]) > 0.15 * width or abs(y - last[2]) > 0.15 * height
+            found["jumps"] += int(far)
+            found["white_dark_changes"] += int(last[3] != group[0]["dark"])
+        last = (camera, x, y, group[0]["dark"])
+    return found
 
 
 def main() -> None:
@@ -156,6 +187,8 @@ def main() -> None:
                 words, seen, width, height = plans[-1]
                 entry |= over_faces(words, seen, width, height)
                 entry["word_over_text"] = over_text(words, seen, width, height)
+                if style in poster.LOOKS:
+                    entry |= jumps(words, seen, width, height)
                 keys = ("text", "start", "until", "x", "y", "size")
                 keys += ("on", "off") if style == "spotlight" else ()
                 entry["words"] = [

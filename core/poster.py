@@ -22,9 +22,12 @@ FONTS = {
     "display": ("RelentDisplaySerif.ttf", "Relent Display Serif", -0.03),
     "serif": ("RelentGaramond-Medium.ttf", "Relent Garamond Medium", -0.02),
     "serif_bold": ("RelentGaramond-Bold.ttf", "Relent Garamond Bold", -0.02),
+    "marker": ("RelentMarker.ttf", "Relent Marker", -0.01),
+    # The letters of a script hold each other, so there is no other space between them.
+    "script": ("RelentScript.ttf", "Relent Script", 0.0),
 }
-# The letters that the three small files have. Other words use the big ones.
-SMALL_FILES = {"display": "slanted", "serif": "slanted", "serif_bold": "slanted"}
+# The letters that the small files have. Other words use the big ones.
+SMALL_FILES = dict.fromkeys(("display", "serif", "serif_bold", "marker", "script"), "slanted")
 
 # Colors of the large word, from top to bottom: in a usual place, and on a white wall.
 COLORS = {
@@ -63,25 +66,69 @@ LOOKS = {
         "line": False,
         "sizes": {"tall": 0.31, "even": 0.27, "wide": 0.24},
     },
+    "marker": {
+        "color": "yellow",
+        "key": "marker",
+        "first": ("marker", 0.6),
+        "second": ("marker", 0.6),
+        "last": ("marker", 0.6),
+        "other": WHITE,
+        "capitals": False,
+        "air": 0.02,
+        "line": True,
+        "sizes": {"tall": 0.245, "even": 0.215, "wide": 0.19},
+    },
+    "script": {
+        "color": "white",
+        "key": "script",
+        "first": ("script", 0.6),
+        "second": ("script", 0.6),
+        "last": ("script", 0.6),
+        "other": WHITE,
+        "capitals": False,
+        "air": 0.045,
+        "line": False,
+        "sizes": {"tall": 0.265, "even": 0.23, "wide": 0.205},
+    },
 }
 # The widest row, the smallest letters, as parts of the short side. The letters of a usual and of
 # the longest phrase, and the height at which the words stand when nothing is in the way.
 FORMS = {
-    "tall": (0.84, 0.056, 19, 31, 0.66),
-    "even": (0.8, 0.05, 19, 31, 0.74),
-    "wide": (0.86, 0.046, 20, 33, 0.74),
+    "tall": (0.84, 0.056, 20, 33, 0.66),
+    "even": (0.8, 0.05, 20, 33, 0.74),
+    "wide": (0.86, 0.046, 21, 36, 0.74),
 }
-MAX_WORDS = 7
+MAX_WORDS = 8
 # The line: how high it is as a part of its width, how thick as a part of the large word, and the
 # seconds until it is drawn. It is not drawn when it cannot be seen for this long after that.
 LINE_HEIGHT, LINE_THICK, LINE_SECONDS, LINE_SEEN = 0.2, 0.04, 0.42, 0.15
+# A marker is thicker than a pen, and its line has the color of the large word.
+MARKER_THICK = 0.085
 # "template you | can create": these words belong to the verb after them.
-SUBJECTS = frozenset("you we they he she it i who that this there".split())
+SUBJECTS = frozenset("you it that this there".split())
+# These are never the end of a thought: "before we | began".
+STARTERS = frozenset("we they he she i who a an the".split())
 VERBS = frozenset(
     "can can't could will won't would should may might must do don't does doesn't did didn't have "
     "has had am are is was were want wanted need needed know knew think thought get got go went "
     "say said see saw make made take took feel felt like love just never always".split()
 )
+# The next words belong to these too: "a player whose ...", "a movie called ..."
+OPENERS = frozenset("that whose which whether called".split())
+# "hanging | out with my kid": a verb keeps the small word after it.
+PARTICLES = frozenset("up out off down back away".split())
+# Words that are long enough, but say little. They are never the large word.
+DULL = frozenset(
+    "since whether anything everything everyone someone somebody gets giving give gives given gave "
+    "mean means meant right around sure well able called every same next whole both such able "
+    "anyway though through being done kinda sorta whatever exact else ever almost rather quite let "
+    "us tell told talk talking happen happens happened start starts started keep keeps kept "
+    "become becomes became seem seems seemed has under over before after during until yet".split()
+)
+# What a word must weigh to be large. Without such a word, the phrase has one quiet size.
+MATTERS = 0.0
+# A place at which the words of one camera stand is left only when it is this much worse.
+LEAVES = 1.8
 # The steps of the color from top to bottom in the finished video.
 BANDS = 14
 
@@ -89,6 +136,24 @@ BANDS = 14
 def color_of(timeline: dict) -> str:
     """The color of the large word: what the user chose, or the usual one of this style."""
     return timeline.get("caption_color") or LOOKS[timeline["caption_style"]]["color"]
+
+
+def _weigh(word: dict, last: bool) -> float:
+    """How much a word matters here. The same as in "big and small", but with more dull words."""
+    dull = captions._plain(word["text"]) in DULL
+    return captions._weight(word, last) - (8 if dull else 0)
+
+
+def _belongs(words: list[dict], last: int) -> float:
+    """How much the word before this number needs the next one. More than captions.break_cost."""
+    left, right = (captions._plain(one["text"]) for one in (words[last - 1], words[last]))
+    if words[last - 1]["stop"]:
+        return 0.0
+    cost = 5 if left in SUBJECTS and right in VERBS else 0
+    cost += 7 if left in STARTERS else 0
+    cost += 3 if left in captions.OPEN_WORDS or left in OPENERS else 0
+    cost += 4 if right == "of" else 0
+    return cost + (3.5 if right in PARTICLES and left not in captions.OPEN_WORDS else 0)
 
 
 def phrases(words: list[dict], kind: str) -> list[dict]:
@@ -102,24 +167,33 @@ def phrases(words: list[dict], kind: str) -> list[dict]:
             return math.inf
         until = captions._stays(words, last)
         seconds = until - part[0]["start"]
-        cost = 0.014 * (letters - usual) ** 2 + (2.5 if len(part) == 1 else 0)
-        cost += 7 * max(0, 1 - seconds) + 2 * max(0, seconds - 3)
-        key = part[captions._loudest(part)]
-        cost += 9 * max(0, captions.SHORTEST_BIG - (until - key["start"]))
-        cost += 3 if max(captions._weights(part, until)) <= 0 else 0
+        weights = [_weigh(word, word is part[-1]) for word in part]
+        cost = 0.014 * (letters - usual) ** 2 + (5 if len(part) == 1 else 0)
+        cost += 7 * max(0, 1 - seconds) + 2 * max(0, seconds - 3.2)
+        key = part[max(range(len(part)), key=lambda number: (weights[number], number))]
+        if max(weights) > MATTERS:
+            cost += 9 * max(0, captions.SHORTEST_BIG - (until - key["start"]))
+        else:
+            # Nothing here matters alone, so these words belong to others.
+            cost += 4
         for word, after in zip(part, part[1:], strict=False):
             cost += 4 * word["stop"] + (4 if after["start"] - word["end"] > 0.6 else 0)
-        if last < len(words) and not part[-1]["stop"]:
-            left, right = (captions._plain(one["text"]) for one in (part[-1], words[last]))
-            cost += 5 if left in SUBJECTS and right in VERBS else 0
-        return cost + captions.break_cost(words, first, last)
+        return cost + captions.break_cost(words, first, last) + _ends(words, last)
+
+    def _ends(words: list[dict], last: int) -> float:
+        return _belongs(words, last) if last < len(words) else 0.0
 
     found = captions.split(words, cost_of, MAX_WORDS)
     for phrase, after in zip(found, [*found[1:], None], strict=False):
         captions._give_time(phrase, after)
-        weights = captions._weights(phrase["words"], phrase["end"])
-        for word, weight in zip(phrase["words"], weights, strict=True):
-            word["weight"] = weight
+        said, late = phrase["words"], phrase["end"]
+        for word in said:
+            word["weight"] = _weigh(word, word is said[-1])
+        strong = max(word["weight"] for word in said) > MATTERS
+        for word in said:
+            # A word that is gone at once is not the large one, when there is another one.
+            short = 5 * max(0.0, 0.45 - (late - word["start"]))
+            word["weight"] -= min(short, max(0.0, word["weight"] - 0.1)) if strong else 0
     return found
 
 
@@ -186,7 +260,8 @@ def _row(words: list[dict], name: str, size: int, pad: int) -> dict:
     import numpy
 
     used = [_letters_for(name, word["text"]) for word in words]
-    space = 0.25 * size
+    # The last letter of a script goes into the space after it.
+    space = (0.46 if name == "script" else 0.25) * size
     x, placed, inks = 0.0, [], []
     for word, letters in zip(words, used, strict=True):
         width, high, low = _shape(word["text"], letters, size)
@@ -202,29 +277,38 @@ def _row(words: list[dict], name: str, size: int, pad: int) -> dict:
     return {"words": placed, "width": x - space, "high": high, "low": low, "size": size}
 
 
+def _halves(part: list[dict], most: int = 15) -> list[list[dict]]:
+    """These words in one row, or in two when they are many."""
+    letters = [len(word["text"]) + 1 for word in part]
+    if len(part) < 3 or sum(letters) <= most:
+        return [part] if part else []
+
+    def cost(cut: int) -> float:
+        # A row does not end with "the", just like a phrase.
+        uneven = abs(sum(letters[:cut]) - sum(letters[cut:]))
+        return uneven + 1.5 * max(0.0, captions.break_cost(part, 0, cut))
+
+    cut = min(range(1, len(part)), key=cost)
+    return [part[:cut], part[cut:]]
+
+
+def _quiet(words: list[dict]) -> list[list[dict]]:
+    """The rows of a phrase without a word that matters."""
+    return _halves(words, 18)
+
+
 def _parts(words: list[dict], look: dict) -> tuple[list, list, list]:
     """(rows before, the large row, rows after). A row is (words, letters, part of the size)."""
     weights = [captions._known_weight(word) for word in words]
+    if max(weights) <= MATTERS:
+        return [], _quiet(words)[0], [(part, *look["first"]) for part in _quiet(words)[1:]]
     key = max(range(len(words)), key=lambda number: (weights[number], number))
-
-    def halves(part: list[dict]) -> list[list[dict]]:
-        letters = [len(word["text"]) + 1 for word in part]
-        if len(part) < 3 or sum(letters) <= 15:
-            return [part] if part else []
-
-        def cost(cut: int) -> float:
-            # A row does not end with "the", just like a phrase.
-            uneven = abs(sum(letters[:cut]) - sum(letters[cut:]))
-            return uneven + 1.5 * max(0.0, captions.break_cost(part, 0, cut))
-
-        cut = min(range(1, len(part)), key=cost)
-        return [part[:cut], part[cut:]]
 
     first = key
     if key and sum(len(word["text"]) for word in words[:key]) == 1:
         # "I did": one letter alone in a row looks like a mistake.
         first = 0
-    before, after = halves(words[:first]), halves(words[key + 1 :])
+    before, after = _halves(words[:first]), _halves(words[key + 1 :])
     if len(before) == 1:
         # Small words alone are quiet: "a", "of the". Else the first row is strong.
         strong = max(captions._known_weight(word) for word in before[0]) > 0
@@ -239,18 +323,22 @@ def _parts(words: list[dict], look: dict) -> tuple[list, list, list]:
 def _block(words: list[dict], look: dict, size: int, widest: float, least: int) -> dict:
     """All rows, so close that their letters almost touch. It starts at 0, 0."""
     upper, key, lower = _parts(words, look)
-    if captions._known_weight(key[-1]) <= 0:
-        # No word here matters more than another, so the large one is not that large.
-        size = round(0.72 * size)
+    quiet = max(captions._known_weight(word) for word in words) <= MATTERS
+    letters = look["key"]
+    if quiet:
+        # No word here matters more than another, so all have the size of the other words.
+        letters, share = look["first"]
+        whole, size = size, max(least, round(share * size))
+        key = [{**word, "text": _said(word, look)} for word in key]
     pad = round(widest)
     while True:
-        middle = _row(key, look["key"], size, pad)
+        middle = _row(key, letters, size, pad)
         if middle["width"] <= widest or size <= least:
             break
         size = max(least, min(size - 1, int(size * widest / middle["width"])))
 
     def other(part: list[dict], name: str, share: float) -> dict:
-        now = max(least, round(share * size))
+        now = size if quiet else max(least, round(share * size))
         said = [{**word, "text": _said(word, look)} for word in part]
         row = _row(said, name, now, pad)
         if row["width"] > widest:
@@ -260,7 +348,7 @@ def _block(words: list[dict], look: dict, size: int, widest: float, least: int) 
     above = [other(*part) for part in reversed(upper)]
     below = [other(*part) for part in lower]
     for word in middle["words"]:
-        word["key"] = True
+        word["key"] = not quiet
     placed = list(middle["words"])
     left, right = 0.0, middle["width"]
     high, low = middle["high"].copy(), middle["low"].copy()
@@ -284,9 +372,11 @@ def _block(words: list[dict], look: dict, size: int, widest: float, least: int) 
     line = None
     if look["line"]:
         # As wide as the last row, but not too short and not wider than all rows.
+        size = whole if quiet else size
         wide = min(max(under[1] - under[0], 1.7 * size), 1.1 * (right - left), widest)
         from_x = min(max(left, under[0] - 0.02 * size), max(left, right - wide))
-        line = (from_x, bottom + 0.1 * size, wide, LINE_THICK * size)
+        thick = MARKER_THICK if look["key"] == "marker" else LINE_THICK
+        line = (from_x, bottom + 0.1 * size, wide, thick * size)
     placed = [{**word, "x": word["x"] - left, "y": word["y"] - top} for word in placed]
     block = {"words": placed, "width": right - left, "height": bottom - top, "line": None}
     if line:
@@ -310,7 +400,7 @@ def _nearest(edge, row, upward, air, span, level, last) -> tuple[float, float]:
     room = (right - left) - row["width"]
     ways = [left + room * step / 16 for step in range(17)]
     # Letters beside each other also need some air.
-    wide = max(1, round(0.05 * row["size"]))
+    wide = max(1, round(0.08 * row["size"]))
     # A row never goes up or down so far that it looks like one row with the one before it.
     least = abs(level) + (0.5 * last["size"] if upward else 0.52 * row["size"])
     best = None
@@ -319,12 +409,12 @@ def _nearest(edge, row, upward, air, span, level, last) -> tuple[float, float]:
         first, stop = max(0, at), min(len(edge), at + len(ink))
         part, there = ink[first - at : stop - at], edge[first:stop]
         far = least
-        for step in (-wide, 0, wide):
+        for step in (-wide, -wide // 2, 0, wide // 2, wide):
             other = numpy.roll(there, step)
             gap = (part - other).max() if upward else (other - part).max()
             far = max(far, float(gap) + air)
         side = abs(x + row["width"] / 2 - (left + right) / 2)
-        cost = far + 0.16 * side
+        cost = far + 0.34 * side
         if best is None or cost < best[0] - 1e-6:
             best = cost, x, far
     return best[1], best[2]
@@ -360,98 +450,207 @@ def _line_of(phrase: dict, shot: dict, last: float) -> tuple[float, float] | Non
 def place(
     found: list[dict], seen: list[dict], width: int, height: int, style: str, color: str
 ) -> list[dict]:
-    """A size, letters, color and a place for every word. The face stays free."""
+    """A size, letters, color and a place for every word. The face stays free.
+
+    While the camera stays the same, all phrases stand around the same point and have the same kind
+    of color. Words that jump from side to side cannot be read.
+    """
     look, kind, short = LOOKS[style], captions.kind_of(width, height), min(width, height)
     size, (wide, least, _, _, usual) = look["sizes"][kind], FORMS[kind]
     side, top, bottom = captions.EDGES[kind]
     box = (side * width, top * height, (1 - side) * width, bottom * height)
     widest = min(wide * short, box[2] - box[0])
     changes = [one["new"] for one in seen if one.get("new") is not None]
-    last, was_dark, result = None, False, []
     # The pictures were looked at about three times a second, up to the end of the edit.
     ends = max((one["at"] for one in seen), default=0.0) + 0.34
+
+    def blocks(words: list[dict], drawn) -> list[tuple]:
+        """This phrase in each size: (what a small size costs, block, height with the line)."""
+        sizes = []
+        for scale in (1.0, 0.85, 0.72, 0.6, 0.48):
+            now = round(scale * size * short)
+            block = _block(words, look, now, widest, round(least * short))
+            tall = block["height"]
+            if drawn and block["line"]:
+                tall = block["line"][1] + LINE_HEIGHT * block["line"][2]
+            sizes.append((2 * (1 - scale), block, tall))
+        return sizes
+
+    shots = []
     for phrase in found:
         for shot in captions._shots(phrase, changes):
             now = captions._during(shot, seen)
             head = captions._head(shot, seen, width, height)
-            free = captions._Free(now, head is not None, width, height)
-            if any(abs(shot["start"] - at) < 0.05 for at in changes):
-                # Another camera: the words may stand somewhere else.
-                last = None
             drawn = _line_of(phrase, shot, ends)
-            best = None
-            for scale in (1.0, 0.85, 0.72, 0.6):
-                block = _block(
-                    shot["words"], look, round(scale * size * short), widest, round(least * short)
-                )
-                tall = block["height"]
-                if drawn and block["line"]:
-                    tall = block["line"][1] + LINE_HEIGHT * block["line"][2]
-                spot = _spot(block["width"], tall, free, head, box, usual * height, last)
-                cost = spot[0] + 2 * (1 - scale)
-                if best is None or cost < best[0]:
-                    best = cost, block, spot[1], spot[2], tall
-                if spot[0] < 0.45:
-                    break
-            _, block, x, y, tall = best
-            last = x + block["width"] / 2, y + tall / 2
-            area = x, y, x + block["width"], y + block["height"]
-            # Not one phrase dark and the next one white on the same shirt.
-            dark = free.share(free.pales, area) >= (0.82 if was_dark and last else 0.9)
-            was_dark = dark
-            for word in block["words"]:
-                if word["start"] >= shot["end"]:
-                    continue
-                here = {**word, "x": word["x"] + x, "y": word["y"] + y, "dark": dark}
-                here |= {"start": max(word["start"], shot["start"]), "until": shot["end"]}
-                here["still"] = shot["start"] > phrase["start"] and word["start"] < shot["start"]
-                here["light"] = captions._light(here, now, width, height)
-                large = word.get("key", False)
-                here["ink"] = list(
-                    COLORS[color][dark] if large else (INK, INK) if dark else look["other"]
-                )
-                here["glow"] = bool(large and style == "magazine" and not dark)
-                here["key"], here["path"] = large, None
-                result.append(here)
-            if drawn and block["line"]:
-                result.append(_drawn(block["line"], x, y, drawn, shot["end"], dark))
+            shots.append(
+                {
+                    "phrase": phrase,
+                    "shot": shot,
+                    "now": now,
+                    "head": head,
+                    "free": _free(now, head, width, height),
+                    "drawn": drawn,
+                    "sizes": blocks(shot["words"], drawn),
+                    "camera": sum(at <= shot["start"] + 0.05 for at in changes),
+                }
+            )
+    result, known = [], []
+    for camera in sorted({one["camera"] for one in shots}):
+        here = [one for one in shots if one["camera"] == camera]
+        point = _point(here, box, usual * height, known)
+        for one in here:
+            one["spot"] = _at_point(one, box, point)
+        dark = _is_dark(here)
+        for one in here:
+            result += _put(one, look, color, style, dark and _all_pale(one), width, height)
     return result
 
 
-def _spot(wide, tall, free, head, box, usual, last) -> tuple[float, float, float]:
-    """(cost, x, y) of the best place for a block: under the face, and quiet from phrase to phrase."""
+def _free(now: list[dict], head: dict | None, width: int, height: int):
+    """The map of free places, and in it what looks like text on the clothes of a person."""
+    import numpy
+
+    free = captions._Free(now, head is not None, width, height)
+    texts = numpy.diff(numpy.diff(free.texts, axis=0), axis=1)
+    shirt = numpy.zeros_like(texts)
+    if head:
+        # Under the face, and about two faces wide. Names and titles stand lower than this.
+        half = 0.95 * (head["right"] - head["left"])
+        high, low = head["below"] or head["chin"], 0.78 * height
+        if low > high and head["below"] is None:
+            sides = head["center"] - half, head["center"] + half
+            y0, y1, x0, x1 = free.cells((sides[0], high, sides[1], low))
+            shirt[y0:y1, x0:x1] = texts[y0:y1, x0:x1]
+    free.shirt = numpy.pad(shirt, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+    return free
+
+
+def _trouble(free, area: tuple) -> float:
+    """What these words would cover: a face, text or much detail. 0 is a free place."""
+    y0, y1, x0, x1 = free.cells(area)
+    face = free.share(free.faces, area) * (y1 - y0) * (x1 - x0)
+    cost = free.share(free.cost, area) + 5 * free.share(free.texts, area)
+    # A pattern or a print on a shirt looks like text, but words may stand on it.
+    cost -= 0.85 * (captions.TEXT_COST + 5) * free.share(free.shirt, area)
+    return cost + free.face_weight * face + min(0.25, 100 * face)
+
+
+def _stand(one: dict, step: int, box: tuple, point: tuple) -> tuple[float, float, float]:
+    """(cost, x, y) of a phrase of this size at this point, or as near to it as it can be."""
+    small, block, tall = one["sizes"][step]
     left, top, right, bottom = box
-    center = head["center"] if head else (left + right) / 2
+    free, head, wide = one["free"], one["head"], block["width"]
     start, tight = top, 0.0
     if head:
         # Not higher than the chin. A face that fills the picture leaves no other place.
         chin = (head["below"] or head["chin"]) + 0.01 * free.height
         start = min(max(top, chin), bottom - tall)
         # Too high for the room under the face: smaller words are better than words on the chin.
-        tight = 14 * max(0.0, chin - start) / free.height
-    span = max(0.0, right - left - wide)
-    middles = [start + tall / 2 + max(0.0, bottom - tall - start) * step / 20 for step in range(21)]
-    sides = [left + wide / 2 + span * step / 12 for step in range(13)]
-    sides.append(min(max(center, left + wide / 2), right - wide / 2))
-    if last:
-        sides.append(min(max(last[0], left + wide / 2), right - wide / 2))
-        middles.append(min(max(last[1], start + tall / 2), max(bottom, start + tall) - tall / 2))
-    usual = max(usual, start + tall / 2) if start + tall / 2 < bottom - tall / 2 else usual
+        tight = 34 * max(0.0, chin - start) / free.height
+    x = min(max(point[0] - wide / 2, left), max(left, right - wide))
+    y = min(max(point[1] - tall / 2, start), max(start, bottom - tall))
+    far = abs(x + wide / 2 - point[0]) / free.width + abs(y + tall / 2 - point[1]) / free.height
+    return small + tight + 1.5 * far + _trouble(free, (x, y, x + wide, y + tall)), x, y
+
+
+def _point(here: list[dict], box: tuple, usual: float, known: list) -> tuple[float, float]:
+    """The point around which all phrases of this camera stand: good for all of them together."""
+    left, top, right, bottom = box
+    free, heads = here[0]["free"], [one["head"] for one in here if one["head"]]
+    centers = sorted(head["center"] for head in heads)
+    chins = sorted(head["below"] or head["chin"] for head in heads)
+    center = centers[len(centers) // 2] if heads else (left + right) / 2
+    chin = chins[len(chins) // 2] if heads else None
+    # In a wide picture there is room beside a person too.
+    pull = 4 if free.height > free.width else 2.2
+    # A camera that was there before: the words go back to the same place.
+    before = [
+        point
+        for was, low, point in known
+        if (low is None) == (chin is None)
+        and abs(was - center) < 0.08 * free.width
+        and (chin is None or abs(low - chin) < 0.08 * free.height)
+    ]
+    across = [left + (right - left) * step / 16 for step in range(1, 16)] + [center]
+    down = [top + (bottom - top) * step / 20 for step in range(1, 20)] + [usual]
     best = None
-    for middle in middles:
-        for across in sides:
-            x, y = across - wide / 2, middle - tall / 2
-            area = x, y, x + wide, y + tall
-            # Here the words are close together, so text behind them disturbs more.
-            cost = tight + free.bad(area) + 5 * free.share(free.texts, area)
-            cost += 4 * abs(across - center) / free.width + 0.9 * abs(middle - usual) / free.height
-            if last:
-                # Words that jump are hard to read.
-                cost += 0.5 * abs(across - last[0]) / free.width
-                cost += 0.7 * abs(middle - last[1]) / free.height
-            if best is None or cost < best[0] - 1e-9:
-                best = cost, x, y
-    return best
+    for point in [(x, y) for x in across for y in down] + before[-1:]:
+        # One difficult phrase must not decide for all the others, so more than 2 counts less.
+        costs = [_stand(one, 0, box, point)[0] for one in here]
+        cost = sum(min(one, 2 + 0.3 * (one - 2)) for one in costs) / len(costs)
+        cost += (
+            pull * abs(point[0] - center) / free.width + 0.9 * abs(point[1] - usual) / free.height
+        )
+        cost -= 0.25 if point in before else 0
+        if best is None or cost < best[0] - 1e-9:
+            best = cost, point
+    known.append((center, chin, best[1]))
+    return best[1]
+
+
+def _at_point(one: dict, box: tuple, point: tuple) -> tuple:
+    """(block, x, y) of a phrase: at the point, smaller at the point, or somewhere else."""
+    best = None
+    for step in range(len(one["sizes"])):
+        cost, x, y = _stand(one, step, box, point)
+        if best is None or cost < best[0]:
+            best = cost, one["sizes"][step][1], x, y
+        if cost - one["sizes"][step][0] < 0.5:
+            break
+    if best[0] < LEAVES:
+        return best[1:]
+    left, top, right, bottom = box
+    for step in (0, 2):
+        for x in range(1, 12):
+            for y in range(1, 16):
+                other = left + (right - left) * x / 12, top + (bottom - top) * y / 16
+                cost, at_x, at_y = _stand(one, step, box, other)
+                # It must be much better, because the words jump there and back.
+                cost += LEAVES * 0.6 + abs(other[0] - point[0]) / one["free"].width
+                cost += abs(other[1] - point[1]) / one["free"].height
+                if cost < best[0]:
+                    best = cost, one["sizes"][step][1], at_x, at_y
+    return best[1:]
+
+
+def _all_pale(one: dict) -> bool:
+    """True when every word of this phrase has a light place behind it, so dark letters are good."""
+    block, x, y = one["spot"]
+    for word in block["words"]:
+        high = y + word["y"] - 0.72 * word["size"]
+        area = (x + word["x"], high, x + word["x"] + word["width"], y + word["y"])
+        if one["free"].share(one["free"].pales, area) < 0.9:
+            return False
+    return True
+
+
+def _is_dark(here: list[dict]) -> bool:
+    """Dark letters for this camera: only when nearly all phrases have a light place."""
+    return sum(_all_pale(one) for one in here) >= 0.8 * len(here)
+
+
+def _put(one, look, color, style, dark, width, height) -> list[dict]:
+    """The words of a phrase with everything that the video and the player need."""
+    (block, x, y), phrase, shot = one["spot"], one["phrase"], one["shot"]
+    result = []
+    for word in block["words"]:
+        if word["start"] >= shot["end"]:
+            continue
+        here = {**word, "x": word["x"] + x, "y": word["y"] + y, "dark": dark}
+        here |= {"start": max(word["start"], shot["start"]), "until": shot["end"]}
+        here["still"] = shot["start"] > phrase["start"] and word["start"] < shot["start"]
+        here["light"] = captions._light(here, one["now"], width, height)
+        large = word.get("key", False)
+        here["ink"] = list(COLORS[color][dark] if large else (INK, INK) if dark else look["other"])
+        here["glow"] = bool(large and style == "magazine" and not dark)
+        here["key"], here["path"] = large, None
+        result.append(here)
+    if one["drawn"] and block["line"]:
+        ink = INK if dark else "#FFFFFF"
+        if style == "marker":
+            ink = COLORS[color][dark][0]
+        result.append(_drawn(block["line"], x, y, one["drawn"], shot["end"], dark, ink))
+    return result
 
 
 @lru_cache(maxsize=1)
@@ -480,7 +679,9 @@ def _stroke() -> tuple:
     return tuple(tuple(part) for part in parts)
 
 
-def _drawn(line: tuple, x: float, y: float, when: tuple, until: float, dark: bool) -> dict:
+def _drawn(
+    line: tuple, x: float, y: float, when: tuple, until: float, dark: bool, ink: str
+) -> dict:
     """The line under the words, as an entry like a word. path: three shapes, drawn one by one."""
     left, top, wide, thick = line[0] + x, line[1] + y, line[2], line[3]
     high = LINE_HEIGHT * wide
@@ -504,10 +705,9 @@ def _drawn(line: tuple, x: float, y: float, when: tuple, until: float, dark: boo
         path.append([list(point) for point in [*one, *reversed(two)]])
     # Its box is the same as that of a word of this size, for the zooms. See caption_boxes.
     size = high / 0.95
-    color = INK if dark else "#FFFFFF"
     entry = {"text": "", "font": "line", "start": when[0], "until": until, "x": left, "width": wide}
     entry |= {"y": top + 0.75 * size, "size": size, "light": 0.0, "dark": dark, "still": False}
-    return {**entry, "ink": [color, color], "glow": False, "key": False, "path": path}
+    return {**entry, "ink": [ink, ink], "glow": False, "key": False, "path": path}
 
 
 def _bgr(color: str) -> str:
@@ -565,8 +765,8 @@ def _word_events(word: dict, times: str, new: bool, go: int, width: int) -> list
     if not word["dark"]:
         # A soft shadow. On a light picture the words need much more of it.
         much = min(1.0, max(0.0, (word["light"] - 0.2) / 0.45))
-        thick, soft = size * (0.014 + 0.03 * much), size * (0.05 + 0.03 * much)
-        clear = f"&H{round(255 * (0.55 - 0.37 * much)):02X}&"
+        thick, soft = size * (0.014 + 0.036 * much), size * (0.05 + 0.02 * much)
+        clear = f"&H{round(255 * (0.55 - 0.45 * much)):02X}&"
         black = f"\\1a{clear}\\3a{clear}\\1c&H000000&\\3c&H000000&"
         events.append(
             f"Dialogue: 0,{times}{{{look}{black}\\bord{thick:.1f}\\blur{soft:.1f}}}{text}"
