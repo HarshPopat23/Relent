@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- The look "Warm" is softer. A grey wall gets a little warm and does not turn olive, and things that are warm already get more color.
+- A look has the same strength in every camera. Where skin or details would suffer, only these parts get less of it, not the whole camera. So one wall has one color in a podcast with several cameras.
 - "Words to check" shows far fewer right words. Places, famous names, short names such as NPR and words such as "can't" or "matinée" are known now, and the same word at several places is one question.
 - The second speech model hears two places at once, so it needs about half the work.
 - In the styles "Signature", "Magazine", "Marker" and "Script" one camera has only white or only dark letters, never both. Words do not stand on a very large title any more, such as the name of a series.
@@ -26,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A zoomed picture is a little sharper, and zooms in vertical videos take about half as long to make.
 
 ### Fixed
+- Words in "Signature", "Magazine", "Marker" and "Script" keep off very large titles with thick letters, for example the name of a series in a white box, and off the bar with the name of a speaker. Around such a title they may be a little smaller, and after it they go back to their height.
+- The color repair measures again after its first step, so very yellow, blue or green videos get better. Skin in deep shade does not turn yellow, and two different places do not get matched like two cameras.
+- The player shows no picture with a wrong color any more when it jumps to the next piece. In "Your edit" the playhead follows when you move a paused video, so the color goes to the piece that you see.
+- The second speech model shows when it is loading. That takes longer than listening to a few words.
 - The download of the second speech model shows how far it is, goes on by itself after a break, and says it first when the disk is too full.
 - The back of a jacket or a hand does not count as a face any more, so captions do not jump away from it. A pattern on a shirt and a microphone do not count as text.
 - A vertical video stands still when the same person only moves. Before, it jumped in dark pictures, and zooms ended there.
@@ -45,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skin stays natural. Relent measures it again after the look, and makes the look softer for a camera where skin or details would suffer. It never makes a person lighter or darker to match somebody else.
 - Color in the chat: "make it warmer", "cinema look", "it is too dark", "black and white", "remove the color".
 - The player shows the colors in "Your edit" with the same tables as the finished video. Captions are drawn after the color, so they keep their own.
+- `scripts/app_test.py` uses the app in a real browser on a copy of one of your projects and compares the player with the finished video. `scripts/second_model_test.py` measures the second speech model.
 - `scripts/color_test.py` makes test videos in every look from one of your projects, and measures skin and flicker.
 - "Words to check" above the transcript: Relent finds words of the edit that do not exist, for example "Morganen", and hears them again in a few seconds of sound. You take the better word with one click. A second speech model (Whisper large-v3-turbo) can be asked too. It is free and runs on your computer.
 - Caption style "Marker": written by hand with a thick marker, with a large yellow word and a line under the last one.

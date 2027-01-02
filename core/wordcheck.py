@@ -206,6 +206,15 @@ def _second_model():
         ) from exc
 
 
+def _load_second() -> float:
+    """Loading takes longer than listening to a few words. So the user sees it. Returns the seconds."""
+    began = time.monotonic()
+    _second_model()
+    took = time.monotonic() - began
+    print(f"Loaded the second speech model in {took:.1f} s.")
+    return took
+
+
 def _hear(path: str, second: bool) -> str:
     if second:
         return str(_second_model().recognize(path, language="en"))
@@ -265,10 +274,13 @@ def listen(
             place = {"number": number, "start": start, "end": end}
             places.append({**place, "words": words, "at": near.index(index)})
     try:
-        if second and places and not _have_second_model():
-            _fetch(report)
+        if second and places:
+            if not _have_second_model():
+                _fetch(report)
+            report("Loading the second model", 0.08)
+            _load_second()
         # The first model is quick, and it hears one place at a time best.
-        groups = _together(places, ROOM if second else 0.0)
+        groups, began = _together(places, ROOM if second else 0.0), time.monotonic()
         for count, group in enumerate(groups):
             report(
                 f"Listening again: {count + 1} of {len(groups)}", 0.1 + 0.85 * count / len(groups)
@@ -282,6 +294,10 @@ def listen(
             for place in group:
                 answers[place["number"]] = compare(words, first + place["at"], again, about)
                 first += len(place["words"])
+        if places:
+            model = "second" if second else "first"
+            took = time.monotonic() - began
+            print(f"The {model} model listened to {len(places)} words again in {took:.1f} s.")
     finally:
         transcriber.unload_transcribers()
         _second_model.cache_clear()

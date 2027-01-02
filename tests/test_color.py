@@ -333,3 +333,44 @@ def test_what_is_measured_is_saved_with_the_pictures(video, tmp_path):
     assert set(again) == set(looks)
     for name in ("colors", "tones", "skin"):
         assert numpy.array_equal(again[0][name], looks[0][name])
+
+
+def test_a_grey_wall_is_warm_and_not_olive():
+    plan = _plan(_looks(), "warm", 75)
+    red, green, blue = color.apply(numpy.uint8([[[100, 100, 100]]]), color.table(plan[0]))[0, 0]
+    assert red > green > blue and red - green >= 4 and red - blue < 20
+
+
+def _room(seed=0, **more):
+    """Two cameras: looks for the first 60 and the next 60 pictures."""
+    first = _looks(skin=(200, 146, 122))
+    second = _looks(shift=3, **more)
+    for one in second.values():
+        one["cut"] = one["camera"] = 60
+    return first | {number + 60: one for number, one in second.items()}
+
+
+@pytest.mark.parametrize("look", [look for look in COLOR_LOOKS if look != "clean"])
+def test_one_wall_has_one_color_in_all_cameras(look):
+    # The second camera sees a person whose skin takes less of a look, and it is a little darker.
+    looks = _room(skin=(238, 176, 150), change=lambda light: light * 0.9)
+    plan = _plan(looks, look, 75, _timeline((0, 120)))
+    assert len(plan) == 2 and plan[0]["amount"] == plan[1]["amount"] == 0.75
+    grey = numpy.uint8([[[100, 100, 100], [150, 150, 150]]])
+    first, second = (color.apply(grey, color.table(one)).astype(int) for one in plan)
+    assert abs(first - second).max() <= 2
+
+
+def test_two_places_are_not_two_cameras_of_one_room():
+    fix = {"tint": (0.0, 0.0), "black": 0.0, "white": 1.0, "middle": 1.0, "color": 1.0}
+    room = color.lab_of(numpy.uint8(COLORS * 40))
+    beach = color.lab_of(numpy.uint8([(90, 170, 220), (230, 210, 160), (40, 120, 60)] * 100))
+    one, other = color._palette(room, fix), color._palette(beach, fix)
+    assert color._alike(one, one) > 0.99 and color._alike(one, other) < color.ONE_ROOM
+
+
+def test_a_very_yellow_video_gets_better_in_the_second_round():
+    looks = _looks(lambda light: light * [1.45, 1, 0.42])
+    fix = _plan(looks)[0]["fix"]
+    assert "too yellow" in fix["why"] and fix["tint"][1] > 0.03
+    assert numpy.hypot(*fix["tint"]) <= color.MOST_TINT + 1e-9

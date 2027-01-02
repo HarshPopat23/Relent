@@ -17,8 +17,8 @@ from core.video_clipper import plan_all
 # A higher number makes all plans new, for example after a change in core/captions.py.
 VERSION = 6
 # The same for what the pictures show. To read them again takes the longest.
-LOOKS_VERSION = 6
-COLOR_VERSION = 1
+LOOKS_VERSION = 7
+COLOR_VERSION = 2
 _STUDIED: dict[str, list] = {}
 # What core/color.py measured of each picture.
 COLORS = ("colors", "tones", "skin")
@@ -103,7 +103,7 @@ def read_looks(folder: Path, video_path: str, rate: str) -> dict[int, dict]:
             # Lists of boxes: how many each picture has, and all of them in one row.
             more = {
                 name: (iter(data[f"{name}_counts"].tolist()), iter(data[name].tolist()))
-                for name in ("far", "lines")
+                for name in ("far", "lines", "titles")
             }
             colors = {name: data[name] for name in COLORS}
             for number, (frame, count) in enumerate(rows):
@@ -135,7 +135,7 @@ def write_looks(folder: Path, video_path: str, rate: str, looks: dict[int, dict]
     frames = sorted(looks)
     faces = [face for frame in frames for face in looks[frame]["faces"]]
     more = {}
-    for name in ("far", "lines"):
+    for name in ("far", "lines", "titles"):
         boxes = [looks[frame].get(name, []) for frame in frames]
         more[f"{name}_counts"] = numpy.array([len(here) for here in boxes])
         every = [box for here in boxes for box in here]
@@ -256,7 +256,9 @@ def color_options(
         strength = 100 if look == "clean" else settings["strength"]
         one = color.settle(near, {"look": look, **settings, "strength": strength})
         # The user sees when Relent made a look softer to keep the skin natural.
-        softer = look != "clean" and one["amount"] < 0.8 * settings["strength"] / 100
+        softer = max(one["calm"], one["hold"]) > 0.5 or (
+            look != "clean" and one["amount"] < 0.95 * settings["strength"] / 100
+        )
         shown = picture if color.nothing(one) else color.apply(picture, color.table(one))
         looks.append({"look": look, "picture": as_text(shown), "softer": softer})
     return {

@@ -565,6 +565,8 @@ def place(
         here = [one for one in shots if one["camera"] == camera]
         point = _point(here, box, usual * height, known)
         for one in here:
+            if known[-1][3]:
+                one["sizes"] = one["sizes"][_off_title(one, box, point)[1] :]
             one["spot"] = _at_point(one, box, point)
         dark = _is_dark(here)
         for one in here:
@@ -634,6 +636,17 @@ def _stand(one: dict, step: int, box: tuple, point: tuple) -> tuple[float, float
     return small + tight + 1.5 * far + _trouble(free, (x, y, x + wide, y + tall)), x, y
 
 
+def _off_title(one: dict, box: tuple, point: tuple) -> tuple[float, int]:
+    """(cost, size) for a phrase beside a big title: rather a little smaller than on its letters."""
+    found = []
+    for step in range(min(3, len(one["sizes"]))):
+        cost, x, y = _stand(one, step, box, point)
+        block, tall = one["sizes"][step][1:]
+        area = x, y, x + block["width"], y + tall
+        found.append((cost + 9 * one["free"].share(one["free"].texts, area), step))
+    return min(found)
+
+
 def _point(here: list[dict], box: tuple, usual: float, known: list) -> tuple[float, float]:
     """The point around which all phrases of this camera stand: good for all of them together."""
     left, top, right, bottom = box
@@ -647,36 +660,36 @@ def _point(here: list[dict], box: tuple, usual: float, known: list) -> tuple[flo
     # A camera that was there before: the words go back to the same place.
     before = [
         point
-        for was, low, point in known
+        for was, low, point, _ in known
         if (low is None) == (chin is None)
         and abs(was - center) < 0.08 * free.width
         and (chin is None or abs(low - chin) < 0.08 * free.height)
     ]
     across = [left + (right - left) * step / 16 for step in range(1, 16)] + [center]
     down = [top + (bottom - top) * step / 20 for step in range(1, 20)] + [usual]
-    # A title where the words usually stand.
-    blocked = False
-    if not heads:
-        wide, tall = 0.1 * free.width, 0.06 * free.height
-        area = center - wide, usual - tall, center + wide, usual + tall
-        blocked = sum(one["free"].share(one["free"].texts, area) for one in here) > 0.3 * len(here)
+    # A very large title, like the name of a series, and nobody in the picture.
+    blocked = not heads and any(look.get("titles") for one in here for look in one["now"])
+    # Words that had to leave their place for a title do not take the next ones with them.
+    height = next((one[2][1] for one in reversed(known) if not one[3]), usual)
     best = None
     for point in [(x, y) for x in across for y in down] + before[-1:]:
         # One difficult phrase must not decide for all the others, so more than 2 counts less.
-        costs = [_stand(one, 0, box, point)[0] for one in here]
+        costs = [0.0 if blocked else _stand(one, 0, box, point)[0] for one in here]
         cost = sum(min(one, 2 + 0.3 * (one - 2)) for one in costs) / len(costs)
         cost += (
             pull * abs(point[0] - center) / free.width + 0.9 * abs(point[1] - usual) / free.height
         )
         cost -= 0.25 if point in before else 0
         # Also after a change of the camera the words stay at the same height, if they can.
-        cost += 1.2 * abs(point[1] - known[-1][2][1]) / free.height if known else 0
-        if known and blocked:
+        cost += (0.5 if blocked else 1.2) * abs(point[1] - height) / free.height if known else 0
+        if blocked:
+            # A place without any letters is better than one near the usual place.
+            cost += sum(_off_title(one, box, point)[0] for one in here) / len(here)
             # Around a title there can be room on both sides. Stay on one.
-            cost += 1.2 * abs(point[0] - known[-1][2][0]) / free.width
+            cost += 1.2 * abs(point[0] - known[-1][2][0]) / free.width if known else 0
         if best is None or cost < best[0] - 1e-9:
             best = cost, point
-    known.append((center, chin, best[1]))
+    known.append((center, chin, best[1], blocked))
     return best[1]
 
 

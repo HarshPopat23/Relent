@@ -27,7 +27,7 @@ export default function ColorLayer({ video, canvas, timeline, plan }) {
       paint(facts?.mediaTime ?? element.currentTime);
       ask();
     };
-    const again = () => { if (element.paused) paint(element.currentTime); };
+    const again = (event) => { if (element.paused || event?.type === 'seeked') paint(element.currentTime); };
     again();
     ask();
     const events = ['seeked', 'pause', 'loadeddata'];

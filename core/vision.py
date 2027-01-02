@@ -753,6 +753,110 @@ def _titles(grey) -> list[tuple[int, int, int, int]]:
     ]
 
 
+def _thick_titles(grey) -> list[tuple[int, int, int, int]]:
+    """Rows of very large thick light letters. _titles only finds thin ones."""
+    import cv2
+    import numpy
+
+    height, square = grey.shape[0], numpy.ones((3, 3), numpy.uint8)
+    edges = cv2.morphologyEx(grey, cv2.MORPH_GRADIENT, square)
+    found = []
+    for limit in (150, 200):
+        marks = (grey > limit).astype(numpy.uint8)
+        _, names, parts, _ = cv2.connectedComponentsWithStats(marks, connectivity=4)
+        letters = []
+        for name, (x, y, wide, high, count) in enumerate(parts.tolist()):
+            if (
+                name == 0
+                or not 0.07 * height < high < 0.3 * height
+                or not 0.12 * high < wide < 2.2 * high
+                or not 0.25 < count / (wide * high) < 0.97
+            ):
+                continue
+            shape = (names[y : y + high, x : x + wide] == name).astype(numpy.uint8)
+            border = shape - cv2.erode(shape, square, borderValue=1)
+            around = edges[y : y + high, x : x + wide][border > 0]
+            # Letters have sharp borders, and lines that are about equally thick.
+            if not around.size or numpy.percentile(around, 30) < 45:
+                continue
+            filled = cv2.copyMakeBorder(shape, 1, 1, 1, 1, cv2.BORDER_CONSTANT)
+            thick = 2 * float(cv2.distanceTransform(filled, cv2.DIST_L2, 3).max())
+            if thick <= 0.5 * high:
+                light = float(numpy.median(grey[y : y + high, x : x + wide][shape > 0]))
+                letters.append((x, y, wide, high, light, thick))
+        rows: list[list[tuple]] = []
+        for one in sorted(letters):
+            for row in rows:
+                last, high = row[-1], max(one[3], *(other[3] for other in row))
+                if (
+                    min(one[3], *(other[3] for other in row)) > 0.55 * high
+                    and abs(one[1] + one[3] - last[1] - last[3]) < 0.08 * high
+                    and -0.15 * high <= one[0] - last[0] - last[2] < 0.45 * high
+                    and abs(one[4] - last[4]) < 30
+                    and 0.5 < one[5] / last[5] < 2
+                ):
+                    row.append(one)
+                    break
+            else:
+                rows.append([one])
+        for row in rows:
+            if len(row) >= 4:
+                top, bottom = min(one[1] for one in row), max(one[1] + one[3] for one in row)
+                found.append((row[0][0], top, max(one[0] + one[2] for one in row), bottom))
+    return found
+
+
+def _tags(picture, written: list) -> list[tuple[int, int, int, int]]:
+    """The bars behind these lines of text, like the one with the name of a speaker."""
+    import cv2
+    import numpy
+
+    height, width = picture.shape[:2]
+    colors = cv2.cvtColor(picture, cv2.COLOR_BGR2LAB).astype(numpy.int16)
+    found = []
+    for x0, y0, x1, y1 in written:
+        high = y1 - y0
+        if high > 0.12 * height or x1 - x0 < 1.2 * high:
+            continue
+        # The color just above and below the letters.
+        air = max(2, high // 5)
+        sides = slice(max(0, x0 - air), x1 + air)
+        rows = (colors[max(0, y0 - air) : y0, sides], colors[y1 : y1 + air, sides])
+        ring = numpy.concatenate([row.reshape(-1, 3) for row in rows])
+        if len(ring) < 10:
+            continue
+        middle = numpy.median(ring, axis=0)
+        if numpy.abs(ring - middle).sum(axis=1).mean() > 40:
+            continue
+        left, top = max(0, x0 - 9 * high), max(0, y0 - 4 * high)
+        part = colors[top : y1 + 4 * high, left : x1 + 9 * high]
+        alike = (numpy.abs(part - middle) < (32, 16, 16)).all(axis=2).astype(numpy.uint8)
+        alike[y0 - top : y1 - top, x0 - left : x1 - left] = 1
+        alike = cv2.morphologyEx(alike, cv2.MORPH_OPEN, numpy.ones((3, 3), numpy.uint8))
+        _, names, parts, _ = cv2.connectedComponentsWithStats(alike, connectivity=4)
+        name = names[(y0 + y1) // 2 - top, (x0 + x1) // 2 - left]
+        x, y, wide, tall, count = parts[name].tolist()
+        if (
+            name == 0
+            # It ends on all sides, and it is a filled bar.
+            or x == 0
+            or y == 0
+            or x + wide == part.shape[1]
+            or y + tall == part.shape[0]
+            or count < 0.72 * wide * tall
+            or not 1.25 * high <= tall <= 0.25 * height
+            or not 2 * tall <= wide <= 0.35 * width
+        ):
+            continue
+        x, y = x + left, y + top
+        along = numpy.arange(x + tall // 2, x + wide - tall // 2, 4)
+        edge = [row for row in (y - 3, y + tall + 3) if 0 <= row < height]
+        outside = numpy.abs(colors[edge][:, along] - middle).sum(axis=2)
+        if outside.size >= 6 and numpy.percentile(outside, 20) >= 22:
+            found.append((x, y, x + wide, y + tall))
+    return found
+
+
 def _maps(picture, faces=()) -> tuple:
     """Three small maps of one picture, 0 to 255: how light it is, its edges, and its text.
 
@@ -776,19 +880,27 @@ def _maps(picture, faces=()) -> tuple:
         return any(face[0] <= x <= face[2] and face[1] <= y <= face[3] for face in faces)
 
     lines = _text_lines(grey)
-    for x0, y0, x1, y1 in _text(grey, lines):
+    written = _text(grey, lines)
+    for x0, y0, x1, y1 in written:
         if on_face((x0, y0, x1, y1)):
             continue
         # Some air around it, so the lines of one sign become one area.
         air = round(0.7 * (y1 - y0)) + 2
         text[max(0, y0 - air) : y1 + air, max(0, x0 - air) : x1 + air] = 255
-    for x0, y0, x1, y1 in _titles(grey):
+    for x0, y0, x1, y1 in _tags(picture, written):
         if not on_face((x0, y0, x1, y1)):
-            air = round(0.3 * (y1 - y0))
+            air = round(0.15 * (y1 - y0))
             text[max(0, y0 - air) : y1 + air, max(0, x0 - air) : x1 + air] = 255
+    large = _titles(grey) + _thick_titles(grey)
+    for x0, y0, x1, y1 in large:
+        if not on_face((x0, y0, x1, y1)):
+            air, side = round(0.3 * (y1 - y0)), round(0.5 * (y1 - y0))
+            text[max(0, y0 - air) : y1 + air, max(0, x0 - side) : x1 + side] = 255
     written = cv2.resize(text, small, interpolation=cv2.INTER_AREA)
     lines = [line for line in lines if not on_face(line)]
-    return light, numpy.clip(busy, 0, 255).astype(numpy.uint8), written, lines
+    # The very large ones, which no caption may stand on.
+    large = [one for one in large if one[3] - one[1] >= 0.09 * len(grey) and not on_face(one)]
+    return light, numpy.clip(busy, 0, 255).astype(numpy.uint8), written, lines, large
 
 
 def _with_last(pictures):
@@ -891,9 +1003,9 @@ def look_at_pieces(
         least = MIN_FACE_HEIGHT * picture.shape[0]
         here = [face for face in every_face if face[3] - face[1] >= least]
         far = [face for face in every_face if face[3] - face[1] < least]
-        *maps, lines = _maps(picture, here)
+        *maps, lines, large = _maps(picture, here)
         still = [line for line in lines if _stands_still(before, picture, line)]
-        return here, far, doubtful, (*maps, still), color.measure(picture, here, wrong)
+        return here, far, doubtful, (*maps, large, still), color.measure(picture, here, wrong)
 
     unsure: dict[int, list] = {}
     total, done = sum((last - first) // every + 1 for first, last in missing), 0
@@ -907,13 +1019,13 @@ def look_at_pieces(
             if report and done % 15 == 0:
                 report("Finding a place for the captions", 0.05 + 0.3 * done / total)
             done += 1
-            light, busy, text, lines = maps
-            faces, far, doubtful, lines = (
+            light, busy, text, large, lines = maps
+            faces, far, doubtful, lines, large = (
                 [
                     (left / size[0], top / size[1], right / size[0], bottom / size[1])
                     for left, top, right, bottom in boxes
                 ]
-                for boxes in (here, far, doubtful, lines)
+                for boxes in (here, far, doubtful, lines, large)
             )
             if doubtful:
                 unsure[first + index * every] = doubtful
@@ -921,6 +1033,7 @@ def look_at_pieces(
                 "faces": faces,
                 "far": far,
                 "lines": lines,
+                "titles": large,
                 "light": light,
                 "busy": busy,
                 "text": text,
@@ -1011,12 +1124,15 @@ def seen_in_edit(
             if number == first and found and new is None and _other(found[-1], maps):
                 new = float(position / rate)
             at = float((position + max(0, inside)) / rate)
-            lines = [
-                ((x0 - left) / wide, (y0 - top) / high, (x1 - left) / wide, (y1 - top) / high)
-                for x0, y0, x1, y1 in one.get("lines", [])
-                if x1 > left and x0 < right and y1 > top and y0 < bottom
-            ]
-            found.append({"at": at, "faces": faces, **maps, "lines": lines, "new": new})
+            rows = {
+                name: [
+                    ((x0 - left) / wide, (y0 - top) / high, (x1 - left) / wide, (y1 - top) / high)
+                    for x0, y0, x1, y1 in one.get(name, [])
+                    if x1 > left and x0 < right and y1 > top and y0 < bottom
+                ]
+                for name in ("lines", "titles")
+            }
+            found.append({"at": at, "faces": faces, **maps, **rows, "new": new})
             before = number
         position += clip["out"] - clip["in"]
     return found

@@ -38,10 +38,15 @@ SKIN_MIDDLE, SKIN_WIDE = 38.0, 36.0
 # this part of the picture may become pure white, black or a full color.
 MOST_HUE, SKIN_COLOR, MOST_LOST = 9.0, (0.7, 1.35), 0.006
 # The strongest repair of a tint, as a part of the color space.
-MOST_TINT = 0.045
+MOST_TINT = 0.062
 NO_HDR = "Colors do not work with HDR video yet. Use a normal (SDR) video, or turn the color off."
 # Two shots show the same camera when their small pictures differ less than this.
 SAME_CAMERA = 0.055
+# The middle of the light of two cameras in one room differs less than this.
+SAME_ROOM = 0.15
+# And so much of their pictures has the same colors: 0.76 and more in podcasts, 0.72 and less in
+# different videos.
+ONE_ROOM = 0.75
 # The player gets smaller tables when there are more cameras than this.
 MOST_TABLES = 24
 # So many pictures of one camera are measured.
@@ -279,15 +284,14 @@ def _skin_color(skin) -> tuple[float, float, float]:
 # --- Repair --------------------------------------------------------------------------------------
 
 
-def repair(known: dict) -> dict:
-    """What must change in this camera: tint, black, white, middle and color. And the reasons."""
+def _tint(pixels, skin, first: bool) -> tuple[tuple[float, float], tuple[float, float] | None]:
+    """The tint of this camera, and what its grey things look like (None when there are not enough).
+
+    Grey and white things should be grey, but a blue room is not a mistake. So the skin must have the
+    same tint too. Without a face, only a large and clear tint counts. first: nothing is repaired yet.
+    """
     import numpy
 
-    tones, pixels, skin = known["tones"], known["pixels"], known["skin"]
-    fix = {"tint": (0.0, 0.0), "black": 0.0, "white": 1.0, "middle": 1.0, "color": 1.0, "why": []}
-
-    # The tint. Grey and white things should be grey, but a blue room is not a mistake. So the skin must
-    # have the same tint too. Without a face, only a large and clear tint counts.
     chroma = numpy.hypot(pixels[:, 1], pixels[:, 2])
     grey = pixels[(chroma < 0.075) & (pixels[:, 0] > 0.3) & (pixels[:, 0] < 0.985)]
     share, tint = len(grey) / len(pixels), numpy.zeros(2)
@@ -295,41 +299,71 @@ def repair(known: dict) -> dict:
         weight = grey[:, 0] * (0.095 - numpy.hypot(grey[:, 1], grey[:, 2]))
         tint = (grey[:, 1:] * weight[:, None]).sum(axis=0) / weight.sum()
     red, yellow = map(float, tint)
-    # For match(): what the grey things of this camera look like.
-    known["grey"] = (red, yellow) if share >= 0.25 else None
-    tint = (0.0, 0.0)
+    some = (red, yellow) if share >= 0.25 else None
     if skin is None:
         if share >= 0.4 and math.hypot(red, yellow) > 0.03:
             # Lamps are yellow, blue or a little green. Red is mostly a wall or a curtain.
-            tint = 0.5 * min(red, 0.0), 0.5 * yellow
-    else:
-        # How red and how yellow this skin is for its lightness. That is alike for light and dark skin.
-        skin_red, skin_yellow = (
-            float(part) for part in numpy.median(skin / skin[:, :1], axis=0)[1:]
-        )
-        light = float(numpy.median(skin[:, 0]))
-        if share >= 0.25 and yellow > 0.014 and skin_yellow > SKIN_YELLOW[1]:
-            tint = 0.3 * max(red, 0.0), 0.9 * yellow
-        elif share >= 0.25 and yellow < -0.009 and skin_yellow < SKIN_YELLOW[0]:
-            tint = 0.5 * min(red, 0.0), 0.9 * yellow
-        elif share >= 0.25 and red < -0.012 and skin_red < SKIN_RED:
-            tint = 0.9 * red, 0.5 * max(yellow, 0.0)
-        elif light > 0.25 and not SKIN_WRONG[0] < skin_yellow < SKIN_WRONG[1]:
-            # Nothing is grey here, but this is not a color that skin has.
-            usual = sum(SKIN_YELLOW) / 2
-            tint = 0.0, 0.7 * light * (skin_yellow - usual)
-    size = math.hypot(*tint)
-    if size > 0.006:
+            return (0.5 * min(red, 0.0), 0.5 * yellow), some
+        return (0.0, 0.0), some
+    # How red and how yellow this skin is for its lightness. That is alike for light and dark skin.
+    skin_red, skin_yellow = (float(part) for part in numpy.median(skin / skin[:, :1], axis=0)[1:])
+    light = float(numpy.median(skin[:, 0]))
+    # In deep shade the sky makes skin blue, and the rest of the picture is right.
+    clear = light > 0.3
+    usual = sum(SKIN_YELLOW) / 2
+    if some and yellow > 0.014 and skin_yellow > SKIN_YELLOW[1]:
+        return (0.3 * max(red, 0.0), 0.9 * yellow), some
+    if clear and some and yellow < -0.009 and skin_yellow < SKIN_YELLOW[0]:
+        return (0.5 * min(red, 0.0), 0.9 * yellow), some
+    if clear and some and red < -0.012 and skin_red < SKIN_RED:
+        return (0.9 * red, 0.5 * max(yellow, 0.0)), some
+    if (
+        first
+        and light > 0.25
+        and not SKIN_WRONG[0] < skin_yellow < SKIN_WRONG[1]
+        and (clear or not some)
+    ):
+        # Nothing is grey here, but this is not a color that skin has.
+        return (0.0, 0.7 * light * (skin_yellow - usual)), some
+    return (0.0, 0.0), some
+
+
+def repair(known: dict) -> dict:
+    """What must change in this camera: tint, black, white, middle and color. And the reasons."""
+    import numpy
+
+    tones, pixels, skin = known["tones"], known["pixels"], known["skin"]
+    fix = {"tint": (0.0, 0.0), "black": 0.0, "white": 1.0, "middle": 1.0, "color": 1.0, "why": []}
+    chroma = numpy.hypot(pixels[:, 1], pixels[:, 2])
+
+    # Repair, measure again, and repair what is left. In a very yellow picture the grey things are so yellow
+    # that the first time only the least yellow ones are found.
+    for turn in range(2):
+        now = {**fix, "why": []}
+        after = _repaired(pixels, now), None if skin is None else _repaired(skin, now)
+        (a, b), grey = _tint(*after, turn == 0)
+        if not turn:
+            # For match().
+            known["grey"] = grey
+        if turn and a * fix["tint"][0] + b * fix["tint"][1] <= 0:
+            break
+        total = fix["tint"][0] + a, fix["tint"][1] + b
+        size = math.hypot(*total)
+        if math.hypot(a, b) < 0.006:
+            break
         less = min(1, MOST_TINT / size)
-        fix["tint"] = (tint[0] * less, tint[1] * less)
-        fix["why"].append(_tint_name(*tint))
+        fix["tint"] = (total[0] * less, total[1] * less)
+        if less < 1:
+            break
+    if any(fix["tint"]):
+        fix["why"].append(_tint_name(*fix["tint"]))
 
     # The light. Only the whole picture decides, never how light a face is.
     dark, low, middle, high, top = tones[1], tones[5], tones[50], tones[95], tones[99]
     # A dark studio with one lamp is a choice. A picture where everything is dark is a mistake.
     on_purpose = min(1.0, max(0.0, (0.5 - middle / max(top, 0.1)) / 0.2))
     if top < 0.8 and high < 0.76:
-        fix["white"] = max(0.78, 1 + (top / 0.9 - 1) * (1 - 0.8 * on_purpose))
+        fix["white"] = max(0.62, 1 + (top / 0.9 - 1) * (1 - 0.8 * on_purpose))
         if fix["white"] < 0.97:
             fix["why"].append("too dark" if fix["white"] < 0.88 else "a little dark")
         else:
@@ -341,8 +375,7 @@ def repair(known: dict) -> dict:
     flat = top - dark < 0.68 and middle < 0.8
     if dark > 0.24 and flat and (skin is not None or strong < 0.03):
         fix["black"] = min(0.3, 0.75 * (dark - 0.05))
-        if top < 0.9:
-            fix["white"] = min(fix["white"], max(0.8, top / 0.93))
+        fix["white"] = max(0.8, top / 0.93) if top < 0.93 else 1.0
         fix["why"] = [why for why in fix["why"] if "dark" not in why] + ["grey and flat"]
         if skin is not None and _skin_color(skin)[2] < 0.045:
             fix["color"] = min(1.35, 0.055 / max(_skin_color(skin)[2], 0.02))
@@ -364,7 +397,6 @@ def match(every: list[dict], fixes: list[dict]) -> None:
 
     Lightness is not matched. Two people do not have the same skin, and a far camera is not wrong.
     """
-    import numpy
 
     # A sheet of paper or a product in the same light as the person: the same tint is wrong there too.
     tinted = [
@@ -380,20 +412,63 @@ def match(every: list[dict], fixes: list[dict]) -> None:
                 if not any(fix["tint"]):
                     fix["why"].append(_tint_name(a, b))
                 fix["tint"] = (a, b)
-    with_skin = []
+    rooms: list[tuple] = []
     for known, fix in zip(every, fixes, strict=True):
-        if known["skin"] is not None:
-            skin = _skin_color(_repaired(known["skin"], fix))
-            with_skin.append((fix, skin, known["seen"]))
-    if len(with_skin) < 2:
-        return
+        if known["skin"] is None:
+            continue
+        skin, colors = _skin_color(_repaired(known["skin"], fix)), _palette(known["pixels"], fix)
+        one = fix, skin, known["seen"]
+        # Two places of a trip are not two cameras of one room. Their light can be different.
+        room = next((room for first, room in rooms if _alike(first, colors) >= ONE_ROOM), None)
+        if room is None:
+            rooms.append((colors, [one]))
+        else:
+            room.append(one)
+    for _, room in rooms:
+        if len(room) > 1:
+            _match_room(room)
+            # Nearly the same repair of the light: take one, so that a wall has the same light everywhere.
+            whites = [fix["white"] for fix, _, _ in room]
+            if max(whites) - min(whites) < 0.1:
+                for fix, _, _ in room:
+                    fix["white"] = max(whites)
+                    if fix["white"] >= 0.97:
+                        fix["why"] = [why for why in fix["why"] if "dark" not in why]
+
+
+def _palette(pixels, fix: dict):
+    """How often each color is in the picture, after the repair."""
+    import numpy
+
+    places = numpy.rint(_repaired(pixels, fix) * (6, 40, 40) + (0, 15, 15)).astype(int)
+    count = numpy.zeros((9, 33, 33))
+    light, a, b = numpy.clip(places, 0, (6, 30, 30)).T + 1
+    numpy.add.at(count, (light, a, b), 1)
+    for axis in range(3):
+        # A color also counts a little for the ones beside it.
+        sides = numpy.roll(count, 1, axis) + numpy.roll(count, -1, axis)
+        count = 0.5 * count + 0.25 * sides
+    return count / count.sum()
+
+
+def _alike(one, other) -> float:
+    """From 0 to 1: how much of two pictures has the same colors."""
+    import numpy
+
+    return float(numpy.minimum(one, other).sum())
+
+
+def _match_room(room: list[tuple]) -> None:
+    """room: (repair, skin, how long it is seen) of each camera with a face. Changes the repairs."""
+    import numpy
+
     # The hue in the middle, counted by how long each camera is seen.
-    half, total, hue = sum(one[2] for one in with_skin) / 2, 0, 0.0
-    for _, skin, seen in sorted(with_skin, key=lambda one: one[1][1]):
+    half, total, hue = sum(one[2] for one in room) / 2, 0, 0.0
+    for _, skin, seen in sorted(room, key=lambda one: one[1][1]):
         hue, total = skin[1], total + seen
         if total >= half:
             break
-    for fix, (_, here, strong), _ in with_skin:
+    for fix, (_, here, strong), _ in room:
         away = here - hue
         if abs(away) < 4:
             continue
@@ -495,11 +570,15 @@ def _look(values, name: str, pivot: float, deep: float):
 
     if name == "warm":
         light = _contrast(light, 0.1, pivot, deep) + 0.014 * numpy.sin(math.pi * light)
-        grow = more_color(0.12, 0.05)
+        # Colors that are warm already get more. Cool ones get a little quieter.
+        sunny = numpy.cos(numpy.radians(hue_of(a, b) - 55))
+        grow = 1 + (0.1 + 0.16 * sunny) * (1 - 0.7 * skin) * numpy.clip(1 - chroma / 0.24, 0.2, 1)
         a, b = a * grow, b * grow
-        part = (0.35 + 0.65 * numpy.sin(math.pi * numpy.clip(light, 0, 1))) * (1 - 0.72 * skin)
-        part *= numpy.clip(light / 0.45, 0, 1)
-        a, b = a + 0.009 * part, b + 0.028 * part
+        # Yellow on a dark grey wall is olive. So grey gets little, and what is light gets more.
+        grey = numpy.exp(-((chroma / 0.035) ** 2))
+        part = numpy.clip(light / 0.5, 0, 1) * (1 - 0.72 * skin)
+        part *= (1 - 0.5 * grey) * (0.75 + 0.5 * bright)
+        a, b = a + 0.013 * part, b + 0.021 * part
     elif name == "cinema":
         light = _contrast(light, 0.3, pivot, deep)
         # Blue and green go to one blue-green, other colors get a little quieter.
@@ -548,34 +627,47 @@ def _extra(values, warmth: int, light: int):
     return values
 
 
-def _graded(values, fix: dict, settings: dict, amount: float):
-    """OKLab colors with everything. amount: how much of the look, from 0 to 1."""
+def _graded(values, fix: dict, settings: dict, amount: float, calm: float = 0, hold: float = 0):
+    """OKLab colors with everything. amount: how much of the look, from 0 to 1.
+
+    calm: how much the look leaves skin alone. hold: how much it leaves the lightest and the darkest
+    parts alone. Both from 0 to 1.
+    """
+    import numpy
+
     fixed = _repaired(values, fix)
     name = settings["look"]
     if name != "clean":
         looked = _look(fixed, name, fix.get("pivot", 0.5), fix.get("deep", 1.0))
-        fixed = fixed + amount * (looked - fixed)
+        change = amount * (looked - fixed)
+        if calm:
+            change *= (1 - calm * skin_share(fixed))[:, None]
+        if hold:
+            # The strongest of red, green and blue: at its end, a light or full color loses its details.
+            most = from_light(_fit(fixed)).max(axis=1)
+            full, dark = numpy.clip((most - 0.8) / 0.15, 0, 1), numpy.clip((0.2 - most) / 0.1, 0, 1)
+            change *= (1 - hold * full)[:, None]
+            change[:, 0] *= 1 - hold * dark
+        fixed = fixed + change
         if name == "mono":
             # There is no "half" black and white. The strength only changes the light.
             fixed[:, 1:] = 0
     return _extra(fixed, settings.get("warmth", 0), settings.get("light", 0))
 
 
-def _check(known: dict, fix: dict, settings: dict, amount: float) -> str:
-    """What is wrong with the result on the real pictures, or "" when it is good."""
+def _check(known: dict, fix: dict, settings: dict, *how: float) -> str:
+    """What is wrong with the result on the real pictures, or "" when it is good. how: see _graded."""
     import numpy
 
     before, pixels = _repaired(known["pixels"], fix), known["pixels"]
-    after = _graded(pixels, fix, settings, amount)
+    after = _graded(pixels, fix, settings, *how)
 
     old, new = (from_light(_fit(values)).max(axis=1) for values in (before, after))
     lost = (new > 0.996) & (old < 0.975) | (new < 0.012) & (old > 0.04)
 
     if settings["look"] != "mono" and known["skin"] is not None:
         was = _skin_color(_repaired(known["skin"], fix))
-        now = _skin_color(
-            _graded(known["skin"], fix, {**settings, "warmth": 0, "light": 0}, amount)
-        )
+        now = _skin_color(_graded(known["skin"], fix, {**settings, "warmth": 0, "light": 0}, *how))
         away = abs((now[1] - was[1] + 180) % 360 - 180)
         low, high = SKIN_HUE
         outside = max(low - now[1], now[1] - high, 0) > max(low - was[1], was[1] - high, 0) + 1
@@ -599,12 +691,29 @@ def study(timeline: dict, looks: dict[int, dict]) -> list[dict]:
         known.append({**facts(some), "seen": seen})
     fixes = [repair(one) for one in known]
     match(known, fixes)
+    rooms: list[tuple] = []
     for one, fix in zip(known, fixes, strict=True):
         # The middle of this picture: a dark room gets its contrast at a darker place.
         middle = float(_repaired_light(one["tones"][50], fix))
-        # In steps, so that cameras that are nearly the same share one table.
-        fix["pivot"] = round(20 * min(0.6, max(0.35, 0.5 * middle + 0.25))) / 20
-        fix["deep"] = round(10 * min(1.0, max(0.25, (middle - 0.1) / 0.4))) / 10
+        colors = _palette(one["pixels"], fix)
+        # Cameras that are about equally light, or that show the same room, get the same contrast.
+        # The longest one comes first.
+        room = next(
+            (
+                room
+                for light, first, room in rooms
+                if abs(light - middle) < SAME_ROOM or _alike(first, colors) >= ONE_ROOM
+            ),
+            None,
+        )
+        if room is None:
+            # In steps, so that cameras that are nearly the same share one table.
+            room = {
+                "pivot": round(20 * min(0.6, max(0.35, 0.5 * middle + 0.25))) / 20,
+                "deep": round(10 * min(1.0, max(0.25, (middle - 0.1) / 0.4))) / 10,
+            }
+            rooms.append((middle, colors, room))
+        fix |= room
     return [
         {"spans": camera["spans"], "known": one, "fix": fix}
         for camera, one, fix in zip(everything, known, fixes, strict=True)
@@ -612,13 +721,34 @@ def study(timeline: dict, looks: dict[int, dict]) -> list[dict]:
 
 
 def settle(camera: dict, settings: dict) -> dict:
-    """The colors of one camera with these settings: {"fix", "amount", "settings"}."""
+    """The colors of one camera with these settings: {"fix", "amount", "calm", "hold", "settings"}.
+
+    The strength is the same in every camera. Otherwise one wall would have two colors in a podcast.
+    Where skin would suffer, only skin gets less of the look, and where light or dark details would get
+    lost, only those. When that is not enough, the whole look gets weaker.
+    """
     fix, amount = camera["fix"], settings["strength"] / 100
     if settings["look"] == "clean":
-        return {"fix": _weaker(fix, amount), "amount": 0.0, "settings": settings}
-    while amount > 0.1 and _check(camera["known"], fix, settings, amount):
-        amount *= 0.88
-    return {"fix": fix, "amount": round(amount, 3), "settings": settings}
+        return {
+            "fix": _weaker(fix, amount),
+            "amount": 0.0,
+            "calm": 0,
+            "hold": 0,
+            "settings": settings,
+        }
+    calm = hold = 0.0
+    while amount > 0.1:
+        wrong = _check(camera["known"], fix, settings, amount, calm, hold)
+        if "skin" in wrong and calm < 1:
+            calm = min(1.0, calm + 0.2)
+        elif wrong == "details" and hold < 1:
+            hold = min(1.0, hold + 0.2)
+        elif wrong:
+            amount *= 0.88
+        else:
+            break
+    numbers = {"amount": round(amount, 3), "calm": round(calm, 1), "hold": round(hold, 1)}
+    return {"fix": fix, **numbers, "settings": settings}
 
 
 def plan(timeline: dict, studied: list[dict]) -> list[dict]:
@@ -689,7 +819,9 @@ def _grid(points: int = POINTS):
 def table(one: dict, points: int = POINTS):
     """The new color (0 to 1) for each color of the grid."""
     values = to_lab(to_light(_grid(points)))
-    return from_light(_fit(_graded(values, one["fix"], one["settings"], one["amount"])))
+    return from_light(
+        _fit(_graded(values, one["fix"], one["settings"], one["amount"], one["calm"], one["hold"]))
+    )
 
 
 def write_cube(colors, path: str) -> None:
@@ -741,7 +873,7 @@ def for_player(plan: list[dict]) -> dict:
     for one in plan:
         place = None
         if not nothing(one):
-            key = repr((one["fix"], one["amount"], one["settings"]))
+            key = repr([one[name] for name in ("fix", "amount", "calm", "hold", "settings")])
             if key not in places:
                 places[key] = len(tables)
                 values = numpy.rint(table(one, points) * 255).astype(numpy.uint8)

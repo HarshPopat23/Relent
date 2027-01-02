@@ -8,6 +8,7 @@ import ZoomVideo from './ZoomVideo';
 import {
   automaticCrop,
   cropBox,
+  editFrameToSource,
   frameForEdit,
   framesToSeconds,
   nextPlaybackTarget,
@@ -98,7 +99,9 @@ export default function Viewer({
           elNow.pause();
         } else if (decision.seekFrame !== null) {
           activePieceRef.current = decision.clipIndex;
-          elNow.currentTime = framesToSeconds(timeline, decision.seekFrame);
+          // After a split the next piece simply goes on. A jump there would only make a short stop.
+          const goesOn = curFrame >= decision.seekFrame && curFrame <= decision.seekFrame + 2;
+          if (!goesOn) elNow.currentTime = framesToSeconds(timeline, decision.seekFrame);
         } else {
           const clip = timeline.clips[activePieceRef.current];
           if (clip) {
@@ -227,8 +230,12 @@ export default function Viewer({
             onTimeUpdate={(event) => {
               const t = event.target.currentTime;
               onTime(t);
-              if (timeline && !previewEdit) {
-                const ef = sourceFrameToEdit(timeline, secondsToFrames(timeline, t));
+              // While "Your edit" plays, step() above does this. A paused video can be moved too.
+              if (timeline && (!previewEdit || event.target.paused)) {
+                const now = secondsToFrames(timeline, t);
+                // The same picture can be in the edit two times. Then the playhead stays where it is.
+                if (previewEdit && editFrameToSource(timeline, editFrame)?.sourceFrame === now) return;
+                const ef = sourceFrameToEdit(timeline, now);
                 if (ef !== null) onEditFrame(ef);
               }
             }}

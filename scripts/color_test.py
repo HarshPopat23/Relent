@@ -1,6 +1,6 @@
 """Make short test videos in every color look from one of your projects.
 
-    python scripts/color_test.py review_68 --project "part of the name" --start 60 --seconds 12
+    python scripts/color_test.py review_69 --project "part of the name" --start 60 --seconds 12
 
 It makes the same seconds without color, in all six looks, and one vertical video with Cinema, captions
 and zooms. looks.jpg shows three moments in every look. colors.json says what was wrong with each
@@ -169,7 +169,9 @@ def main() -> None:
         timeline = apply_op(part, {"type": "color", "look": look, "strength": strength})
         colors, target = color.plan(timeline, studied), f"{number}_{look}.mp4"
         entry = {"seconds_to_make": make(timeline, target, colors=colors)}
-        entry["strength"] = [one["amount"] for one in colors]
+        # The strength is the same in every camera. "calm": how much less skin gets. "hold": how much less
+        # the lightest, darkest and fullest colors get.
+        entry |= {name: [one[name] for one in colors] for name in ("amount", "calm", "hold")}
         made = str(folder / target)
         if look != "mono":
             entry["skin"] = skin_changes(plain, made, options.seconds, rate)

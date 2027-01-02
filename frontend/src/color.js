@@ -57,10 +57,12 @@ void main() { at = vec2(spot.x, 1.0 - spot.y); gl_Position = vec4(spot * 2.0 - 1
 // The same way between the points of the table as "tetrahedral" in FFmpeg.
 const PAINT = `#version 300 es
 precision highp float; precision highp sampler3D;
-uniform sampler2D picture; uniform sampler3D colors; uniform float last; in vec2 at; out vec4 result;
+uniform sampler2D picture; uniform sampler3D colors; uniform float last; uniform bool plain; in vec2 at; out vec4 result;
 vec3 point(ivec3 place) { return texelFetch(colors, place, 0).rgb; }
 void main() {
-  vec3 spot = clamp(texture(picture, at).rgb, 0.0, 1.0) * last;
+  vec3 seen = clamp(texture(picture, at).rgb, 0.0, 1.0);
+  if (plain) { result = vec4(seen, 1.0); return; }
+  vec3 spot = seen * last;
   ivec3 low = ivec3(min(floor(spot), last - 1.0)); vec3 d = spot - vec3(low);
   vec3 a = point(low), b = point(low + 1), one, two; vec3 e;
   ivec3 x = ivec3(1, 0, 0), y = ivec3(0, 1, 0), z = ivec3(0, 0, 1), first, second;
@@ -97,6 +99,7 @@ export function makePainter(canvas) {
   gl.uniform1i(gl.getUniformLocation(program, 'picture'), 0);
   gl.uniform1i(gl.getUniformLocation(program, 'colors'), 1);
   const last = gl.getUniformLocation(program, 'last');
+  const plain = gl.getUniformLocation(program, 'plain');
   const smooth = (target, way) => {
     gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, way);
     gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, way);
@@ -125,13 +128,13 @@ export function makePainter(canvas) {
         return table;
       });
     },
-    /** number: which table. null shows the video under the canvas. */
+    /** number: which table. null shows the picture as it is. */
     paint(video, number) {
-      if (number === null || !tables[number] || video.readyState < 2 || !video.videoWidth) {
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        return;
-      }
+      // While the video jumps to the next piece the last picture stays. So a piece without color is
+      // painted too: through an empty canvas the next piece would be seen for a moment without its color.
+      if (video.readyState < 2 || !video.videoWidth) return;
+      const table = tables[number];
+      gl.uniform1i(plain, table ? 0 : 1);
       const part = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight));
       const [width, height] = [Math.round(video.videoWidth * part), Math.round(video.videoHeight * part)];
       if (canvas.width !== width || canvas.height !== height) {
@@ -142,7 +145,7 @@ export function makePainter(canvas) {
       gl.activeTexture(gl.TEXTURE0);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_3D, tables[number]);
+      if (table) gl.bindTexture(gl.TEXTURE_3D, table);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     },
   };

@@ -432,3 +432,31 @@ def test_words_may_stand_beside_a_big_face_in_a_wide_picture():
         if not word["path"]:
             assert word["x"] > 0.4 * 1920 or word["y"] - word["size"] > 0.86 * 1080
             assert word["size"] >= 0.059 * 1080
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_words_leave_a_very_large_title_and_come_back(style):
+    """A white box with a big name between two shots of a person, in a vertical video."""
+    seen, text = _seen(seconds=18), " ".join([TALK] * 3)
+    empty = numpy.zeros((32, 32), "uint8")
+    written, light = empty.copy(), empty.copy()
+    written[15:25, 2:30], light[13:27, 1:31] = 255, 255
+    title = [(0.05, 0.45, 0.95, 0.8)]
+    for one in seen:
+        place = int(one["at"] // 6)
+        one["new"] = one["at"] if one["at"] in (6, 12) else None
+        one["faces"] = [] if place == 1 else [(0.35, 0.2, 0.65, 0.42)]
+        if place == 1:
+            one |= {"text": written, "light": light, "titles": title}
+    said = [_line(text)]
+    found = poster.phrases(output_words(_timeline(seconds=60.0), said), "tall")
+    words = poster.place(found, seen, 1080, 1920, style, poster.LOOKS[style]["color"])
+    words = [word for word in words if not word["path"]]
+    during = [word for word in words if 6.1 < word["start"] and word["until"] < 12]
+    assert during
+    for word in during:
+        _, top, _, bottom = _ink(word)
+        assert bottom <= 15 / 32 * 1920 + 12 or top >= 25 / 32 * 1920 - 12
+    before = [_ink(word)[1] for word in words if word["until"] <= 6]
+    after = [_ink(word)[1] for word in words if word["start"] > 12.1]
+    assert abs(numpy.median(before) - numpy.median(after)) < 0.08 * 1920

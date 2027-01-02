@@ -140,3 +140,41 @@ def test_big_faces_with_a_low_score_are_unsure(monkeypatch):
     assert [face[0] for face in faces] == [60.0, 90.0]
     assert [face[0] for face in unsure] == [10.0]
     assert len(vision._faces(picture)) == 3
+
+
+def _write(picture, text, place, size, thick, ink):
+    import cv2
+
+    cv2.putText(picture, text, place, cv2.FONT_HERSHEY_DUPLEX, size, ink, thick, cv2.LINE_AA)
+
+
+def test_a_large_thick_title_is_found_but_not_white_things():
+    import cv2
+    import numpy
+
+    picture = numpy.full((360, 640), 40, "uint8")
+    _write(picture, "STARTALK", (90, 200), 2.4, 12, 250)
+    (left, top, right, bottom), *_ = vision._thick_titles(picture)
+    assert 70 < left < 130 and 430 < right < 600 and 120 < top < 170 and 185 < bottom < 225
+    # Five white cups, and a wall of windows with soft borders.
+    things = numpy.full((360, 640), 40, "uint8")
+    for x in range(5):
+        cv2.circle(things, (90 + 100 * x, 180), 30, 250, -1)
+    assert vision._thick_titles(things) == []
+    assert vision._thick_titles(cv2.GaussianBlur(picture, (31, 31), 0)) == []
+
+
+def test_the_bar_of_a_name_belongs_to_the_name():
+    import cv2
+    import numpy
+
+    picture = numpy.random.default_rng(1).integers(0, 90, (360, 640, 3)).astype("uint8")
+    picture = cv2.GaussianBlur(picture, (5, 5), 0)
+    cv2.rectangle(picture, (40, 290), (240, 325), (30, 160, 230), -1)
+    _write(picture, "THIAGO", (70, 316), 0.8, 2, (255, 255, 255))
+    bars = vision._tags(picture, [(70, 298, 180, 318)])
+    assert bars and min(bar[0] for bar in bars) <= 50 and max(bar[2] for bar in bars) >= 230
+    # Without a bar there is only the picture behind the letters.
+    plain = numpy.full((360, 640, 3), 60, "uint8")
+    _write(plain, "THIAGO", (70, 316), 0.8, 2, (255, 255, 255))
+    assert vision._tags(plain, [(70, 298, 180, 318)]) == []

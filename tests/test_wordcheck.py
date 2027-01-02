@@ -113,6 +113,7 @@ def test_a_wrong_word_is_heard_again_and_corrected(client, monkeypatch):
         return f"{heard.replace('unbefriended', 'unfriended')} " * 2
 
     monkeypatch.setattr(wordcheck, "_hear", hear)
+    monkeypatch.setattr(wordcheck, "_load_second", lambda: 0.0)
     monkeypatch.setattr(wordcheck, "_have_second_model", lambda: True)
     words = client.get(f"{client.url}/word-check").json()["words"]
     assert [word["was"] for word in words] == ["Dinkowsky", "Morganen?", "unbefriended"]
@@ -177,6 +178,7 @@ def test_several_places_are_heard_in_one_piece_of_sound(grey_video, monkeypatch)
         return "we saw Tracy Morgan and then he unfriended all of us " * 2
 
     monkeypatch.setattr(wordcheck, "_hear", hear)
+    monkeypatch.setattr(wordcheck, "_load_second", lambda: 0.0)
     monkeypatch.setattr(wordcheck, "_have_second_model", lambda: True)
     found = wordcheck.strange(lines)
     answers = wordcheck.listen(grey_video, lines, found, "", True, lambda *_: None)
@@ -208,3 +210,15 @@ def test_a_full_disk_is_named_before_the_download(tmp_path, monkeypatch):
     monkeypatch.setattr(wordcheck.shutil, "disk_usage", lambda _: usage)
     with pytest.raises(ValueError, match="only 0.5 GB"):
         wordcheck._fetch(lambda *_: None)
+
+
+def test_the_user_sees_that_the_second_model_is_loading(grey_video, monkeypatch, capsys):
+    lines, stages = _lines("we saw Tracy Morganen today"), []
+    monkeypatch.setattr(wordcheck, "_have_second_model", lambda: True)
+    monkeypatch.setattr("onnx_asr.load_model", lambda *_, **__: object())
+    monkeypatch.setattr(wordcheck, "_hear", lambda *_: "we saw Tracy Morgan today")
+    found = wordcheck.strange(lines)
+    wordcheck.listen(grey_video, lines, found, "", True, lambda text, _: stages.append(text))
+    assert stages == ["Loading the second model", "Listening again: 1 of 1"]
+    told = capsys.readouterr().out
+    assert "Loaded the second speech model in" in told and "listened to 1 words again" in told
